@@ -66,6 +66,32 @@ export interface LogResult {
   content: string;
 }
 
+
+export interface ProfileEntry {
+  name: string;
+  bytes: number;
+  mtime: number;
+}
+
+export interface SubFetchResult {
+  ok: boolean;
+  format?: string;
+  nodeCount?: number;
+  meta?: SubscriptionMeta | null;
+  savedPath?: string;
+  content?: string;
+  error?: string;
+}
+
+export interface Box4ExtraInfo {
+  available: boolean;
+  tproxyConf?: string;
+  hasTailscaleCgnatIssue?: boolean;
+  bypassIpv4?: string;
+  blockQuic?: boolean;
+  perfMode?: boolean;
+}
+
 export interface PlatformBridge {
   kind: AdapterKind;
   getEnv(): Promise<EnvInfo>;
@@ -78,6 +104,14 @@ export interface PlatformBridge {
   readBackup(name: string): Promise<string>;
   controlService(action: ServiceAction): Promise<ServiceResult>;
   readLogs(rel?: string, tail?: number): Promise<LogResult>;
+  fetchSubscription?(opts: { url: string; savePath?: string; tag?: string; proxyUrl?: string }): Promise<SubFetchResult>;
+  listProfiles?(): Promise<ProfileEntry[]>;
+  saveProfile?(name: string, content: string): Promise<{ ok: boolean; name: string }>;
+  activateProfile?(name: string): Promise<{ ok: boolean; name?: string; content?: string; check?: CheckResult; error?: string }>;
+  deleteProfile?(name: string): Promise<{ ok: boolean }>;
+  renameProfile?(from: string, to: string): Promise<{ ok: boolean; name: string }>;
+  getBox4Extra?(): Promise<Box4ExtraInfo>;
+  fixBox4Cgnat?(): Promise<{ ok: boolean; message?: string; error?: string }>;
   toast?(msg: string): void;
 }
 

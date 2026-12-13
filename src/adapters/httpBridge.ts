@@ -1,5 +1,8 @@
 import type {
   BackupEntry,
+  Box4ExtraInfo,
+  ProfileEntry,
+  SubFetchResult,
   CheckResult,
   DirEntry,
   EnvInfo,
@@ -81,5 +84,38 @@ export class HttpBridge implements PlatformBridge {
     const q = new URLSearchParams({ tail: String(tail) });
     if (rel) q.set('rel', rel);
     return reqJson<LogResult>(`/api/logs?${q.toString()}`);
+  }
+
+  async fetchSubscription(opts: { url: string; savePath?: string; tag?: string; proxyUrl?: string }): Promise<SubFetchResult> {
+    return reqJson<SubFetchResult>('/api/sub/fetch', { method: 'POST', body: JSON.stringify(opts) });
+  }
+
+  async listProfiles(): Promise<ProfileEntry[]> {
+    const data = await reqJson<{ profiles: ProfileEntry[] }>('/api/profiles');
+    return data.profiles || [];
+  }
+
+  async saveProfile(name: string, content: string): Promise<{ ok: boolean; name: string }> {
+    return reqJson('/api/profiles/save', { method: 'POST', body: JSON.stringify({ name, content }) });
+  }
+
+  async activateProfile(name: string): Promise<{ ok: boolean; name?: string; content?: string; check?: CheckResult; error?: string }> {
+    return reqJson('/api/profiles/activate', { method: 'POST', body: JSON.stringify({ name }) });
+  }
+
+  async deleteProfile(name: string): Promise<{ ok: boolean }> {
+    return reqJson('/api/profiles/delete', { method: 'POST', body: JSON.stringify({ name }) });
+  }
+
+  async renameProfile(from: string, to: string): Promise<{ ok: boolean; name: string }> {
+    return reqJson('/api/profiles/rename', { method: 'POST', body: JSON.stringify({ from, to }) });
+  }
+
+  async getBox4Extra(): Promise<Box4ExtraInfo> {
+    return reqJson<Box4ExtraInfo>('/api/box4/extra');
+  }
+
+  async fixBox4Cgnat(): Promise<{ ok: boolean; message?: string; error?: string }> {
+    return reqJson('/api/box4/fix-cgnat', { method: 'POST', body: '{}' });
   }
 }

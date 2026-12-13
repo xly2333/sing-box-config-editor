@@ -1,0 +1,86 @@
+package main
+
+import (
+	"strconv"
+	"strings"
+)
+
+func parseClashYAMLProxies(text string) []map[string]any {
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	inP := false
+	var items []map[string]string
+	var cur map[string]string
+	flush := func() { if len(cur) > 0 { items = append(items, cur); cur = nil } }
+	for _, rl := range lines {
+		t := strings.TrimSpace(rl)
+		if t == "" || strings.HasPrefix(t, "#") { continue }
+		if !strings.HasPrefix(rl, " ") && !strings.HasPrefix(rl, "\t") && !strings.HasPrefix(rl, "-") {
+			if strings.HasPrefix(t, "proxies:") { inP = true; continue }
+			if inP { break }
+		}
+		if !inP { continue }
+		if strings.HasPrefix(t, "- {") && strings.HasSuffix(t, "}") {
+			flush()
+			it := map[string]string{}
+			for _, seg := range strings.Split(t[3:len(t)-1], ",") {
+				if idx := strings.IndexByte(seg, ':'); idx > 0 {
+					it[strings.TrimSpace(seg[:idx])] = strings.Trim(strings.TrimSpace(seg[idx+1:]), "\"'")
+				}
+			}
+			if len(it) > 0 { items = append(items, it) }
+			continue
+		}
+		if strings.HasPrefix(t, "- ") { flush(); cur = map[string]string{}; t = strings.TrimSpace(t[2:]) }
+		if cur != nil {
+			if idx := strings.IndexByte(t, ':'); idx > 0 {
+				if v := strings.Trim(strings.TrimSpace(t[idx+1:]), "\"'"); v != "" {
+					cur[strings.TrimSpace(t[:idx])] = v
+				}
+			}
+		}
+	}
+	flush()
+	var out []map[string]any
+	for _, m := range items {
+		if ob := clashMapToSingBox(m); ob != nil { out = append(out, ob) }
+	}
+	return out
+}
+
+func clashMapToSingBox(m map[string]string) map[string]any {
+	typ, name, srv := strings.ToLower(m["type"]), m["name"], m["server"]
+	port, _ := strconv.Atoi(m["port"])
+	if name == "" || srv == "" || port <= 0 { return nil }
+	sni := firstNonEmpty(m["sni"], m["servername"], srv)
+	ins := strings.EqualFold(m["skip-cert-verify"], "true")
+	tlsObj := func(en bool, h3 bool) map[string]any {
+		t := map[string]any{"enabled": en, "server_name": sni, "insecure": ins}
+		if h3 { t["alpn"] = []string{"h3"} }
+		if fp := m["client-fingerprint"]; fp != "" { t["utls"] = map[string]any{"enabled": true, "fingerprint": fp} }
+		return t
+	}
+	switch typ {
+	case "ss", "shadowsocks":
+		return map[string]any{"type": "shadowsocks", "tag": name, "server": srv, "server_port": port, "method": m["cipher"], "password": m["password"]}
+	case "trojan":
+		return map[string]any{"type": "trojan", "tag": name, "server": srv, "server_port": port, "password": m["password"], "tls": tlsObj(true, false)}
+	case "hysteria2", "hy2":
+		ob := map[string]any{"type": "hysteria2", "tag": name, "server": srv, "server_port": port, "password": m["password"], "tls": tlsObj(true, true)}
+		if m["obfs"] != "" { ob["obfs"] = map[string]any{"type": m["obfs"], "password": m["obfs-password"]} }
+		return ob
+	case "vless":
+		ob := map[string]any{"type": "vless", "tag": name, "server": srv, "server_port": port, "uuid": m["uuid"], "tls": tlsObj(strings.EqualFold(m["tls"], "true"), false), "packet_encoding": "xudp"}
+		if m["flow"] != "" { ob["flow"] = m["flow"] }
+		return ob
+	case "vmess":
+		aid, _ := strconv.Atoi(m["alterId"])
+		ob := map[string]any{"type": "vmess", "tag": name, "server": srv, "server_port": port, "uuid": m["uuid"], "security": firstNonEmpty(m["cipher"], "auto"), "alter_id": aid}
+		if strings.EqualFold(m["tls"], "true") { ob["tls"] = tlsObj(true, false) }
+		return ob
+	case "anytls":
+		return map[string]any{"type": "anytls", "tag": name, "server": srv, "server_port": port, "password": m["password"], "tls": tlsObj(true, false)}
+	case "tuic":
+		return map[string]any{"type": "tuic", "tag": name, "server": srv, "server_port": port, "uuid": m["uuid"], "password": m["password"], "tls": tlsObj(true, true)}
+	}
+	return nil
+}

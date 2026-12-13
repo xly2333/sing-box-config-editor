@@ -62,6 +62,12 @@ func (a *appState) handleAPI(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, 200, controlService(wd, a.explicitBoxRoot, body.Action))
 	case p == "/api/logs" && r.Method == http.MethodGet:
 		a.handleLogs(w, r, wd)
+	case p == "/api/sub/fetch" && r.Method == http.MethodPost:
+		a.handleSubFetch(w, r, wd)
+	case strings.HasPrefix(p, "/api/profiles"):
+		a.handleProfiles(w, r, wd)
+	case p == "/api/box4/extra" || p == "/api/box4/fix-cgnat":
+		a.handleBox4Extra(w, r, wd)
 	default:
 		sendJSON(w, 404, map[string]any{"error": "API endpoint not found"})
 	}

@@ -8,9 +8,11 @@ import {
   syncBox4Inbound,
   syncGameDomains
 } from '../core/presets';
-import type { ConfigAnalysis, EnvInfo } from '../core/types';
+import { TailscaleCard } from './TailscaleCard';
+import type { ConfigAnalysis, EnvInfo, PlatformBridge } from '../core/types';
 
 interface Props {
+  bridge?: PlatformBridge;
   rawConfig: string;
   env: EnvInfo | null;
   analysis: ConfigAnalysis;
@@ -18,7 +20,7 @@ interface Props {
   onNotify: (msg: string, ok?: boolean) => void;
 }
 
-export const FeaturesTab: React.FC<Props> = ({ rawConfig, env, analysis, onUpdateConfig, onNotify }) => {
+export const FeaturesTab: React.FC<Props> = ({ bridge, rawConfig, env, analysis, onUpdateConfig, onNotify }) => {
   const cfg = analysis.parsed || {};
   const inbounds: any[] = Array.isArray(cfg.inbounds) ? cfg.inbounds : [];
   const tunIdx = inbounds.findIndex((i) => i?.type === 'tun');
@@ -348,6 +350,7 @@ export const FeaturesTab: React.FC<Props> = ({ rawConfig, env, analysis, onUpdat
           )}
         </div>
       </div>
+      <TailscaleCard bridge={bridge} rawConfig={rawConfig} parsed={cfg} onUpdateConfig={onUpdateConfig} onNotify={onNotify} />
     </>
   );
 };

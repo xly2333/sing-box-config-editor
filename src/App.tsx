@@ -31,6 +31,7 @@ export const App: React.FC = () => {
   const [bridge, setBridge] = useState<PlatformBridge | null>(null);
   const [env, setEnv] = useState<EnvInfo | null>(null);
   const [tab, setTab] = useState<TabId>('overview');
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => (localStorage.getItem('sb_theme') === 'light' ? 'light' : 'dark'));
 
   const [savedConfig, setSavedConfig] = useState('');
   const [rawConfig, setRawConfig] = useState('');
@@ -49,6 +50,11 @@ export const App: React.FC = () => {
     setToast({ msg, ok });
     bridgeRef.current?.toast?.(msg);
   }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem('sb_theme', theme);
+  }, [theme]);
 
   useEffect(() => {
     if (!toast) return;
@@ -235,12 +241,17 @@ export const App: React.FC = () => {
     <div className="app-shell">
       <header className="topbar">
         <div className="topbar-brand">
+          <span className="topbar-logo">SB</span>
           <span className="topbar-title">sing-box 配置修改器</span>
+          <span className="badge badge-muted mono">v1.2.0</span>
           <span className={`badge ${env?.adapter === 'ksu' ? 'badge-purple' : env?.adapter === 'http' ? 'badge-sky' : 'badge-amber'}`}>
             {envLabel}
           </span>
         </div>
         <div className="topbar-actions">
+          <button className="btn btn-sm" title="切换深浅主题" onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}>
+            {theme === 'dark' ? '☀️' : '🌙'}
+          </button>
           {isDirty && <span className="badge badge-amber">未保存</span>}
           <button className="btn btn-sm" disabled={checking || loading} onClick={handleRunCheck}>
             {checking ? '预检…' : '预检'}
@@ -279,8 +290,10 @@ export const App: React.FC = () => {
                 <OverviewTab
                   bridge={bridge}
                   env={env}
+                  rawConfig={rawConfig}
                   analysis={analysis}
                   onRefreshEnv={() => loadWorkspace(bridge, true)}
+                  onProfileActivated={(content) => { setSavedConfig(content); setRawConfig(content); loadWorkspace(bridge, true); }}
                   onQuickFix={handleQuickFix}
                   onNotify={notify}
                 />
@@ -297,7 +310,9 @@ export const App: React.FC = () => {
               )}
               {tab === 'providers' && (
                 <ProvidersTab
+                  bridge={bridge}
                   rawConfig={rawConfig}
+                  onProviderFetched={(tag, parsed) => setProviderFiles((prev) => ({ ...prev, [tag]: parsed }))}
                   analysis={analysis}
                   providerFiles={providerFiles}
                   onUpdateConfig={setRawConfig}
@@ -307,6 +322,7 @@ export const App: React.FC = () => {
               )}
               {tab === 'features' && (
                 <FeaturesTab
+                  bridge={bridge}
                   rawConfig={rawConfig}
                   env={env}
                   analysis={analysis}

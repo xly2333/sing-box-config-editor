@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { simulateDomainMatch } from '../core/analyzer';
 import { switchRuleSetMirror } from '../core/presets';
+import { RouteRulesCard } from './RouteRulesCard';
 import type { ConfigAnalysis } from '../core/types';
 
 interface Props {
@@ -224,6 +225,8 @@ export const RulesTab: React.FC<Props> = ({
           ))}
         </div>
       </div>
+
+      <RouteRulesCard rawConfig={rawConfig} analysis={analysis} onUpdateConfig={onUpdateConfig} onNotify={onNotify} />
 
       <div className="card">
         <div className="card-header">

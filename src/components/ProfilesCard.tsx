@@ -1,0 +1,85 @@
+import React, { useEffect, useState } from 'react';
+import type { PlatformBridge, ProfileEntry } from '../core/types';
+
+interface Props {
+  bridge: PlatformBridge;
+  rawConfig: string;
+  onProfileActivated: (content: string, name: string) => void;
+  onNotify: (msg: string, ok?: boolean) => void;
+}
+
+export const ProfilesCard: React.FC<Props> = ({ bridge, rawConfig, onProfileActivated, onNotify }) => {
+  const [profiles, setProfiles] = useState<ProfileEntry[]>([]);
+  const [newName, setNewName] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const load = async () => {
+    if (!bridge.listProfiles) return;
+    try { setProfiles(await bridge.listProfiles()); } catch {}
+  };
+  useEffect(() => { load(); }, [bridge]);
+  if (!bridge.listProfiles) return null;
+
+  const save = async () => {
+    const nm = newName.trim();
+    if (!nm || !bridge.saveProfile) return;
+    setBusy(true);
+    try {
+      const r = await bridge.saveProfile(nm, rawConfig);
+      if (r.ok) { setNewName(''); onNotify(`已保存配置方案「${r.name}」`); await load(); }
+    } catch (e: any) { onNotify(`保存失败: ${e?.message || e}`, false); }
+    finally { setBusy(false); }
+  };
+
+  const activate = async (name: string) => {
+    if (!bridge.activateProfile || !window.confirm(`切换到方案「${name}」？（自动预检并备份当前配置）`)) return;
+    setBusy(true);
+    try {
+      const r = await bridge.activateProfile(name);
+      if (!r.ok || r.content === undefined) { onNotify(r.error || '内核预检未通过', false); return; }
+      onProfileActivated(r.content, name);
+      onNotify(`已切换至方案「${name}」，点击「重启应用配置」即可生效`);
+    } catch (e: any) { onNotify(`切换失败: ${e?.message || e}`, false); }
+    finally { setBusy(false); }
+  };
+
+  const rename = async (from: string) => {
+    const to = window.prompt(`重命名方案「${from}」：`, from);
+    if (!to || to.trim() === from || !bridge.renameProfile) return;
+    try { await bridge.renameProfile(from, to.trim()); onNotify(`已重命名为「${to.trim()}」`); await load(); }
+    catch (e: any) { onNotify(`重命名失败: ${e?.message || e}`, false); }
+  };
+
+  const remove = async (name: string) => {
+    if (!bridge.deleteProfile || !window.confirm(`确定删除方案「${name}」？`)) return;
+    try { await bridge.deleteProfile(name); onNotify(`已删除方案「${name}」`); await load(); }
+    catch (e: any) { onNotify(`删除失败: ${e?.message || e}`, false); }
+  };
+
+  return (
+    <div className="card">
+      <div className="card-header">
+        <h2 className="card-title">多配置方案（Profiles）<span className="badge badge-purple">{profiles.length} 个</span></h2>
+        <button className="btn btn-sm" onClick={load}>刷新</button>
+      </div>
+      <div className="row">
+        <input className="input" style={{ flex: 1, minWidth: 180 }} placeholder="方案名（如：日常 / 备用机场 / 游戏直连）" value={newName} onChange={(e) => setNewName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') save(); }} />
+        <button className="btn btn-primary btn-sm" disabled={busy || !newName.trim()} onClick={save}>另存当前为方案</button>
+      </div>
+      {profiles.length === 0 ? <div className="muted">可将当前配置保存为方案，随时一键切换（切换前强制 sing-box check）。</div> : (
+        <div className="grid-2">
+          {profiles.map((p) => (
+            <div key={p.name} className="sub-card">
+              <div className="row-between"><strong>{p.name}</strong><span className="muted mono">{(p.bytes / 1024).toFixed(1)} KB</span></div>
+              <div className="row">
+                <button className="btn btn-emerald btn-xs" disabled={busy} onClick={() => activate(p.name)}>切换生效</button>
+                <button className="btn btn-xs" disabled={busy} onClick={() => rename(p.name)}>重命名</button>
+                <button className="btn btn-xs" disabled={busy} onClick={() => remove(p.name)}>删除</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};

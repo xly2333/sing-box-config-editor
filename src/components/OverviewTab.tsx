@@ -1,22 +1,26 @@
 import React, { useEffect, useState } from 'react';
+import { ProfilesCard } from './ProfilesCard';
 import type { ConfigAnalysis, EnvInfo, LintIssue, LogResult, PlatformBridge } from '../core/types';
 
 interface Props {
   bridge: PlatformBridge;
   env: EnvInfo | null;
+  rawConfig: string;
   analysis: ConfigAnalysis;
+  onProfileActivated: (content: string, name: string) => void;
   onRefreshEnv: () => Promise<void>;
   onQuickFix: (fix: NonNullable<LintIssue['fixable']>) => void;
   onNotify: (msg: string, ok?: boolean) => void;
 }
 
-export const OverviewTab: React.FC<Props> = ({ bridge, env, analysis, onRefreshEnv, onQuickFix, onNotify }) => {
+export const OverviewTab: React.FC<Props> = ({ bridge, env, rawConfig, analysis, onRefreshEnv, onProfileActivated, onQuickFix, onNotify }) => {
   const [workDirInput, setWorkDirInput] = useState(env?.workDir || '');
   const [svcBusy, setSvcBusy] = useState(false);
   const [svcMsg, setSvcMsg] = useState('');
   const [logs, setLogs] = useState<LogResult | null>(null);
   const [logFile, setLogFile] = useState<string>('');
   const [loadingLogs, setLoadingLogs] = useState(false);
+  const [logFilter, setLogFilter] = useState('');
 
   useEffect(() => {
     if (env?.workDir) setWorkDirInput(env.workDir);
@@ -165,6 +169,8 @@ export const OverviewTab: React.FC<Props> = ({ bridge, env, analysis, onRefreshE
         )}
       </div>
 
+      <ProfilesCard bridge={bridge} rawConfig={rawConfig} onProfileActivated={onProfileActivated} onNotify={onNotify} />
+
       <div className="card">
         <div className="card-header">
           <h2 className="card-title">配置深度体检（1.14 / 1.15-xireiki & Box4）</h2>
@@ -221,7 +227,14 @@ export const OverviewTab: React.FC<Props> = ({ bridge, env, analysis, onRefreshE
           </div>
         </div>
         {logs ? (
-          <div className="terminal">{logs.content || '（日志为空）'}</div>
+          <>
+            <input className="input mono" placeholder="按关键词过滤日志（如 error / tailscale / hijack）" value={logFilter} onChange={(e) => setLogFilter(e.target.value)} />
+            <div className="terminal">
+              {(logFilter.trim()
+                ? (logs.content || '').split('\n').filter((l) => l.toLowerCase().includes(logFilter.trim().toLowerCase())).join('\n')
+                : logs.content) || '（无匹配日志）'}
+            </div>
+          </>
         ) : (
           <div className="muted">点击右上角「加载日志」查看最近 160 行运行输出。</div>
         )}
