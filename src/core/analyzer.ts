@@ -166,7 +166,13 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
   const expandedRuleSets = expandRuleSets(cfg.route?.rule_set);
   const ruleSetSet = new Set(expandedRuleSets.map((r) => r.tag));
   const outbounds = Array.isArray(cfg.outbounds) ? cfg.outbounds : [];
-  const outboundTags = outbounds.map((o: any) => o?.tag).filter((t: any): t is string => typeof t === 'string');
+  const endpoints = Array.isArray(cfg.endpoints) ? cfg.endpoints : [];
+  const endpointTags = endpoints.map((e: any) => e?.tag).filter((t: any): t is string => typeof t === 'string');
+  const endpointSet = new Set(endpointTags);
+  const outboundTags = [
+    ...outbounds.map((o: any) => o?.tag).filter((t: any): t is string => typeof t === 'string'),
+    ...endpointTags
+  ];
   const outboundSet = new Set(outboundTags);
 
   const dnsServers = Array.isArray(cfg.dns?.servers) ? cfg.dns.servers : [];
@@ -206,7 +212,7 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
     for (const svc of cfg.services) {
       if (svc?.type === 'api' && svc.listen_port) {
         const host = !svc.listen || svc.listen === '0.0.0.0' || svc.listen === '::' ? '127.0.0.1' : svc.listen;
-        dashboards.push({ label: 'sing-box 原生 API 面板', url: `http://${host}:${svc.listen_port}`, kind: 'native' });
+        dashboards.push({ label: 'sing-box 原生 API 面板', url: `http://${host}:${svc.listen_port}/dashboard/`, kind: 'native' });
       }
     }
   }
@@ -231,6 +237,18 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
         category: 'reference',
         title: `DNS 规则引用了不存在的 server: "${r.server}"`,
         detail: '请检查 dns.servers 列表。'
+      });
+    }
+  }
+
+  for (const srv of dnsServers) {
+    if (typeof srv?.endpoint === 'string' && !endpointSet.has(srv.endpoint)) {
+      issues.push({
+        id: `ref-dns-ep-${srv.tag || srv.endpoint}`,
+        severity: 'error',
+        category: 'reference',
+        title: `DNS 服务器 "${srv.tag || srv.type}" 引用了不存在的 endpoint: "${srv.endpoint}"`,
+        detail: '请检查顶层 endpoints 中是否定义了该 tag。'
       });
     }
   }
@@ -375,7 +393,7 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
   const hasProcessRule = [...allDnsConds, ...allRouteConds].some(
     (r) => r.process_name || r.process_path || r.process_path_regex
   );
-  const antiCheatSafe = !(tunIn?.strict_route === true || cfg.route?.find_process === true || hasProcessRule);
+  const antiCheatSafe = Boolean(box4) || !(tunIn?.strict_route === true || cfg.route?.find_process === true || hasProcessRule);
   if (!antiCheatSafe) {
     issues.push({
       id: 'anticheat-warn',
@@ -391,7 +409,10 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
   // 5. Box4Magisk cross-file inbound & port checks
   if (box4) {
     const method = (box4.proxyMethod || '').toUpperCase();
-    if (method === 'TPROXY' || method === 'MIXED') {
+    const ebpfIn = inbounds.find((i: any) => i?.type === 'ebpf');
+    if (ebpfIn) {
+      // eBPF inbound handles interception directly on Android Root
+    } else if (method === 'TPROXY' || method === 'MIXED') {
       const tproxyIn = inbounds.find((i: any) => i?.type === 'tproxy');
       if (!tproxyIn) {
         issues.push({

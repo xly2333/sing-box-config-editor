@@ -1,6 +1,6 @@
 # sing-box 配置修改器（Windows + Android Root `box4` 多端版）
 
-专为 `sing-box 1.14 / 1.15-xireiki (reF1nd)` 打造的无损 JSONC 配置修改器。自 **`v1.1.0`** 起新增 **`sb-edit` 单文件 Go 伴生服务（端口 `9099`）**，一套纯离线前端引擎同时覆盖 **Android Root 免模块伴生服务**、**Windows 单文件免 Node 桌面版**、**KernelSU WebUI 模块** 以及 **纯浏览器离线模式**。
+专为 `sing-box 1.14 / 1.15-xireiki (reF1nd)` 打造的无损 JSONC 配置修改器。自 **`v1.1.1`** 起新增 **`sb-edit` 单文件 Go 伴生服务（端口 `9099`）**，一套纯离线前端引擎同时覆盖 **Android Root 免模块伴生服务**、**Windows 单文件免 Node 桌面版**、**KernelSU WebUI 模块** 以及 **纯浏览器离线模式**。
 
 ## 三端口布局（仅本机回环，零鉴权弹窗）
 
@@ -29,8 +29,8 @@
 | `sing-box-edit-portable-v*.zip` | Linux / macOS / Node.js 桌面 | 便携版（需 Node.js 18+） |
 | `sing-box-edit-web-static-v*.zip` | 任意浏览器 / 静态托管 | 纯离线静态页面，支持导入/导出 `config.json` |
 
-### Android Root 免模块一键安装（`v1.1.0` 推荐）
-1. 下载 `sb-edit-android-arm64-v1.1.0.zip` 并解压到手机任意目录（如 `/sdcard/Download/sb-edit`）；
+### Android Root 免模块一键安装（`v1.1.1` 推荐）
+1. 下载 `sb-edit-android-arm64-v1.1.1.zip` 并解压到手机任意目录（如 `/sdcard/Download/sb-edit`）；
 2. 在 Root 终端执行：
    ``sh
    su -c 'sh /sdcard/Download/sb-edit/install.sh'
@@ -39,7 +39,7 @@
 4. 日常控制：`sh /data/adb/box/sbedit/ctl.sh {start|stop|restart|status|enable-boot|disable-boot|uninstall}`。
 
 ### Windows 桌面使用
-- 直接将 `sing-box-edit-windows-amd64-v1.1.0.exe` 放进你的 `sing-box` 目录（或任意目录），**双击即可无黑窗启动并打开 `http://127.0.0.1:9099`**。
+- 直接将 `sing-box-edit-windows-amd64-v1.1.1.exe` 放进你的 `sing-box` 目录（或任意目录），**双击即可无黑窗启动并打开 `http://127.0.0.1:9099`**。
 - 命令行可指定参数：`sing-box-edit.exe --dir "C:\path\to\sing-box" --port 9099 --no-open`。
 
 ---

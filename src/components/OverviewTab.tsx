@@ -142,6 +142,9 @@ export const OverviewTab: React.FC<Props> = ({ bridge, env, analysis, onRefreshE
           <button className="btn btn-rose" disabled={svcBusy || env?.adapter === 'offline'} onClick={() => runService('stop')}>
             停止服务
           </button>
+          <button className="btn btn-amber" disabled={svcBusy || env?.adapter === 'offline'} onClick={() => runService('recover')} title="撤回透明代理/NRPT规则并停止内核，立即恢复直连网络">
+            紧急恢复网络
+          </button>
           {env?.hasStartVbs && <span className="badge badge-emerald">已联动 NRPT 防泄漏脚本</span>}
         </div>
         {svcMsg && <div className="muted mono">{svcMsg}</div>}

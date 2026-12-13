@@ -1,6 +1,6 @@
 {
   "name": "sing-box-config-editor",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "type": "module",
   "description": "Multi-platform sing-box (1.14/1.15-xireiki) lossless JSONC config editor for Windows Desktop & KernelSU box4magisk WebUI",

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPlatformBridge } from './adapters/bridge';
 import { analyzeConfig, parseProviderFile } from './core/analyzer';
 import { parseJsonc } from './core/jsonc';
@@ -43,11 +43,12 @@ export const App: React.FC = () => {
   const [checking, setChecking] = useState(false);
   const [checkResult, setCheckResult] = useState<CheckResult | null>(null);
   const [toast, setToast] = useState<{ msg: string; ok: boolean } | null>(null);
+  const bridgeRef = useRef<PlatformBridge | null>(null);
 
   const notify = useCallback((msg: string, ok = true) => {
     setToast({ msg, ok });
-    bridge?.toast?.(msg);
-  }, [bridge]);
+    bridgeRef.current?.toast?.(msg);
+  }, []);
 
   useEffect(() => {
     if (!toast) return;
@@ -55,8 +56,8 @@ export const App: React.FC = () => {
     return () => clearTimeout(t);
   }, [toast]);
 
-  const loadWorkspace = useCallback(async (b: PlatformBridge) => {
-    setLoading(true);
+  const loadWorkspace = useCallback(async (b: PlatformBridge, silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const envInfo = await b.getEnv();
       setEnv(envInfo);
@@ -112,7 +113,7 @@ export const App: React.FC = () => {
       const bks = await b.listBackups().catch(() => []);
       setBackups(bks);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [notify]);
 
@@ -120,8 +121,9 @@ export const App: React.FC = () => {
     let alive = true;
     createPlatformBridge().then((b) => {
       if (!alive) return;
+      bridgeRef.current = b;
       setBridge(b);
-      loadWorkspace(b);
+      loadWorkspace(b, false);
     });
     return () => { alive = false; };
   }, [loadWorkspace]);
@@ -226,7 +228,7 @@ export const App: React.FC = () => {
   const envLabel = env?.adapter === 'ksu'
     ? 'KernelSU · box4magisk'
     : env?.adapter === 'http'
-      ? 'Windows / 本地服务'
+      ? (env.platform === 'android' || env.box4 ? 'Android · box4 服务' : env.platform === 'windows' ? 'Windows · 本地服务' : `本地服务 (${env.platform})`)
       : '浏览器离线模式';
 
   return (
@@ -278,7 +280,7 @@ export const App: React.FC = () => {
                   bridge={bridge}
                   env={env}
                   analysis={analysis}
-                  onRefreshEnv={() => loadWorkspace(bridge)}
+                  onRefreshEnv={() => loadWorkspace(bridge, true)}
                   onQuickFix={handleQuickFix}
                   onNotify={notify}
                 />

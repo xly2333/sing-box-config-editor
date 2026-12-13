@@ -36,7 +36,11 @@ do_start() {
     echo "[sb-edit] already running (PID $(cat "$PID_FILE")) at http://${HOST}:${PORT}"
     exit 0
   fi
-  nohup "$BIN" --dir "$WORK_DIR" --box-root "$BOX_ROOT" --host "$HOST" --port "$PORT" > "$LOG_FILE" 2>&1 < /dev/null &
+  if command -v nohup >/dev/null 2>&1; then
+    nohup "$BIN" --dir "$WORK_DIR" --box-root "$BOX_ROOT" --host "$HOST" --port "$PORT" > "$LOG_FILE" 2>&1 < /dev/null &
+  else
+    "$BIN" --dir "$WORK_DIR" --box-root "$BOX_ROOT" --host "$HOST" --port "$PORT" > "$LOG_FILE" 2>&1 < /dev/null &
+  fi
   PID=$!
   echo "$PID" > "$PID_FILE"
   sleep 1

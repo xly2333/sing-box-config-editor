@@ -158,10 +158,10 @@ try {
   console.log('[5] Share-link parser: PASS');
 
   if (useReal) {
-    const srv = spawn(process.execPath, ['server/server.mjs', '--dir', REAL_DIR, '--port', '17523'], { stdio: 'pipe' });
+    const srv = spawn(process.execPath, ['server/server.mjs', '--dir', REAL_DIR, '--port', '19099'], { stdio: 'pipe' });
     await new Promise((r) => setTimeout(r, 900));
     try {
-      const chkOk = await (await fetch('http://127.0.0.1:17523/api/core/check', {
+      const chkOk = await (await fetch('http://127.0.0.1:19099/api/core/check', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ content: boxSynced })
