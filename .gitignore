@@ -7,3 +7,4 @@ dist-release/
 *.tmp.*
 .DS_Store
 Thumbs.db
+dist-go/

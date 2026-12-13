@@ -5,6 +5,7 @@ import type {
   EnvInfo,
   LogResult,
   PlatformBridge,
+  ServiceAction,
   ServiceResult,
   WriteResult
 } from '../core/types';
@@ -130,7 +131,7 @@ export class OfflineBridge implements PlatformBridge {
     return hit.content;
   }
 
-  async controlService(): Promise<ServiceResult> {
+  async controlService(_action: ServiceAction): Promise<ServiceResult> {
     return { ok: false, message: '纯浏览器离线模式不支持直接启停服务，请导出配置后使用。' };
   }
 

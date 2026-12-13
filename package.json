@@ -1,18 +1,18 @@
 {
   "name": "sing-box-config-editor",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "Multi-platform sing-box (1.14/1.15-xireiki) lossless JSONC config editor for Windows Desktop & KernelSU box4magisk WebUI",
   "scripts": {
     "dev:web": "vite",
-    "dev:server": "node server/server.mjs --port 7523",
+    "dev:server": "node server/server.mjs --port 9099",
     "typecheck": "tsc --noEmit",
     "build": "vite build",
     "build:ksu": "vite build && node scripts/build-ksu.mjs",
     "package": "tsc --noEmit && vite build && node scripts/build-ksu.mjs && node scripts/build-release.mjs",
     "verify": "node scripts/verify.mjs",
-    "start": "node server/server.mjs --port 7523"
+    "start": "node server/server.mjs --port 9099"
   },
   "dependencies": {
     "jsonc-parser": "^3.3.1",

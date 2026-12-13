@@ -21,7 +21,7 @@ Else
     WorkDir = ProjectDir
 End If
 
-Cmd = "node.exe """ & ServerPath & """ --dir """ & WorkDir & """ --port 7523"
+Cmd = "node.exe """ & ServerPath & """ --dir """ & WorkDir & """ --port 9099"
 WS.Run Cmd, 0, False
 WScript.Sleep 700
-WS.Run "rundll32 url.dll,FileProtocolHandler http://127.0.0.1:7523", 1, False
+WS.Run "rundll32 url.dll,FileProtocolHandler http://127.0.0.1:9099", 1, False

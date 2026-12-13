@@ -1,0 +1,82 @@
+package main
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+)
+
+func (a *appState) handleReadFile(w http.ResponseWriter, r *http.Request, wd string) {
+	rel := r.URL.Query().Get("rel")
+	full, err := resolveSafePath(wd, rel)
+	if err != nil {
+		sendJSON(w, 400, map[string]any{"error": err.Error()})
+		return
+	}
+	fi, err := os.Stat(full)
+	if err != nil {
+		sendJSON(w, 404, map[string]any{"error": "文件不存在: " + rel})
+		return
+	}
+	b, err := os.ReadFile(full)
+	if err != nil {
+		sendJSON(w, 500, map[string]any{"error": err.Error()})
+		return
+	}
+	sendJSON(w, 200, map[string]any{
+		"rel": rel, "content": string(b), "bytes": fi.Size(), "mtime": fi.ModTime().UnixMilli(),
+	})
+}
+
+func (a *appState) handleListDir(w http.ResponseWriter, r *http.Request, wd string) {
+	rel, target := r.URL.Query().Get("rel"), wd
+	if rel != "" && rel != "." {
+		var err error
+		if target, err = resolveSafePath(wd, rel); err != nil {
+			sendJSON(w, 400, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	ents, err := os.ReadDir(target)
+	if err != nil {
+		sendJSON(w, 200, map[string]any{"entries": []any{}})
+		return
+	}
+	out := make([]map[string]any, 0, len(ents))
+	for _, e := range ents {
+		t := "file"
+		if e.IsDir() {
+			t = "directory"
+		}
+		var sz, mt int64
+		if fi, err := e.Info(); err == nil {
+			sz, mt = fi.Size(), fi.ModTime().UnixMilli()
+		}
+		out = append(out, map[string]any{"name": e.Name(), "type": t, "bytes": sz, "mtime": mt})
+	}
+	sendJSON(w, 200, map[string]any{"entries": out})
+}
+
+func (a *appState) handleBackups(w http.ResponseWriter, wd string) {
+	ents, err := os.ReadDir(filepath.Join(wd, ".editor-backups"))
+	if err != nil {
+		sendJSON(w, 200, map[string]any{"backups": []any{}})
+		return
+	}
+	type bi struct {
+		Name  string `json:"name"`
+		Bytes int64  `json:"bytes"`
+		Mtime int64  `json:"mtime"`
+	}
+	list := make([]bi, 0, len(ents))
+	for _, e := range ents {
+		if !e.IsDir() {
+			if fi, err := e.Info(); err == nil {
+				list = append(list, bi{e.Name(), fi.Size(), fi.ModTime().UnixMilli()})
+			}
+		}
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].Mtime > list[j].Mtime })
+	sendJSON(w, 200, map[string]any{"backups": list})
+}

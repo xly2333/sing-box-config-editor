@@ -11,7 +11,7 @@ const PROJECT_ROOT = path.resolve(__dirname, '..');
 const DIST_DIR = path.join(PROJECT_ROOT, 'dist');
 
 function parseArgs(argv) {
-  const out = { port: 7523, host: '127.0.0.1', dir: process.env.SINGBOX_DIR || '' };
+  const out = { port: 9099, host: '127.0.0.1', dir: process.env.SINGBOX_DIR || '' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if ((a === '--port' || a === '-p') && argv[i + 1]) out.port = Number(argv[++i]);

@@ -35,7 +35,8 @@ export const OverviewTab: React.FC<Props> = ({ bridge, env, analysis, onRefreshE
     }
   };
 
-  const runService = async (action: 'start' | 'stop' | 'restart' | 'status') => {
+  const runService = async (action: 'start' | 'stop' | 'restart' | 'status' | 'recover') => {
+    if (action === 'recover' && !window.confirm('确认执行「紧急恢复网络」？\n将立即撤回透明代理规则（或清理 Windows NRPT）并停止 sing-box 内核以恢复直连。')) return;
     setSvcBusy(true);
     try {
       const r = await bridge.controlService(action);

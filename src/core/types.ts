@@ -1,11 +1,13 @@
 export type AdapterKind = 'ksu' | 'http' | 'offline';
 
+export type ServiceAction = 'start' | 'stop' | 'restart' | 'status' | 'recover';
+
 export interface Box4ConfigInfo {
   variant: 'box4magisk' | 'bfr' | 'unknown';
   configFile: string;
   binName: string;
-  proxyMode: string; // blacklist | whitelist | core
-  proxyMethod: string; // TPROXY | REDIRECT | MIXED | TUN | ENHANCE
+  proxyMode: string;
+  proxyMethod: string;
   tproxyPort: number | null;
   redirPort: number | null;
   tunDevice: string;
@@ -74,7 +76,7 @@ export interface PlatformBridge {
   checkConfig(content: string): Promise<CheckResult>;
   listBackups(): Promise<BackupEntry[]>;
   readBackup(name: string): Promise<string>;
-  controlService(action: 'start' | 'stop' | 'restart' | 'status'): Promise<ServiceResult>;
+  controlService(action: ServiceAction): Promise<ServiceResult>;
   readLogs(rel?: string, tail?: number): Promise<LogResult>;
   toast?(msg: string): void;
 }

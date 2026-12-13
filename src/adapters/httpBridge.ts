@@ -5,6 +5,7 @@ import type {
   EnvInfo,
   LogResult,
   PlatformBridge,
+  ServiceAction,
   ServiceResult,
   WriteResult
 } from '../core/types';
@@ -69,7 +70,7 @@ export class HttpBridge implements PlatformBridge {
     return data.content;
   }
 
-  async controlService(action: 'start' | 'stop' | 'restart' | 'status'): Promise<ServiceResult> {
+  async controlService(action: ServiceAction): Promise<ServiceResult> {
     return reqJson<ServiceResult>('/api/service', {
       method: 'POST',
       body: JSON.stringify({ action })

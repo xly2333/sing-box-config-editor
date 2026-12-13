@@ -352,7 +352,7 @@ export class KsuBridge implements PlatformBridge {
     return content;
   }
 
-  async controlService(action: 'start' | 'stop' | 'restart' | 'status'): Promise<ServiceResult> {
+  async controlService(action: 'start' | 'stop' | 'restart' | 'status' | 'recover'): Promise<ServiceResult> {
     if (action === 'status') {
       const r = await ksuExec(`pidof sing-box >/dev/null 2>&1 && echo 1 || echo 0`);
       const running = r.stdout.trim() === '1';
@@ -363,15 +363,17 @@ export class KsuBridge implements PlatformBridge {
     const tproxy = `${this.boxRoot}/scripts/box.tproxy`;
     const ipt = `${this.boxRoot}/scripts/box.iptables`;
 
-    const netScript = `if [ -x ${sq(tproxy)} ]; then NET=${sq(tproxy)}; elif [ -x ${sq(ipt)} ]; then NET=${sq(ipt)}; else NET=""; fi`;
+    const netScript = `if [ -f ${sq(tproxy)} ]; then NET=${sq(tproxy)}; EN=start; DIS=stop; elif [ -f ${sq(ipt)} ]; then NET=${sq(ipt)}; EN=enable; DIS=disable; else NET=""; fi`;
 
     let cmd = '';
     if (action === 'start') {
-      cmd = `${netScript}; sh ${sq(svc)} start 2>&1 && [ -n "$NET" ] && sh "$NET" enable 2>&1`;
+      cmd = `${netScript}; sh ${sq(svc)} start 2>&1 && [ -n "$NET" ] && sh "$NET" "$EN" 2>&1`;
     } else if (action === 'stop') {
-      cmd = `${netScript}; [ -n "$NET" ] && sh "$NET" disable 2>&1; sh ${sq(svc)} stop 2>&1`;
+      cmd = `${netScript}; [ -n "$NET" ] && sh "$NET" "$DIS" 2>&1; sh ${sq(svc)} stop 2>&1`;
+    } else if (action === 'recover') {
+      cmd = `[ -f ${sq(tproxy)} ] && sh ${sq(tproxy)} stop 2>&1; [ -f ${sq(ipt)} ] && sh ${sq(ipt)} disable 2>&1; sh ${sq(svc)} stop 2>&1; killall sing-box 2>/dev/null || true; echo "已撤回透明代理并停止内核"`;
     } else {
-      cmd = `${netScript}; [ -n "$NET" ] && sh "$NET" disable 2>&1; sh ${sq(svc)} stop 2>&1; sleep 1; sh ${sq(svc)} start 2>&1 && [ -n "$NET" ] && sh "$NET" enable 2>&1`;
+      cmd = `${netScript}; [ -n "$NET" ] && sh "$NET" "$DIS" 2>&1; sh ${sq(svc)} stop 2>&1; sleep 1; sh ${sq(svc)} start 2>&1 && [ -n "$NET" ] && sh "$NET" "$EN" 2>&1`;
     }
     const r = await ksuExec(cmd);
     const out = [r.stdout, r.stderr].filter(Boolean).join('\n').trim();

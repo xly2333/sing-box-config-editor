@@ -89,7 +89,7 @@ function buildZip(files, outZipPath) {
     central.writeUInt32LE(compressed.length, 20);
     central.writeUInt32LE(data.length, 24);
     central.writeUInt16LE(nameBuf.length, 28);
-    const unixMode = rel.endsWith('.sh') ? 0o100755 : 0o100644;
+    const unixMode = (rel.endsWith('.sh') || path.basename(rel) === 'sb-edit') ? 0o100755 : 0o100644;
     central.writeUInt32LE((unixMode << 16) >>> 0, 38);
     central.writeUInt32LE(offset, 42);
 
@@ -129,11 +129,11 @@ const startBat = [
   '  if exist "%~dp0config.json" set "WORKDIR=%~dp0"',
   '  if not exist "%~dp0config.json" if exist "%~dp0..\\config.json" set "WORKDIR=%~dp0.."',
   ')',
-  'echo Starting sing-box config editor at http://127.0.0.1:7523 ...',
+  'echo Starting sing-box config editor at http://127.0.0.1:9099 ...',
   'if "%WORKDIR%"=="" (',
-  '  node server\\server.mjs --port 7523',
+  '  node server\\server.mjs --port 9099',
   ') else (',
-  '  node server\\server.mjs --dir "%WORKDIR%" --port 7523',
+  '  node server\\server.mjs --dir "%WORKDIR%" --port 9099',
   ')',
   'pause'
 ].join('\r\n') + '\r\n';
@@ -146,7 +146,7 @@ const startSh = [
   'if [ ! -f "$WORKDIR/config.json" ] && [ -f "$(dirname "$DIR")/config.json" ]; then',
   '  WORKDIR="$(dirname "$DIR")"',
   'fi',
-  'exec node "$DIR/server/server.mjs" --dir "$WORKDIR" --port "${PORT:-7523}" --host "${HOST:-127.0.0.1}"'
+  'exec node "$DIR/server/server.mjs" --dir "$WORKDIR" --port "${PORT:-9099}" --host "${HOST:-127.0.0.1}"'
 ].join('\n') + '\n';
 fs.writeFileSync(path.join(PORTABLE_STAGE, 'start-linux.sh'), startSh, 'utf8');
 
@@ -157,7 +157,28 @@ fs.rmSync(PORTABLE_STAGE, { recursive: true, force: true });
 const staticOut = path.join(RELEASE_DIR, `sing-box-edit-web-static-${VERSION}.zip`);
 buildZip(walkFiles(DIST), staticOut);
 
-const archives = [ksuOut, portableOut, staticOut];
+const archives = [];
+const GO_DIR = path.join(ROOT, 'dist-go');
+const androidBin = path.join(GO_DIR, 'sb-edit-android-arm64');
+if (fs.existsSync(androidBin)) {
+  const stage = path.join(RELEASE_DIR, '_android_stage');
+  fs.mkdirSync(stage, { recursive: true });
+  fs.copyFileSync(androidBin, path.join(stage, 'sb-edit'));
+  fs.copyFileSync(path.join(ROOT, 'box4-bundle', 'ctl.sh'), path.join(stage, 'ctl.sh'));
+  fs.copyFileSync(path.join(ROOT, 'box4-bundle', 'install.sh'), path.join(stage, 'install.sh'));
+  fs.copyFileSync(path.join(ROOT, 'README.md'), path.join(stage, 'README.md'));
+  const androidZip = path.join(RELEASE_DIR, `sb-edit-android-arm64-${VERSION}.zip`);
+  buildZip(walkFiles(stage), androidZip);
+  fs.rmSync(stage, { recursive: true, force: true });
+  archives.push(androidZip);
+}
+const winBin = path.join(GO_DIR, 'sing-box-edit.exe');
+if (fs.existsSync(winBin)) {
+  const winOut = path.join(RELEASE_DIR, `sing-box-edit-windows-amd64-${VERSION}.exe`);
+  fs.copyFileSync(winBin, winOut);
+  archives.push(winOut);
+}
+archives.push(ksuOut, portableOut, staticOut);
 const sums = archives.map((filePath) => {
   const hash = crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
   return `${hash}  ${path.basename(filePath)}`;
