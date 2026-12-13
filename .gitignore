@@ -1,0 +1,9 @@
+node_modules/
+dist/
+dist-ksu/
+dist-release/
+.editor-backups/
+*.tmp
+*.tmp.*
+.DS_Store
+Thumbs.db

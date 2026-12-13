@@ -1,0 +1,29 @@
+{
+  "name": "sing-box-config-editor",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Multi-platform sing-box (1.14/1.15-xireiki) lossless JSONC config editor for Windows Desktop & KernelSU box4magisk WebUI",
+  "scripts": {
+    "dev:web": "vite",
+    "dev:server": "node server/server.mjs --port 7523",
+    "typecheck": "tsc --noEmit",
+    "build": "vite build",
+    "build:ksu": "vite build && node scripts/build-ksu.mjs",
+    "package": "tsc --noEmit && vite build && node scripts/build-ksu.mjs && node scripts/build-release.mjs",
+    "verify": "node scripts/verify.mjs",
+    "start": "node server/server.mjs --port 7523"
+  },
+  "dependencies": {
+    "jsonc-parser": "^3.3.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.2",
+    "vite": "^6.1.0"
+  }
+}
