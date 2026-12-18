@@ -136,13 +136,27 @@ func atomicWritePreservingMeta(targetPath string, data []byte) error {
 		return err
 	}
 	tmpPath := fmt.Sprintf("%s.write.%d.tmp", targetPath, time.Now().UnixNano())
-	if err := os.WriteFile(tmpPath, data, own.mode); err != nil {
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, own.mode)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	_ = f.Sync()
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpPath)
 		return err
 	}
 	applyFileOwnership(tmpPath, own)
 	if err := os.Rename(tmpPath, targetPath); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
+		_ = os.Remove(targetPath)
+		if err2 := os.Rename(tmpPath, targetPath); err2 != nil {
+			_ = os.Remove(tmpPath)
+			return err2
+		}
 	}
 	applyFileOwnership(targetPath, own)
 	return nil

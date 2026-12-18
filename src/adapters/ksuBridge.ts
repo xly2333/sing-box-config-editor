@@ -364,16 +364,17 @@ export class KsuBridge implements PlatformBridge {
     const ipt = `${this.boxRoot}/scripts/box.iptables`;
 
     const netScript = `if [ -f ${sq(tproxy)} ]; then NET=${sq(tproxy)}; EN=start; DIS=stop; elif [ -f ${sq(ipt)} ]; then NET=${sq(ipt)}; EN=enable; DIS=disable; else NET=""; fi`;
+    const precheck = `[ ! -x ${sq(this.binPath)} ] || ${sq(this.binPath)} check -D ${sq(this.workDir)} -c ${sq(this.workDir + '/config.json')} --disable-color 2>&1`;
 
     let cmd = '';
     if (action === 'start') {
-      cmd = `${netScript}; sh ${sq(svc)} start 2>&1 && [ -n "$NET" ] && sh "$NET" "$EN" 2>&1`;
+      cmd = `${netScript}; (${precheck}) && sh ${sq(svc)} start 2>&1 && { [ -z "$NET" ] || sh "$NET" "$EN" 2>&1; }`;
     } else if (action === 'stop') {
       cmd = `${netScript}; [ -n "$NET" ] && sh "$NET" "$DIS" 2>&1; sh ${sq(svc)} stop 2>&1`;
     } else if (action === 'recover') {
       cmd = `[ -f ${sq(tproxy)} ] && sh ${sq(tproxy)} stop 2>&1; [ -f ${sq(ipt)} ] && sh ${sq(ipt)} disable 2>&1; sh ${sq(svc)} stop 2>&1; killall sing-box 2>/dev/null || true; echo "已撤回透明代理并停止内核"`;
     } else {
-      cmd = `${netScript}; [ -n "$NET" ] && sh "$NET" "$DIS" 2>&1; sh ${sq(svc)} stop 2>&1; sleep 1; sh ${sq(svc)} start 2>&1 && [ -n "$NET" ] && sh "$NET" "$EN" 2>&1`;
+      cmd = `${netScript}; (${precheck}) && { [ -n "$NET" ] && sh "$NET" "$DIS" 2>&1; sh ${sq(svc)} stop 2>&1; sleep 1; sh ${sq(svc)} start 2>&1 && { [ -z "$NET" ] || sh "$NET" "$EN" 2>&1; }; }`;
     }
     const r = await ksuExec(cmd);
     const out = [r.stdout, r.stderr].filter(Boolean).join('\n').trim();
