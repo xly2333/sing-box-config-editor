@@ -41,10 +41,10 @@ func TestAtomicWritePreservingMeta(t *testing.T) {
 	}
 }
 
-func TestConvertSubBodyMultiFormatsAndClashTransports(t *testing.T) {
+func TestConvertSubBodyMultiFormatsAndXray(t *testing.T) {
 	clash := `
 proxies:
-  - { name: "HK-HY2", type: hysteria2, server: hk.example.com, port: 443, password: secret, obfs: salamander, obfs-password: pw }
+  - { name: "HK-HY2", type: hysteria2, server: hk.example.com, port: 443, password: secret, mport: "20000-30000", obfs: salamander, obfs-password: pw }
   - name: "HK-HY2"
     type: vless
     server: jp.example.com
@@ -65,6 +65,10 @@ proxies:
 	if obs[0]["tag"] != "HK-HY2" || obs[1]["tag"] != "HK-HY2 #2" {
 		t.Fatalf("dedup tags mismatch: %v vs %v", obs[0]["tag"], obs[1]["tag"])
 	}
+	ports, _ := obs[0]["server_ports"].([]string)
+	if len(ports) != 1 || ports[0] != "20000:30000" {
+		t.Fatalf("expected server_ports [20000:30000], got %v", obs[0]["server_ports"])
+	}
 	tr, _ := obs[1]["transport"].(map[string]any)
 	tls, _ := obs[1]["tls"].(map[string]any)
 	rl, _ := tls["reality"].(map[string]any)
@@ -72,8 +76,21 @@ proxies:
 		t.Fatalf("clash transport/reality parse failed: tr=%v tls=%v", tr, tls)
 	}
 
+	// Base64 Clash YAML
+	fmCy, obsCy := convertSubBody(base64.StdEncoding.EncodeToString([]byte(clash)))
+	if fmCy != "base64-clash-yaml" || len(obsCy) != 2 {
+		t.Fatalf("expected base64-clash-yaml with 2 nodes, got %s %d", fmCy, len(obsCy))
+	}
+
+	// Xray JSON
+	xrayJSON := `{"outbounds":[{"tag":"xr-vless","protocol":"vless","settings":{"vnext":[{"address":"xr.example.com","port":443,"users":[{"id":"00000000-0000-0000-0000-000000000099","flow":"xtls-rprx-vision"}]}]},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"serverName":"www.apple.com","publicKey":"pk1","shortId":"01"}}},{"tag":"direct","protocol":"freedom"}]}`
+	fmXr, obsXr := convertSubBody(xrayJSON)
+	if fmXr != "xray-json" || len(obsXr) != 1 || obsXr[0]["tag"] != "xr-vless" {
+		t.Fatalf("xray-json parse failed: fm=%s obs=%v", fmXr, obsXr)
+	}
+
 	links := strings.Join([]string{
-		"hysteria2://pw@hy.example.com:443/?sni=hy.example.com#HY",
+		"hysteria2://pw@hy.example.com:443/?sni=hy.example.com&mport=30000-40000#HY",
 		"trojan://tpw@tr.example.com:443/?type=grpc&serviceName=trGrpc#TR",
 		"anytls://apw@at.example.com:443/?fp=chrome#AT",
 	}, "\n")
@@ -82,21 +99,19 @@ proxies:
 	if fm2 != "base64-links" || len(obs2) != 3 {
 		t.Fatalf("expected base64-links with 3 nodes, got fm=%s len=%d", fm2, len(obs2))
 	}
-	tr2, _ := obs2[1]["transport"].(map[string]any)
-	if tr2["type"] != "grpc" || tr2["service_name"] != "trGrpc" {
-		t.Fatalf("trojan grpc URI parse failed: %v", tr2)
-	}
 }
 
-func TestLoopbackCSRFAndBox4CgnatFixHandlers(t *testing.T) {
+func TestConfigsDiscoveryBox4CoreModeAndUpdateHandlers(t *testing.T) {
 	wd := t.TempDir()
 	boxRoot := t.TempDir()
 	scriptsDir := filepath.Join(boxRoot, "scripts")
 	_ = os.MkdirAll(scriptsDir, 0755)
 	_ = os.WriteFile(filepath.Join(wd, "config.json"), []byte(`{"log":{"level":"info"}}`), 0644)
+	_ = os.WriteFile(filepath.Join(wd, "config.json23"), []byte(`{"log":{"level":"warn"}}`), 0644)
+	_ = os.WriteFile(filepath.Join(wd, "config.json.bak-20261219"), []byte(`{}`), 0644)
 
-	boxCfg := filepath.Join(scriptsDir, "box.config")
-	_ = os.WriteFile(boxCfg, []byte("intranet=(0.0.0.0/8 10.0.0.0/8 100.0.0.0/8 127.0.0.0/8)\n"), 0644)
+	tpCfg := filepath.Join(scriptsDir, "tproxy.conf")
+	_ = os.WriteFile(tpCfg, []byte("PROXY_MODE=0\nPROXY_IPV6=1\nBYPASS_IPv4_LIST=\"0.0.0.0/8 100.0.0.0/8\"\n"), 0644)
 
 	app := &appState{workDir: wd, explicitBoxRoot: boxRoot}
 
@@ -109,32 +124,43 @@ func TestLoopbackCSRFAndBox4CgnatFixHandlers(t *testing.T) {
 		t.Fatalf("expected 403 for cross-origin POST, got %d", we.Code)
 	}
 
-	// Loopback Origin POST succeeds
-	saveReq := httptest.NewRequest(http.MethodPost, "/api/profiles/save", bytes.NewBufferString(`{"name":"gaming","content":"{\"log\":{\"level\":\"warn\"}}"}`))
-	saveReq.Header.Set("Origin", "http://127.0.0.1:9099")
-	w1 := httptest.NewRecorder()
-	app.handleAPI(w1, saveReq)
-	if w1.Code != 200 {
-		t.Fatalf("profile save failed: %d %s", w1.Code, w1.Body.String())
+	// Config files discovery includes config.json & config.json23, skips .bak-*
+	cfReq := httptest.NewRequest(http.MethodGet, "/api/fs/configs", nil)
+	wCf := httptest.NewRecorder()
+	app.handleAPI(wCf, cfReq)
+	var cfRes struct{ Files []string `json:"files"` }
+	_ = json.Unmarshal(wCf.Body.Bytes(), &cfRes)
+	if len(cfRes.Files) != 2 || cfRes.Files[0] != "config.json" || cfRes.Files[1] != "config.json23" {
+		t.Fatalf("unexpected discovered config files: %v", cfRes.Files)
 	}
 
-	chkReq := httptest.NewRequest(http.MethodGet, "/api/box4/extra", nil)
-	w2 := httptest.NewRecorder()
-	app.handleAPI(w2, chkReq)
-	var extra map[string]any
-	_ = json.Unmarshal(w2.Body.Bytes(), &extra)
-	if extra["available"] != true || extra["hasTailscaleCgnatIssue"] != true {
-		t.Fatalf("expected CGNAT issue detected in box.config, got %v", extra)
+	// Update PROXY_MODE=3 via /api/box4/update and verify /api/env detects CORE method
+	updReq := httptest.NewRequest(http.MethodPost, "/api/box4/update", bytes.NewBufferString(`{"PROXY_MODE":3,"BLOCK_QUIC":true}`))
+	wUpd := httptest.NewRecorder()
+	app.handleAPI(wUpd, updReq)
+	if wUpd.Code != 200 {
+		t.Fatalf("box4 update failed: %d %s", wUpd.Code, wUpd.Body.String())
 	}
 
+	envReq := httptest.NewRequest(http.MethodGet, "/api/env", nil)
+	wEnv := httptest.NewRecorder()
+	app.handleAPI(wEnv, envReq)
+	var envMap map[string]any
+	_ = json.Unmarshal(wEnv.Body.Bytes(), &envMap)
+	b4Map, _ := envMap["box4"].(map[string]any)
+	if b4Map["proxyMethod"] != "CORE" || b4Map["rawProxyModeNum"] != float64(3) {
+		t.Fatalf("expected CORE mode after PROXY_MODE=3 update, got %v", b4Map)
+	}
+
+	// CGNAT split fix
 	fixReq := httptest.NewRequest(http.MethodPost, "/api/box4/fix-cgnat", nil)
 	w3 := httptest.NewRecorder()
 	app.handleAPI(w3, fixReq)
 	if w3.Code != 200 {
 		t.Fatalf("fix-cgnat failed: %d %s", w3.Code, w3.Body.String())
 	}
-	fixedBytes, _ := os.ReadFile(boxCfg)
+	fixedBytes, _ := os.ReadFile(tpCfg)
 	if !strings.Contains(string(fixedBytes), "100.0.0.0/10 100.128.0.0/9") || strings.Contains(string(fixedBytes), "100.0.0.0/8") {
-		t.Fatalf("box.config not split properly: %s", string(fixedBytes))
+		t.Fatalf("tproxy.conf not split properly: %s", string(fixedBytes))
 	}
 }

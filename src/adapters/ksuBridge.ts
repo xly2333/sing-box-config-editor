@@ -34,11 +34,7 @@ function ksuExec(cmd: string, options: Record<string, any> = {}): Promise<{ errn
     }
     const cbName = `__sbe_ksu_cb_${Date.now()}_${++cbSeq}`;
     window[cbName] = (errno: number, stdout: string, stderr: string) => {
-      try {
-        delete window[cbName];
-      } catch {
-        window[cbName] = undefined;
-      }
+      try { delete window[cbName]; } catch { window[cbName] = undefined; }
       resolve({ errno: Number(errno), stdout: stdout || '', stderr: stderr || '' });
     };
     try {
@@ -76,7 +72,7 @@ function base64ToUtf8(b64: string): string {
 function parseShellKeyValues(text: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
+    const line = rawLine.trim().replace(/^export\s+/, '');
     if (!line || line.startsWith('#')) continue;
     const m = /^([A-Za-z0-9_]+)\s*=\s*(.*)$/.exec(line);
     if (!m) continue;
@@ -93,6 +89,13 @@ function parseShellKeyValues(text: string): Record<string, string> {
     out[m[1].toLowerCase()] = val;
   }
   return out;
+}
+
+function replaceShellKVLine(txt: string, key: string, val: string | number | boolean): string {
+  const strVal = typeof val === 'boolean' ? (val ? '1' : '0') : typeof val === 'number' ? String(val) : `"${String(val).replace(/"/g, '\\"')}"`;
+  const re = new RegExp(`^(\\s*${key}\\s*=).*$`, 'm');
+  if (re.test(txt)) return txt.replace(re, `$1${strVal}`);
+  return txt.replace(/\s*$/, '') + `\n${key}=${strVal}\n`;
 }
 
 function parseNum(v?: string): number | null {
@@ -129,17 +132,11 @@ export class KsuBridge implements PlatformBridge {
     try {
       const saved = localStorage.getItem('sbe_ksu_workdir');
       if (saved && saved.startsWith('/')) this.workDir = saved;
-    } catch {
-      // ignore
-    }
+    } catch { /* ignore */ }
   }
 
   toast(msg: string) {
-    try {
-      window.ksu?.toast?.(msg);
-    } catch {
-      // ignore
-    }
+    try { window.ksu?.toast?.(msg); } catch { /* ignore */ }
   }
 
   private safeJoin(rel: string): string {
@@ -170,7 +167,6 @@ export class KsuBridge implements PlatformBridge {
         const w = await ksuExec(`printf '%s' ${sq(part)} >> ${sq(tmpB64)}`);
         if (w.errno !== 0) throw new Error(w.stderr || '写入分片失败');
       }
-      // Preserve owner/group/mode when target already exists (e.g. root:net_admin)
       const dec = await ksuExec(
         `base64 -d ${sq(tmpB64)} > ${sq(tmpOut)} && { if [ -f ${sq(absPath)} ]; then chown --reference=${sq(absPath)} ${sq(tmpOut)} 2>/dev/null || true; chmod --reference=${sq(absPath)} ${sq(tmpOut)} 2>/dev/null || chmod 0644 ${sq(tmpOut)}; else chmod 0644 ${sq(tmpOut)}; fi; } && mv -f ${sq(tmpOut)} ${sq(absPath)} && rm -f ${sq(tmpB64)}`
       );
@@ -192,21 +188,30 @@ export class KsuBridge implements PlatformBridge {
       this.readAbsFile(settingsIniPath)
     ]);
 
-    if (boxCfg !== null) {
+    if (boxCfg !== null || tproxyCfg !== null) {
       const kv = {
-        ...parseShellKeyValues(boxCfg),
+        ...(boxCfg ? parseShellKeyValues(boxCfg) : {}),
         ...(tproxyCfg ? parseShellKeyValues(tproxyCfg) : {})
       };
+      const rawMode = kv['PROXY_MODE'] !== undefined ? Number(kv['PROXY_MODE']) : null;
+      const method = kv['proxy_method']
+        ? kv['proxy_method'].toUpperCase()
+        : rawMode === 2
+          ? 'REDIRECT'
+          : rawMode === 3
+            ? 'CORE'
+            : 'TPROXY';
       return {
         variant: 'box4magisk',
-        configFile: boxConfigPath,
+        configFile: tproxyCfg !== null ? tproxyConfPath : boxConfigPath,
         binName: kv['bin_name'] || 'sing-box',
-        proxyMode: kv['proxy_mode'] || 'blacklist',
-        proxyMethod: (kv['proxy_method'] || kv['network_mode'] || 'TPROXY').toUpperCase(),
-        tproxyPort: parseNum(kv['tproxy_port']),
-        redirPort: parseNum(kv['redir_port']),
+        proxyMode: kv['APP_PROXY_MODE'] || kv['proxy_mode'] || 'blacklist',
+        proxyMethod: method,
+        rawProxyModeNum: rawMode,
+        tproxyPort: parseNum(kv['tproxy_port'] || kv['PROXY_TCP_PORT']),
+        redirPort: parseNum(kv['redir_port'] || kv['REDIR_PORT']),
         tunDevice: kv['tun_device'] || 'tun0',
-        ipv6: parseBool(kv['ipv6']),
+        ipv6: kv['PROXY_IPV6'] !== undefined ? kv['PROXY_IPV6'] === '1' : parseBool(kv['ipv6']),
         raw: kv
       };
     }
@@ -226,16 +231,30 @@ export class KsuBridge implements PlatformBridge {
         raw: kv
       };
     }
-
     return null;
   }
 
+  async listConfigFiles(): Promise<string[]> {
+    const entries = await this.listDir('.');
+    const files = entries
+      .filter((e) => {
+        if (e.type !== 'file' || e.name.startsWith('.')) return false;
+        const low = e.name.toLowerCase();
+        if (low.endsWith('.tmp.json') || low.includes('.bak-')) return false;
+        return /^config\.json/i.test(e.name) || /\.(json|jsonc)$/i.test(e.name);
+      })
+      .map((e) => e.name);
+    files.sort((a, b) => (a === 'config.json' ? -1 : b === 'config.json' ? 1 : a.localeCompare(b)));
+    return files.length ? files : ['config.json'];
+  }
+
   async getEnv(): Promise<EnvInfo> {
-    const [binCheck, verRes, runRes, box4] = await Promise.all([
+    const [binCheck, verRes, runRes, box4, cfgFiles] = await Promise.all([
       ksuExec(`if [ -x ${sq(this.binPath)} ]; then echo 1; elif [ -x ${sq(this.workDir + '/sing-box')} ]; then echo 2; else echo 0; fi`),
       ksuExec(`if [ -x ${sq(this.binPath)} ]; then ${sq(this.binPath)} version 2>/dev/null | head -n 1; elif [ -x ${sq(this.workDir + '/sing-box')} ]; then ${sq(this.workDir + '/sing-box')} version 2>/dev/null | head -n 1; fi`),
       ksuExec(`pidof sing-box >/dev/null 2>&1 && echo 1 || echo 0`),
-      this.detectBox4()
+      this.detectBox4(),
+      this.listConfigFiles()
     ]);
     const foundFlag = binCheck.stdout.trim();
     const resolvedBin = foundFlag === '1' ? this.binPath : foundFlag === '2' ? `${this.workDir}/sing-box` : null;
@@ -244,6 +263,7 @@ export class KsuBridge implements PlatformBridge {
       adapter: 'ksu',
       platform: 'android-kernelsu',
       workDir: this.workDir,
+      configFiles: cfgFiles,
       binPath: resolvedBin,
       coreVersion: verRes.stdout.trim() || null,
       running: runRes.stdout.trim() === '1',
@@ -252,9 +272,16 @@ export class KsuBridge implements PlatformBridge {
   }
 
   async setWorkDir(workDir: string): Promise<{ ok: boolean; workDir: string }> {
-    const clean = workDir.trim().replace(/\/+$/, '');
-    const r = await ksuExec(`[ -d ${sq(clean)} ] && echo 1 || echo 0`);
-    if (r.stdout.trim() !== '1') throw new Error(`目录不存在: ${clean}`);
+    let clean = workDir.trim().replace(/\/+$/, '');
+    const subCheck = await ksuExec(`if [ ! -f ${sq(clean + '/config.json')} ] && [ -f ${sq(clean + '/sing-box/config.json')} ]; then echo SUB; elif [ -d ${sq(clean)} ]; then echo OK; else echo NO; fi`);
+    const flag = subCheck.stdout.trim();
+    if (flag === 'NO') throw new Error(`目录不存在: ${clean}`);
+    if (flag === 'SUB') {
+      this.boxRoot = clean;
+      clean = `${clean}/sing-box`;
+    } else if (clean.endsWith('/sing-box')) {
+      this.boxRoot = clean.slice(0, -'/sing-box'.length) || '/data/adb/box';
+    }
     this.workDir = clean;
     try { localStorage.setItem('sbe_ksu_workdir', clean); } catch { /* ignore */ }
     return { ok: true, workDir: clean };
@@ -270,12 +297,7 @@ export class KsuBridge implements PlatformBridge {
       .filter(Boolean)
       .map((line) => {
         const [type, sz, ...rest] = line.split('|');
-        return {
-          name: rest.join('|'),
-          type: type === 'directory' ? 'directory' : 'file',
-          bytes: Number(sz) || 0,
-          mtime: 0
-        };
+        return { name: rest.join('|'), type: type === 'directory' ? 'directory' : 'file', bytes: Number(sz) || 0, mtime: 0 };
       });
   }
 
@@ -302,21 +324,16 @@ export class KsuBridge implements PlatformBridge {
     }
   }
 
-  async writeFile(
-    rel: string,
-    content: string,
-    opts: { backup?: boolean; checkBeforeWrite?: boolean } = {}
-  ): Promise<WriteResult> {
+  async writeFile(rel: string, content: string, opts: { backup?: boolean; checkBeforeWrite?: boolean } = {}): Promise<WriteResult> {
     const abs = this.safeJoin(rel);
+    const relLow = rel.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
     let checkResult: CheckResult | null = null;
-
-    if (opts.checkBeforeWrite && rel.toLowerCase().endsWith('config.json')) {
+    if (opts.checkBeforeWrite && !relLow.startsWith('source/') && !relLow.startsWith('ruleset/')) {
       checkResult = await this.checkConfig(content);
       if (!checkResult.ok && !checkResult.skipped) {
         return { ok: false, rel, error: 'sing-box check 未通过，已阻止写入', check: checkResult };
       }
     }
-
     let backupName: string | null = null;
     if (opts.backup !== false) {
       const bdir = `${this.workDir}/.editor-backups`;
@@ -326,7 +343,6 @@ export class KsuBridge implements PlatformBridge {
         `if [ -f ${sq(abs)} ]; then mkdir -p ${sq(bdir)} && cp -f ${sq(abs)} ${sq(`${bdir}/${backupName}`)}; ls -1t ${sq(bdir)} | tail -n +31 | while read f; do rm -f ${sq(bdir)}/"$f"; done; fi`
       );
     }
-
     await this.writeAbsFileAtomic(abs, content);
     return { ok: true, rel, backupName, check: checkResult };
   }
@@ -337,17 +353,10 @@ export class KsuBridge implements PlatformBridge {
       `if [ -d ${sq(bdir)} ]; then ls -1t ${sq(bdir)} | while read f; do [ -f ${sq(bdir)}/"$f" ] || continue; sz=$(wc -c < ${sq(bdir)}/"$f" 2>/dev/null || echo 0); echo "$sz|$f"; done; fi`
     );
     if (r.errno !== 0 || !r.stdout.trim()) return [];
-    return r.stdout
-      .split(/\r?\n/)
-      .filter(Boolean)
-      .map((line) => {
-        const idx = line.indexOf('|');
-        return {
-          bytes: Number(line.slice(0, idx)) || 0,
-          name: line.slice(idx + 1),
-          mtime: 0
-        };
-      });
+    return r.stdout.split(/\r?\n/).filter(Boolean).map((line) => {
+      const idx = line.indexOf('|');
+      return { bytes: Number(line.slice(0, idx)) || 0, name: line.slice(idx + 1), mtime: 0 };
+    });
   }
 
   async readBackup(name: string): Promise<string> {
@@ -363,18 +372,11 @@ export class KsuBridge implements PlatformBridge {
       `if [ -d ${sq(pdir)} ]; then ls -1t ${sq(pdir)} | while read f; do case "$f" in *.json) [ -f ${sq(pdir)}/"$f" ] || continue; sz=$(wc -c < ${sq(pdir)}/"$f" 2>/dev/null || echo 0); echo "$sz|$f" ;; esac; done; fi`
     );
     if (r.errno !== 0 || !r.stdout.trim()) return [];
-    return r.stdout
-      .split(/\r?\n/)
-      .filter(Boolean)
-      .map((line) => {
-        const idx = line.indexOf('|');
-        const fn = line.slice(idx + 1);
-        return {
-          name: fn.replace(/\.json$/i, ''),
-          bytes: Number(line.slice(0, idx)) || 0,
-          mtime: 0
-        };
-      });
+    return r.stdout.split(/\r?\n/).filter(Boolean).map((line) => {
+      const idx = line.indexOf('|');
+      const fn = line.slice(idx + 1);
+      return { name: fn.replace(/\.json$/i, ''), bytes: Number(line.slice(0, idx)) || 0, mtime: 0 };
+    });
   }
 
   async saveProfile(name: string, content: string): Promise<{ ok: boolean; name: string }> {
@@ -384,11 +386,11 @@ export class KsuBridge implements PlatformBridge {
     return { ok: true, name: nm };
   }
 
-  async activateProfile(name: string): Promise<{ ok: boolean; name?: string; content?: string; check?: CheckResult; error?: string }> {
+  async activateProfile(name: string, targetConfig = 'config.json'): Promise<{ ok: boolean; name?: string; content?: string; check?: CheckResult; error?: string }> {
     const nm = cleanProfileName(name);
     const content = nm ? await this.readAbsFile(`${this.workDir}/.editor-profiles/${nm}.json`) : null;
     if (!nm || content === null) return { ok: false, error: '方案不存在' };
-    const w = await this.writeFile('config.json', content, { backup: true, checkBeforeWrite: true });
+    const w = await this.writeFile(targetConfig || 'config.json', content, { backup: true, checkBeforeWrite: true });
     if (!w.ok) return { ok: false, error: w.error || '该方案未通过 sing-box check', check: w.check || undefined };
     return { ok: true, name: nm, content, check: w.check || undefined };
   }
@@ -432,7 +434,13 @@ export class KsuBridge implements PlatformBridge {
       hasTailscaleCgnatIssue: CGNAT8_RE.test(loc.v4),
       bypassIpv4: loc.v4,
       blockQuic: kv['BLOCK_QUIC'] === '1',
-      perfMode: kv['PERFORMANCE_MODE'] === '1'
+      perfMode: kv['PERFORMANCE_MODE'] === '1',
+      proxyMode: kv['PROXY_MODE'] !== undefined ? Number(kv['PROXY_MODE']) : 0,
+      proxyIpv6: kv['PROXY_IPV6'] !== undefined ? Number(kv['PROXY_IPV6']) : 0,
+      appProxyEnable: kv['APP_PROXY_ENABLE'] === '1',
+      appProxyMode: kv['APP_PROXY_MODE'] || 'blacklist',
+      bypassAppsList: kv['BYPASS_APPS_LIST'] || '',
+      proxyAppsList: kv['PROXY_APPS_LIST'] || ''
     };
   }
 
@@ -444,9 +452,27 @@ export class KsuBridge implements PlatformBridge {
       return { ok: true, message: `${baseName} 已放行 Tailscale 网段，无需修改` };
     }
     await ksuExec(`cp -f ${sq(loc.fp)} ${sq(`${loc.fp}.bak`)}`).catch(() => {});
-    const next = loc.txt.replace(CGNAT8_RE, '$1100.0.0.0/10 100.128.0.0/9$2');
+    const next = loc.txt.replace(/\r\n/g, '\n').replace(CGNAT8_RE, '$1100.0.0.0/10 100.128.0.0/9$2');
     await this.writeAbsFileAtomic(loc.fp, next);
     return { ok: true, message: `已修复 ${baseName}（拆分 100.0.0.0/8 放行 Tailscale 100.64.0.0/10）` };
+  }
+
+  async updateBox4Settings(patch: Record<string, string | number | boolean>): Promise<{ ok: boolean; message?: string; error?: string }> {
+    const loc = await this.locateBox4Cgnat();
+    if (!loc) return { ok: false, error: '未找到 tproxy.conf 或 box.config' };
+    const kv = parseShellKeyValues(loc.txt);
+    if (patch.PROXY_MODE !== undefined && String(patch.PROXY_MODE) === '3' && kv['PROXY_MODE'] !== '3') {
+      const tproxyScript = `${this.boxRoot}/scripts/box.tproxy`;
+      await ksuExec(`if [ -f ${sq(tproxyScript)} ]; then sh ${sq(tproxyScript)} stop >/dev/null 2>&1 || true; fi`).catch(() => {});
+    }
+    await ksuExec(`cp -f ${sq(loc.fp)} ${sq(`${loc.fp}.bak`)}`).catch(() => {});
+    let next = loc.txt.replace(/\r\n/g, '\n');
+    const ALLOWED = new Set(['PROXY_MODE', 'PROXY_IPV6', 'PERFORMANCE_MODE', 'BLOCK_QUIC', 'DNS_HIJACK_ENABLE', 'APP_PROXY_ENABLE', 'APP_PROXY_MODE', 'BYPASS_APPS_LIST', 'PROXY_APPS_LIST']);
+    for (const [k, v] of Object.entries(patch)) {
+      if (ALLOWED.has(k)) next = replaceShellKVLine(next, k, v);
+    }
+    await this.writeAbsFileAtomic(loc.fp, next);
+    return { ok: true, message: `已更新 ${loc.fp.split('/').pop()} 设置` };
   }
 
   async controlService(action: 'start' | 'stop' | 'restart' | 'status' | 'recover'): Promise<ServiceResult> {
@@ -455,11 +481,9 @@ export class KsuBridge implements PlatformBridge {
       const running = r.stdout.trim() === '1';
       return { ok: true, running, message: running ? 'sing-box 运行中' : 'sing-box 未运行' };
     }
-
     const svc = `${this.boxRoot}/scripts/box.service`;
     const tproxy = `${this.boxRoot}/scripts/box.tproxy`;
     const ipt = `${this.boxRoot}/scripts/box.iptables`;
-
     const netScript = `if [ -f ${sq(tproxy)} ]; then NET=${sq(tproxy)}; EN=start; DIS=stop; elif [ -f ${sq(ipt)} ]; then NET=${sq(ipt)}; EN=enable; DIS=disable; else NET=""; fi`;
     const precheck = `[ ! -x ${sq(this.binPath)} ] || ${sq(this.binPath)} check -D ${sq(this.workDir)} -c ${sq(this.workDir + '/config.json')} --disable-color 2>&1`;
 
@@ -475,17 +499,14 @@ export class KsuBridge implements PlatformBridge {
     }
     const r = await ksuExec(cmd);
     const out = [r.stdout, r.stderr].filter(Boolean).join('\n').trim();
-    return {
-      ok: r.errno === 0,
-      message: out || (r.errno === 0 ? `box4magisk ${action} 完成` : `执行失败 (errno=${r.errno})`)
-    };
+    return { ok: r.errno === 0, message: out || (r.errno === 0 ? `box4 ${action} 完成` : `执行失败 (errno=${r.errno})`) };
   }
 
   async readLogs(rel?: string, tail = 150): Promise<LogResult> {
     const candidates = [
+      `${this.boxRoot}/run/run.log`,
       `${this.boxRoot}/run/runs.log`,
-      `${this.boxRoot}/run/sing-box.log`,
-      `${this.boxRoot}/run/error.log`,
+      `${this.boxRoot}/run/error_sing-box.log`,
       `${this.workDir}/sing-box.log`
     ];
     const checkCmd = candidates.map((p) => `[ -f ${sq(p)} ] && echo ${sq(p)}`).join('; ');

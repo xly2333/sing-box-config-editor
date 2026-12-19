@@ -51,6 +51,7 @@ func (a *appState) handleAPI(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, 200, map[string]any{
 			"adapter": "http", "backend": "sb-edit-go", "version": appVersion,
 			"platform": detectPlatformLabel(b4 != nil), "workDir": wd,
+			"configFiles": listWorkspaceConfigFiles(wd),
 			"binPath": binPtr, "coreVersion": verPtr, "running": isProcessRunning(bn),
 			"hasStartVbs": hs == nil, "hasStopVbs": hp == nil, "box4": b4,
 		})
@@ -68,8 +69,15 @@ func (a *appState) handleAPI(w http.ResponseWriter, r *http.Request) {
 			sendJSON(w, 400, map[string]any{"error": "目录不存在: " + nd})
 			return
 		}
+		if _, errCfg := os.Stat(filepath.Join(nd, "config.json")); errCfg != nil {
+			if fiSub, errSub := os.Stat(filepath.Join(nd, "sing-box", "config.json")); errSub == nil && !fiSub.IsDir() {
+				nd = filepath.Join(nd, "sing-box")
+			}
+		}
 		a.setWorkDir(nd)
 		sendJSON(w, 200, map[string]any{"ok": true, "workDir": nd})
+	case p == "/api/fs/configs" && r.Method == http.MethodGet:
+		sendJSON(w, 200, map[string]any{"files": listWorkspaceConfigFiles(wd)})
 	case p == "/api/fs/list" && r.Method == http.MethodGet:
 		a.handleListDir(w, r, wd)
 	case p == "/api/fs/read" && r.Method == http.MethodGet:
@@ -113,7 +121,7 @@ func (a *appState) handleAPI(w http.ResponseWriter, r *http.Request) {
 		a.handleSubFetch(w, r, wd)
 	case strings.HasPrefix(p, "/api/profiles"):
 		a.handleProfiles(w, r, wd)
-	case p == "/api/box4/extra" || p == "/api/box4/fix-cgnat":
+	case p == "/api/box4/extra" || p == "/api/box4/fix-cgnat" || p == "/api/box4/update":
 		a.handleBox4Extra(w, r, wd)
 	default:
 		sendJSON(w, 404, map[string]any{"error": "API endpoint not found"})

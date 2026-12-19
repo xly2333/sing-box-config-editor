@@ -26,8 +26,10 @@ func (a *appState) handleWriteFile(w http.ResponseWriter, r *http.Request, wd st
 	if err != nil {
 		sendJSON(w, 400, map[string]any{"error": err.Error()}); return
 	}
+	relClean := strings.ToLower(strings.TrimLeft(strings.ReplaceAll(strings.TrimSpace(body.Rel), "\\", "/"), "/"))
+	isDataSubdir := strings.HasPrefix(relClean, "source/") || strings.HasPrefix(relClean, "ruleset/")
 	var chk *checkResult
-	if body.CheckBeforeWrite && strings.EqualFold(filepath.Base(full), "config.json") {
+	if body.CheckBeforeWrite && !isDataSubdir {
 		res := runSingBoxCheck(wd, a.explicitBoxRoot, body.Content)
 		chk = &res
 		if !res.OK && !res.Skipped {

@@ -5,6 +5,47 @@ import (
 	"strings"
 )
 
+func splitInlineYAMLMap(body string) map[string]string {
+	out := map[string]string{}
+	depth := 0
+	var quote byte
+	start := 0
+	push := func(seg string) {
+		idx := strings.IndexByte(seg, ':')
+		if idx <= 0 {
+			return
+		}
+		k := strings.TrimSpace(seg[:idx])
+		v := strings.Trim(strings.TrimSpace(seg[idx+1:]), "\"'")
+		if k != "" {
+			out[k] = v
+		}
+	}
+	for i := 0; i < len(body); i++ {
+		ch := body[i]
+		if quote != 0 {
+			if ch == quote && (i == 0 || body[i-1] != '\\') {
+				quote = 0
+			}
+			continue
+		}
+		if ch == '"' || ch == '\'' {
+			quote = ch
+		} else if ch == '{' || ch == '[' {
+			depth++
+		} else if ch == '}' || ch == ']' {
+			if depth > 0 {
+				depth--
+			}
+		} else if ch == ',' && depth == 0 {
+			push(body[start:i])
+			start = i + 1
+		}
+	}
+	push(body[start:])
+	return out
+}
+
 func parseClashYAMLProxies(text string) []map[string]any {
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	inP := false
@@ -38,12 +79,7 @@ func parseClashYAMLProxies(text string) []map[string]any {
 		}
 		if strings.HasPrefix(t, "- {") && strings.HasSuffix(t, "}") {
 			flush()
-			it := map[string]string{}
-			for _, seg := range strings.Split(t[3:len(t)-1], ",") {
-				if idx := strings.IndexByte(seg, ':'); idx > 0 {
-					it[strings.TrimSpace(seg[:idx])] = strings.Trim(strings.TrimSpace(seg[idx+1:]), "\"'")
-				}
-			}
+			it := splitInlineYAMLMap(t[3 : len(t)-1])
 			if len(it) > 0 {
 				items = append(items, it)
 			}
@@ -58,9 +94,21 @@ func parseClashYAMLProxies(text string) []map[string]any {
 		if cur != nil {
 			if idx := strings.IndexByte(t, ':'); idx > 0 {
 				k := strings.TrimSpace(t[:idx])
-				v := strings.Trim(strings.TrimSpace(t[idx+1:]), "\"'")
+				rawV := strings.TrimSpace(t[idx+1:])
+				if strings.HasPrefix(rawV, "{") && strings.HasSuffix(rawV, "}") {
+					prefix := k
+					if k == "headers" && subSection == "ws-opts" {
+						prefix = "ws-headers"
+					}
+					for nk, nv := range splitInlineYAMLMap(rawV[1 : len(rawV)-1]) {
+						cur[prefix+"."+nk] = nv
+					}
+					continue
+				}
+				v := strings.Trim(rawV, "\"'")
 				if v == "" {
-					if k == "ws-opts" || k == "grpc-opts" || k == "reality-opts" || k == "headers" {
+					switch k {
+					case "ws-opts", "grpc-opts", "reality-opts", "httpupgrade-opts", "h2-opts", "http-opts", "plugin-opts", "headers":
 						if k == "headers" && subSection == "ws-opts" {
 							subSection = "ws-headers"
 						} else {
@@ -69,8 +117,12 @@ func parseClashYAMLProxies(text string) []map[string]any {
 					}
 					continue
 				}
-				if indent <= 4 && subSection != "" && k != "path" && k != "Host" && k != "host" && k != "grpc-service-name" && k != "public-key" && k != "short-id" {
-					subSection = ""
+				if indent <= 4 && subSection != "" {
+					switch k {
+					case "path", "Host", "host", "grpc-service-name", "public-key", "short-id", "mode", "max-early-data", "early-data-header-name":
+					default:
+						subSection = ""
+					}
 				}
 				if subSection != "" {
 					cur[subSection+"."+k] = v
@@ -97,11 +149,33 @@ func applyClashTransport(ob map[string]any, m map[string]string) {
 		if h := firstNonEmpty(m["ws-headers.Host"], m["ws-headers.host"], m["ws-opts.Host"], m["servername"]); h != "" {
 			tr["headers"] = map[string]string{"Host": h}
 		}
+		if ed, err := strconv.Atoi(m["ws-opts.max-early-data"]); err == nil && ed > 0 {
+			tr["max_early_data"] = ed
+			tr["early_data_header_name"] = firstNonEmpty(m["ws-opts.early-data-header-name"], "Sec-WebSocket-Protocol")
+		}
 		ob["transport"] = tr
 	case "grpc":
 		ob["transport"] = map[string]any{"type": "grpc", "service_name": firstNonEmpty(m["grpc-opts.grpc-service-name"], m["grpc-service-name"])}
 	case "httpupgrade":
-		ob["transport"] = map[string]any{"type": "httpupgrade", "path": firstNonEmpty(m["ws-opts.path"], "/")}
+		tr := map[string]any{"type": "httpupgrade", "path": firstNonEmpty(m["httpupgrade-opts.path"], m["ws-opts.path"], "/")}
+		if h := firstNonEmpty(m["httpupgrade-opts.host"], m["ws-headers.Host"]); h != "" {
+			tr["headers"] = map[string]string{"Host": h}
+		}
+		ob["transport"] = tr
+	case "h2", "http":
+		tr := map[string]any{"type": "http", "path": firstNonEmpty(m["h2-opts.path"], m["http-opts.path"], "/")}
+		if h := strings.Trim(m["h2-opts.host"], "[]"); h != "" {
+			var hosts []string
+			for _, p := range strings.Split(h, ",") {
+				if s := strings.Trim(strings.TrimSpace(p), "\"'"); s != "" {
+					hosts = append(hosts, s)
+				}
+			}
+			if len(hosts) > 0 {
+				tr["host"] = hosts
+			}
+		}
+		ob["transport"] = tr
 	}
 }
 
@@ -115,7 +189,17 @@ func clashMapToSingBox(m map[string]string) map[string]any {
 	ins := strings.EqualFold(m["skip-cert-verify"], "true")
 	tlsObj := func(en bool, h3 bool) map[string]any {
 		t := map[string]any{"enabled": en, "server_name": sni, "insecure": ins}
-		if h3 {
+		if rawAlpn := strings.Trim(m["alpn"], "[]"); rawAlpn != "" {
+			var arr []string
+			for _, a := range strings.Split(rawAlpn, ",") {
+				if s := strings.Trim(strings.TrimSpace(a), "\"'"); s != "" {
+					arr = append(arr, s)
+				}
+			}
+			if len(arr) > 0 {
+				t["alpn"] = arr
+			}
+		} else if h3 {
 			t["alpn"] = []string{"h3"}
 		}
 		if fp := m["client-fingerprint"]; fp != "" {
@@ -129,20 +213,41 @@ func clashMapToSingBox(m map[string]string) map[string]any {
 	}
 	switch typ {
 	case "ss", "shadowsocks":
-		return map[string]any{"type": "shadowsocks", "tag": name, "server": srv, "server_port": port, "method": m["cipher"], "password": m["password"]}
+		ob := map[string]any{"type": "shadowsocks", "tag": name, "server": srv, "server_port": port, "method": firstNonEmpty(m["cipher"], "aes-256-gcm"), "password": m["password"]}
+		if m["plugin"] == "obfs" {
+			ob["plugin"] = "obfs-local"
+			ob["plugin_opts"] = "obfs=" + firstNonEmpty(m["plugin-opts.mode"], "tls") + ";obfs-host=" + firstNonEmpty(m["plugin-opts.host"], "www.bing.com")
+		}
+		return ob
 	case "trojan":
 		ob := map[string]any{"type": "trojan", "tag": name, "server": srv, "server_port": port, "password": m["password"], "tls": tlsObj(true, false)}
 		applyClashTransport(ob, m)
 		return ob
 	case "hysteria2", "hy2":
 		ob := map[string]any{"type": "hysteria2", "tag": name, "server": srv, "server_port": port, "password": m["password"], "tls": tlsObj(true, true)}
-		if m["obfs"] != "" {
+		if m["obfs"] != "" && m["obfs"] != "none" {
 			ob["obfs"] = map[string]any{"type": m["obfs"], "password": m["obfs-password"]}
 		}
+		if hop := normalizePortSpecGo(firstNonEmpty(m["ports"], m["mport"])); len(hop) > 0 {
+			ob["server_ports"] = hop
+		}
 		return ob
+	case "hysteria":
+		up, _ := strconv.Atoi(m["up"])
+		if up <= 0 { up = 50 }
+		down, _ := strconv.Atoi(m["down"])
+		if down <= 0 { down = 200 }
+		return map[string]any{
+			"type": "hysteria", "tag": name, "server": srv, "server_port": port,
+			"auth_str": firstNonEmpty(m["auth-str"], m["auth_str"]),
+			"up_mbps": up, "down_mbps": down, "tls": tlsObj(true, true),
+		}
 	case "vless":
 		tlsEn := strings.EqualFold(m["tls"], "true") || m["reality-opts.public-key"] != ""
-		ob := map[string]any{"type": "vless", "tag": name, "server": srv, "server_port": port, "uuid": m["uuid"], "tls": tlsObj(tlsEn, false), "packet_encoding": "xudp"}
+		ob := map[string]any{"type": "vless", "tag": name, "server": srv, "server_port": port, "uuid": m["uuid"], "packet_encoding": "xudp"}
+		if tlsEn {
+			ob["tls"] = tlsObj(true, false)
+		}
 		if m["flow"] != "" {
 			ob["flow"] = m["flow"]
 		}
@@ -159,7 +264,39 @@ func clashMapToSingBox(m map[string]string) map[string]any {
 	case "anytls":
 		return map[string]any{"type": "anytls", "tag": name, "server": srv, "server_port": port, "password": m["password"], "tls": tlsObj(true, false)}
 	case "tuic":
-		return map[string]any{"type": "tuic", "tag": name, "server": srv, "server_port": port, "uuid": m["uuid"], "password": m["password"], "tls": tlsObj(true, true)}
+		return map[string]any{
+			"type": "tuic", "tag": name, "server": srv, "server_port": port, "uuid": m["uuid"], "password": m["password"],
+			"congestion_control": firstNonEmpty(m["congestion-controller"], "bbr"),
+			"udp_relay_mode":     firstNonEmpty(m["udp-relay-mode"], "native"),
+			"tls":                tlsObj(true, true),
+		}
+	case "socks5":
+		ob := map[string]any{"type": "socks", "tag": name, "server": srv, "server_port": port, "version": "5"}
+		if m["username"] != "" { ob["username"] = m["username"] }
+		if m["password"] != "" { ob["password"] = m["password"] }
+		return ob
+	case "http":
+		ob := map[string]any{"type": "http", "tag": name, "server": srv, "server_port": port}
+		if m["username"] != "" { ob["username"] = m["username"] }
+		if m["password"] != "" { ob["password"] = m["password"] }
+		if strings.EqualFold(m["tls"], "true") { ob["tls"] = tlsObj(true, false) }
+		return ob
+	case "wireguard":
+		ip := firstNonEmpty(m["ip"], "10.0.0.2/32")
+		if !strings.Contains(ip, "/") { ip += "/32" }
+		addrs := []string{ip}
+		if v6 := m["ipv6"]; v6 != "" {
+			if !strings.Contains(v6, "/") { v6 += "/128" }
+			addrs = append(addrs, v6)
+		}
+		mtu, _ := strconv.Atoi(m["mtu"])
+		if mtu <= 0 { mtu = 1408 }
+		return map[string]any{
+			"type": "wireguard", "tag": name, "server": srv, "server_port": port,
+			"local_address": addrs, "private_key": m["private-key"], "peer_public_key": m["public-key"], "mtu": mtu,
+		}
+	case "ssh":
+		return map[string]any{"type": "ssh", "tag": name, "server": srv, "server_port": port, "user": firstNonEmpty(m["username"], "root"), "password": m["password"]}
 	}
 	return nil
 }

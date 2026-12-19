@@ -7,6 +7,12 @@ import (
 	"strings"
 )
 
+var proxyOutboundTypes = map[string]bool{
+	"vless": true, "vmess": true, "trojan": true, "shadowsocks": true, "shadowsocksr": true,
+	"hysteria": true, "hysteria2": true, "tuic": true, "anytls": true, "wireguard": true,
+	"ssh": true, "socks": true, "http": true, "shadowtls": true, "tor": true, "naive": true,
+}
+
 func parseUserinfoHeader(h string) map[string]int64 {
 	if strings.TrimSpace(h) == "" { return nil }
 	res := map[string]int64{}
@@ -33,6 +39,17 @@ func dedupOutboundTags(obs []map[string]any) []map[string]any {
 	return obs
 }
 
+func filterProxyNodes(obs []map[string]any) []map[string]any {
+	var out []map[string]any
+	for _, o := range obs {
+		t, _ := o["type"].(string)
+		if proxyOutboundTypes[strings.ToLower(t)] {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
 func convertSubBody(rawText string) (string, []map[string]any) {
 	tr := strings.TrimSpace(rawText)
 	lines := strings.Split(strings.ReplaceAll(tr, "\r\n", "\n"), "\n")
@@ -40,11 +57,27 @@ func convertSubBody(rawText string) (string, []map[string]any) {
 	for i < len(lines) && (strings.TrimSpace(lines[i]) == "" || strings.HasPrefix(strings.TrimSpace(lines[i]), "#")) { i++ }
 	nc := strings.TrimSpace(strings.Join(lines[i:], "\n"))
 	if strings.HasPrefix(nc, "{") {
+		var rawObj map[string]any
+		if json.Unmarshal([]byte(nc), &rawObj) == nil {
+			if xr := parseXrayJSONOutbounds(rawObj); len(xr) > 0 {
+				return "xray-json", dedupOutboundTags(xr)
+			}
+		}
 		var obj struct{ Outbounds []map[string]any `json:"outbounds"` }
-		if json.Unmarshal([]byte(nc), &obj) == nil && len(obj.Outbounds) > 0 { return "sing-box-json", obj.Outbounds }
+		if json.Unmarshal([]byte(nc), &obj) == nil && len(obj.Outbounds) > 0 {
+			nodes := filterProxyNodes(obj.Outbounds)
+			if len(nodes) > 0 {
+				return "sing-box-json", dedupOutboundTags(nodes)
+			}
+		}
 	} else if strings.HasPrefix(nc, "[") {
 		var arr []map[string]any
-		if json.Unmarshal([]byte(nc), &arr) == nil && len(arr) > 0 { return "sing-box-array", arr }
+		if json.Unmarshal([]byte(nc), &arr) == nil && len(arr) > 0 {
+			nodes := filterProxyNodes(arr)
+			if len(nodes) > 0 {
+				return "sing-box-array", dedupOutboundTags(nodes)
+			}
+		}
 	}
 	if strings.Contains(tr, "proxies:") {
 		if obs := parseClashYAMLProxies(tr); len(obs) > 0 { return "clash-yaml", dedupOutboundTags(obs) }
@@ -58,7 +91,11 @@ func convertSubBody(rawText string) (string, []map[string]any) {
 	}
 	if obs := parseL(tr); len(obs) > 0 { return "share-links", dedupOutboundTags(obs) }
 	if dec, err := decodeB64Loose(tr); err == nil {
-		if obs := parseL(string(dec)); len(obs) > 0 { return "base64-links", dedupOutboundTags(obs) }
+		decStr := string(dec)
+		if strings.Contains(decStr, "proxies:") {
+			if obs := parseClashYAMLProxies(decStr); len(obs) > 0 { return "base64-clash-yaml", dedupOutboundTags(obs) }
+		}
+		if obs := parseL(decStr); len(obs) > 0 { return "base64-links", dedupOutboundTags(obs) }
 	}
 	return "unknown", nil
 }

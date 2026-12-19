@@ -1,4 +1,5 @@
 import { parseJsonc } from './jsonc';
+import { PROXY_OUTBOUND_TYPES } from './subConvert';
 import type {
   Box4ConfigInfo,
   ConfigAnalysis,
@@ -16,9 +17,69 @@ function toStringArray(v: unknown): string[] {
   return [];
 }
 
-/**
- * Convert Go/RE2 inline flags such as (?i) into JS RegExp safely.
- */
+function extractResolverServer(v: unknown): string | null {
+  if (typeof v === 'string' && v.trim()) return v.trim();
+  if (v && typeof v === 'object' && typeof (v as any).server === 'string') return (v as any).server.trim();
+  return null;
+}
+
+const CN_DIRECT_RULESET_NAMES = new Set([
+  'cn', 'direct', 'cnip', 'private', 'geosite-cn', 'geoip-cn',
+  'cn-domain', 'cn-ip', 'private-domain', 'private-ip', 'china', 'domestic'
+]);
+
+function collectNestedRuleArray(r: any, field: string): string[] {
+  if (!r || typeof r !== 'object') return [];
+  const out = [...toStringArray(r[field])];
+  if (r.type === 'logical' && Array.isArray(r.rules)) {
+    for (const sub of r.rules) out.push(...collectNestedRuleArray(sub, field));
+  }
+  return out;
+}
+
+export function isCnOrDirectRouteRule(r: any): boolean {
+  const rs = collectNestedRuleArray(r, 'rule_set').map((s) => s.toLowerCase());
+  const sfx = collectNestedRuleArray(r, 'domain_suffix').map((s) => s.toLowerCase());
+  return rs.some((s) => CN_DIRECT_RULESET_NAMES.has(s)) || sfx.includes('.cn') || sfx.includes('cn');
+}
+
+export function isAdsRouteRule(r: any): boolean {
+  if (r?.action !== 'reject' && !String(r?.outbound || '').toLowerCase().includes('reject') && !String(r?.outbound || '').toLowerCase().includes('block')) {
+    return false;
+  }
+  return collectNestedRuleArray(r, 'rule_set').some((s) => {
+    const low = s.toLowerCase();
+    return low.includes('ads') || low.includes('adblock') || low.includes('awavenue');
+  });
+}
+
+export function detectPrimaryProxyTag(cfg: Record<string, any> | null): string | null {
+  if (!cfg) return null;
+  const outbounds: any[] = Array.isArray(cfg.outbounds) ? cfg.outbounds : [];
+  const byTag = new Map<string, any>();
+  for (const o of outbounds) {
+    if (o?.tag) byTag.set(String(o.tag), o);
+  }
+  const isNonProxySelector = (tag: string) => /国内|直连|direct|block|reject|广告|dns/i.test(tag);
+
+  const routeFinal = typeof cfg.route?.final === 'string' ? cfg.route.final : '';
+  if (routeFinal && byTag.has(routeFinal)) {
+    const fin = byTag.get(routeFinal);
+    if (fin?.type === 'selector') {
+      const candTag = fin.default || (Array.isArray(fin.outbounds) ? fin.outbounds[0] : '');
+      const cand = candTag ? byTag.get(String(candTag)) : null;
+      if (cand && (cand.type === 'selector' || cand.type === 'urltest') && !isNonProxySelector(cand.tag)) {
+        return String(cand.tag);
+      }
+      if (!isNonProxySelector(fin.tag)) return String(fin.tag);
+    }
+  }
+  const firstSel = outbounds.find((o) => o?.type === 'selector' && o?.tag && !isNonProxySelector(String(o.tag)));
+  if (firstSel) return String(firstSel.tag);
+  const anyGroup = outbounds.find((o) => (o?.type === 'selector' || o?.type === 'urltest') && o?.tag);
+  return anyGroup ? String(anyGroup.tag) : null;
+}
+
 export function compileSingBoxRegex(pattern: string): { regex: RegExp | null; error?: string } {
   if (!pattern) return { regex: null };
   try {
@@ -31,7 +92,6 @@ export function compileSingBoxRegex(pattern: string): { regex: RegExp | null; er
       }
       src = src.slice(inlineFlag[0].length);
     }
-    // Strip remaining (?i) occurrences if embedded mid-pattern
     if (src.includes('(?i)')) {
       if (!flags.includes('i')) flags += 'i';
       src = src.replace(/\(\?i\)/g, '');
@@ -72,7 +132,6 @@ export function parseProviderFile(rawText: string): ParsedProviderFile {
   let meta: SubscriptionMeta | null = null;
   let body = rawText.trimStart();
 
-  // Parse leading `# upload=...; download=...; total=...; expire=...;` comment header
   if (body.startsWith('#')) {
     const nl = body.indexOf('\n');
     const headerLine = nl === -1 ? body : body.slice(0, nl);
@@ -107,7 +166,27 @@ export function parseProviderFile(rawText: string): ParsedProviderFile {
 export function expandRuleSets(rawRuleSets: unknown): ExpandedRuleSet[] {
   if (!Array.isArray(rawRuleSets)) return [];
   const result: ExpandedRuleSet[] = [];
-  rawRuleSets.forEach((item: any, idx: number) => { if (!item || typeof item !== 'object') return; const tags = toStringArray(item.tag); const isBatch = Array.isArray(item.tag); for (const tag of tags) { result.push({ tag, type: String(item.type || 'unknown'), format: item.format, url: typeof item.url === 'string' ? item.url.replace(/\{tag\}/g, tag) : undefined, path: typeof item.path === 'string' ? item.path.replace(/\{tag\}/g, tag) : undefined, http_client: item.http_client, update_interval: item.update_interval, sourceIndex: idx, isBatch }); } }); return result;
+  rawRuleSets.forEach((item: any, idx: number) => {
+    if (!item || typeof item !== 'object') return;
+    const tags = toStringArray(item.tag);
+    const isBatch = Array.isArray(item.tag);
+    for (const tag of tags) {
+      result.push({
+        tag,
+        type: String(item.type || 'unknown'),
+        format: item.format,
+        url: typeof item.url === 'string' ? item.url.replace(/\{tag\}/g, tag) : undefined,
+        path: typeof item.path === 'string' ? item.path.replace(/\{tag\}/g, tag) : undefined,
+        http_client: typeof item.http_client === 'string' ? item.http_client : undefined,
+        download_detour: typeof item.download_detour === 'string' ? item.download_detour : undefined,
+        update_interval: item.update_interval,
+        rulesCount: item.type === 'inline' && Array.isArray(item.rules) ? item.rules.length : undefined,
+        sourceIndex: idx,
+        isBatch
+      });
+    }
+  });
+  return result;
 }
 
 function collectRuleConditions(rules: any[]): any[] {
@@ -133,6 +212,20 @@ function isUnconditionalRule(rule: any): boolean {
   return keys.length > 0 && keys.every((k) => actionOrTarget.has(k));
 }
 
+function isPublicListenAddr(addr: unknown): boolean {
+  if (typeof addr !== 'string') return false;
+  const s = addr.trim().toLowerCase();
+  if (!s) return false;
+  return (
+    s === '::' ||
+    s === '0.0.0.0' ||
+    s.startsWith('0.0.0.0:') ||
+    s.startsWith('[::]:') ||
+    s.startsWith(':::') ||
+    /^:\d+$/.test(s)
+  );
+}
+
 export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): ConfigAnalysis {
   const { data: cfg, errors: syntaxErrors } = parseJsonc<Record<string, any>>(rawText);
   const issues: LintIssue[] = [];
@@ -152,8 +245,13 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
       syntaxErrors,
       expandedRuleSets: [],
       outboundTags: [],
+      inlineNodes: [],
+      primaryProxyTag: null,
+      directTags: [],
       dnsServerTags: [],
       providerTags: [],
+      providerFieldKey: 'providers',
+      schemaFlavor: 'modern-114',
       httpClientTags: [],
       clashModes: ['Rule', 'Global', 'Direct'],
       ipv6Mode: 'custom',
@@ -174,12 +272,26 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
     ...endpointTags
   ];
   const outboundSet = new Set(outboundTags);
+  const directTags = outbounds.filter((o: any) => o?.type === 'direct' && typeof o?.tag === 'string').map((o: any) => String(o.tag));
+  const primaryProxyTag = detectPrimaryProxyTag(cfg);
+
+  const inlineNodes: ProviderNode[] = outbounds
+    .filter((o: any) => o && typeof o === 'object' && typeof o.tag === 'string' && PROXY_OUTBOUND_TYPES.has(String(o.type || '').toLowerCase()))
+    .map((o: any) => ({
+      tag: o.tag,
+      type: String(o.type),
+      server: typeof o.server === 'string' ? o.server : undefined,
+      server_port: typeof o.server_port === 'number' ? o.server_port : undefined,
+      raw: o
+    }));
 
   const dnsServers = Array.isArray(cfg.dns?.servers) ? cfg.dns.servers : [];
   const dnsServerTags = dnsServers.map((s: any) => s?.tag).filter((t: any): t is string => typeof t === 'string');
   const dnsServerSet = new Set(dnsServerTags);
 
-  const providers = Array.isArray(cfg.providers) ? cfg.providers : [];
+  const providerFieldKey: 'providers' | 'outbound_providers' =
+    !Array.isArray(cfg.providers) && Array.isArray(cfg.outbound_providers) ? 'outbound_providers' : 'providers';
+  const providers = Array.isArray(cfg[providerFieldKey]) ? cfg[providerFieldKey] : [];
   const providerTags = providers.map((p: any) => p?.tag).filter((t: any): t is string => typeof t === 'string');
   const providerSet = new Set(providerTags);
 
@@ -187,12 +299,26 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
   const httpClientTags = httpClients.map((h: any) => h?.tag).filter((t: any): t is string => typeof t === 'string');
   const httpClientSet = new Set(httpClientTags);
 
+  const inbounds = Array.isArray(cfg.inbounds) ? cfg.inbounds : [];
+  const hasLegacyDns = dnsServers.some((s: any) => typeof s?.address === 'string' && !s?.type) || Boolean(cfg.dns?.fakeip);
+  const hasLegacyInboundSniff = inbounds.some((i: any) => 'sniff' in (i || {}));
+  const hasRef1ndExt =
+    Array.isArray(cfg.providers) ||
+    Array.isArray(cfg.outbound_providers) ||
+    Array.isArray(cfg.http_clients) ||
+    Boolean(cfg.experimental?.urltest_unified_delay) ||
+    inbounds.some((i: any) => i?.type === 'ebpf');
+  const schemaFlavor: ConfigAnalysis['schemaFlavor'] = hasLegacyDns || hasLegacyInboundSniff
+    ? 'legacy-111'
+    : hasRef1ndExt
+      ? 'ref1nd-xireiki'
+      : 'modern-114';
+
   const dnsRules = Array.isArray(cfg.dns?.rules) ? cfg.dns.rules : [];
   const routeRules = Array.isArray(cfg.route?.rules) ? cfg.route.rules : [];
   const allDnsConds = collectRuleConditions(dnsRules);
   const allRouteConds = collectRuleConditions(routeRules);
 
-  // Discover all clash modes (including custom ones like AllowAds)
   const modeSet = new Set<string>(['Rule', 'Global', 'Direct']);
   if (typeof cfg.experimental?.clash_api?.default_mode === 'string') {
     modeSet.add(cfg.experimental.clash_api.default_mode);
@@ -201,11 +327,12 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
     for (const m of toStringArray(r.clash_mode)) modeSet.add(m);
   }
 
-  // Dashboards discovery
   const dashboards: Array<{ label: string; url: string; kind: 'clash' | 'native' }> = [];
   const clashCtrl = cfg.experimental?.clash_api?.external_controller;
   if (typeof clashCtrl === 'string' && clashCtrl.trim()) {
-    const host = clashCtrl.startsWith(':') ? `127.0.0.1${clashCtrl}` : clashCtrl.replace(/^0\.0\.0\.0/, '127.0.0.1');
+    const host = clashCtrl.startsWith(':')
+      ? `127.0.0.1${clashCtrl}`
+      : clashCtrl.replace(/^(0\.0\.0\.0|\[::\]|::)/, '127.0.0.1');
     dashboards.push({ label: 'Zashboard / Clash API', url: `http://${host}/ui/`, kind: 'clash' });
   }
   if (Array.isArray(cfg.services)) {
@@ -218,6 +345,21 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
   }
 
   // 1. Reference integrity checks
+  const checkResolverRef = (val: unknown, where: string) => {
+    const srv = extractResolverServer(val);
+    if (srv && dnsServerTags.length > 0 && !dnsServerSet.has(srv)) {
+      issues.push({
+        id: `ref-resolver-${where}-${srv}`,
+        severity: 'error',
+        category: 'reference',
+        title: `${where} 的 domain_resolver 引用了不存在的 DNS 服务器 "${srv}"`,
+        detail: '请检查 dns.servers 列表中是否存在该 tag。'
+      });
+    }
+  };
+
+  checkResolverRef(cfg.route?.default_domain_resolver, 'route.default_domain_resolver');
+
   for (const r of allDnsConds) {
     for (const rs of toStringArray(r.rule_set)) {
       if (!ruleSetSet.has(rs)) {
@@ -230,7 +372,7 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
         });
       }
     }
-    if (typeof r.server === 'string' && !dnsServerSet.has(r.server)) {
+    if (typeof r.server === 'string' && dnsServerTags.length > 0 && !dnsServerSet.has(r.server)) {
       issues.push({
         id: `ref-dns-srv-${r.server}`,
         severity: 'error',
@@ -251,8 +393,19 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
         detail: '请检查顶层 endpoints 中是否定义了该 tag。'
       });
     }
+    if (typeof srv?.detour === 'string' && !outboundSet.has(srv.detour)) {
+      issues.push({
+        id: `ref-dns-detour-${srv.tag || srv.detour}`,
+        severity: 'error',
+        category: 'reference',
+        title: `DNS 服务器 "${srv.tag || srv.type}" 的 detour 引用了不存在的出站 "${srv.detour}"`,
+        detail: '请检查 outbounds 列表。'
+      });
+    }
+    checkResolverRef(srv?.domain_resolver || srv?.address_resolver, `dns.servers[${srv?.tag || srv?.type}]`);
   }
 
+  const hasClashApi = Boolean(cfg.experimental?.clash_api);
   for (const r of allRouteConds) {
     for (const rs of toStringArray(r.rule_set)) {
       if (!ruleSetSet.has(rs)) {
@@ -266,13 +419,23 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
       }
     }
     if (typeof r.outbound === 'string' && !outboundSet.has(r.outbound)) {
-      issues.push({
-        id: `ref-route-ob-${r.outbound}`,
-        severity: 'error',
-        category: 'reference',
-        title: `路由规则引用了不存在的 outbound: "${r.outbound}"`,
-        detail: '请检查 outbounds 中是否包含该 tag。'
-      });
+      if (r.outbound === 'GLOBAL' && hasClashApi) {
+        issues.push({
+          id: 'ref-route-clash-global',
+          severity: 'info',
+          category: 'reference',
+          title: '路由规则使用了隐式 "GLOBAL" 出站名',
+          detail: `建议显式指向主策略组（如 "${primaryProxyTag || 'Proxy'}"），避免无 Clash API 时报错。`
+        });
+      } else {
+        issues.push({
+          id: `ref-route-ob-${r.outbound}`,
+          severity: 'error',
+          category: 'reference',
+          title: `路由规则引用了不存在的 outbound: "${r.outbound}"`,
+          detail: '请检查 outbounds 或 endpoints 中是否包含该 tag。'
+        });
+      }
     }
   }
 
@@ -288,16 +451,51 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
         });
       }
     }
-    for (const p of toStringArray(ob?.providers)) {
+    if (typeof ob?.detour === 'string' && !outboundSet.has(ob.detour)) {
+      issues.push({
+        id: `ref-ob-detour-${ob.tag}-${ob.detour}`,
+        severity: 'error',
+        category: 'reference',
+        title: `出站 "${ob.tag}" 的链式代理 detour 引用了不存在的出站 "${ob.detour}"`,
+        detail: '请检查 outbounds 列表。'
+      });
+    }
+    for (const p of [...toStringArray(ob?.providers), ...toStringArray(ob?.outbound_providers)]) {
       if (!providerSet.has(p)) {
         issues.push({
           id: `ref-ob-prov-${ob.tag}-${p}`,
           severity: 'error',
           category: 'reference',
-          title: `策略组 "${ob.tag}" 引用了不存在的 provider "${p}"`,
-          detail: '请检查顶层 providers 配置。'
+          title: `策略组 "${ob.tag}" 引用了不存在的订阅源 "${p}"`,
+          detail: `请检查顶层 ${providerFieldKey} 配置。`
         });
       }
+    }
+    checkResolverRef(ob?.domain_resolver, `outbounds[${ob?.tag}]`);
+  }
+
+  for (const ep of endpoints) {
+    if (typeof ep?.detour === 'string' && !outboundSet.has(ep.detour)) {
+      issues.push({
+        id: `ref-ep-detour-${ep.tag}-${ep.detour}`,
+        severity: 'error',
+        category: 'reference',
+        title: `端点 "${ep.tag}" 的 detour 引用了不存在的出站 "${ep.detour}"`,
+        detail: '请检查 outbounds 列表。'
+      });
+    }
+    checkResolverRef(ep?.domain_resolver, `endpoints[${ep?.tag}]`);
+  }
+
+  for (const rs of expandedRuleSets) {
+    if (rs.download_detour && !outboundSet.has(rs.download_detour)) {
+      issues.push({
+        id: `ref-rs-detour-${rs.tag}`,
+        severity: 'error',
+        category: 'reference',
+        title: `规则集 "${rs.tag}" 的 download_detour 引用了不存在的出站 "${rs.download_detour}"`,
+        detail: '请检查 outbounds 列表。'
+      });
     }
   }
 
@@ -328,6 +526,7 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
         detail: '请检查 outbounds 列表。'
       });
     }
+    checkResolverRef(hc?.domain_resolver, `http_clients[${hc?.tag}]`);
   }
 
   // 2. Shadowed / dead final checks
@@ -339,7 +538,7 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
         severity: 'warning',
         category: 'shadow',
         title: `route.final ("${cfg.route.final}") 被第 ${idx + 1} 条无条件路由规则遮蔽`,
-        detail: `第 ${idx + 1} 条规则 { "outbound": "${routeRules[idx].outbound}" } 会拦截所有剩余流量，导致在面板切换 "${cfg.route.final}" 策略组永远不会生效。`,
+        detail: `第 ${idx + 1} 条规则 { "outbound": "${routeRules[idx].outbound}" } 会拦截所有剩余流量，导致切换 "${cfg.route.final}" 策略组不生效。`,
         fixable: 'remove-shadow-route'
       });
     }
@@ -353,74 +552,166 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
         severity: 'info',
         category: 'shadow',
         title: `dns.final ("${cfg.dns.final}") 被第 ${idx + 1} 条无条件规则 ("${dnsRules[idx].server}") 接管`,
-        detail: '如果这是刻意让剩余 A 记录全部落入 FakeIP，可忽略本提示；否则请调整末尾规则顺序。'
+        detail: '若这是刻意让剩余 A/AAAA 记录落入 FakeIP，属于正常设计，可忽略本提示。'
       });
     }
   }
 
-  // 3. 1.14 / 1.15 deprecation checks
-  const inbounds = Array.isArray(cfg.inbounds) ? cfg.inbounds : [];
-  const tunIn = inbounds.find((i: any) => i?.type === 'tun');
-  if (tunIn && 'stack' in tunIn) {
-    issues.push({
-      id: 'dep-tun-stack',
-      severity: 'warning',
-      category: 'deprecation',
-      title: 'TUN 入站包含 1.15 已弃用的 stack 字段',
-      detail: 'sing-box 1.15 起已弃用 tun.stack，建议移除并交给 sing-tun 内置栈。'
-    });
+  // 3. Routing & DNS Real-World Pitfalls
+  const fakeIpPrefixes = ['198.18.', 'fc00:'];
+  for (const s of dnsServers) {
+    if (s?.type === 'fakeip') {
+      if (typeof s.inet4_range === 'string') fakeIpPrefixes.push(s.inet4_range.split('/')[0].split('.').slice(0, 2).join('.') + '.');
+      if (typeof s.inet6_range === 'string') fakeIpPrefixes.push(s.inet6_range.split('/')[0]);
+    }
   }
-  if (cfg.dns && 'independent_cache' in cfg.dns) {
+  const fakeIpRuleIdx = routeRules.findIndex((r: any) => {
+    const cidrs = toStringArray(r?.ip_cidr).map((c) => c.toLowerCase());
+    return cidrs.some((c) => fakeIpPrefixes.some((p) => p && c.startsWith(p.toLowerCase()))) && typeof r?.outbound === 'string';
+  });
+  let lastCnRouteIdx = -1;
+  routeRules.forEach((r: any, idx: number) => {
+    if (isCnOrDirectRouteRule(r)) lastCnRouteIdx = idx;
+  });
+  if (fakeIpRuleIdx !== -1 && lastCnRouteIdx > fakeIpRuleIdx) {
     issues.push({
-      id: 'dep-dns-indep',
+      id: 'fakeip-before-cn',
       severity: 'warning',
-      category: 'deprecation',
-      title: 'dns.independent_cache 在 1.14 已弃用',
-      detail: '1.14 改为全局统一 DNS 缓存与 optimistic 乐观缓存。'
-    });
-  }
-  if (cfg.experimental?.cache_file && 'store_rdrc' in cfg.experimental.cache_file) {
-    issues.push({
-      id: 'dep-store-rdrc',
-      severity: 'warning',
-      category: 'deprecation',
-      title: 'cache_file.store_rdrc 已弃用',
-      detail: '1.14+ 建议使用 cache_file.store_dns: true。'
+      category: 'routing',
+      title: `FakeIP 路由规则 (#${fakeIpRuleIdx + 1}) 位于国内/直连规则 (#${lastCnRouteIdx + 1}) 之前`,
+      detail: 'sniff 嗅探还原出国内域名后，目标 IP 仍为 198.18.x.x / fc00::，会提前命中 FakeIP 规则被强行送入代理；应移至 cn/direct 规则之后、ip_is_private 之前。',
+      fixable: 'fix-fakeip-order'
     });
   }
 
-  // 4. Windows Anti-cheat checks
+  const adsRejectIdx = routeRules.findIndex((r: any) => isAdsRouteRule(r));
+  if (adsRejectIdx !== -1 && ((lastCnRouteIdx !== -1 && adsRejectIdx > lastCnRouteIdx) || (fakeIpRuleIdx !== -1 && adsRejectIdx > fakeIpRuleIdx))) {
+    issues.push({
+      id: 'ads-rule-too-late',
+      severity: 'warning',
+      category: 'routing',
+      title: `广告拦截路由规则 (#${adsRejectIdx + 1}) 位于国内/FakeIP 规则之后`,
+      detail: '使用 HTTPDNS 或嗅探的国内 App 广告会先命中 cn/cnip/198.18.0.0/15 放行，导致路由层去广告失效；建议上移至分流规则前部。',
+      fixable: 'hoist-ads-reject'
+    });
+  }
+
+  const urltestMissingExclude = outbounds.filter(
+    (o: any) =>
+      o?.type === 'urltest' &&
+      (o?.use_all_providers || toStringArray(o?.providers).length > 0 || toStringArray(o?.outbound_providers).length > 0) &&
+      !o?.include &&
+      !o?.exclude
+  );
+  if (urltestMissingExclude.length > 0) {
+    issues.push({
+      id: 'urltest-missing-exclude',
+      severity: 'warning',
+      category: 'routing',
+      title: `${urltestMissingExclude.length} 个全局自动测速组未过滤「官网/剩余流量」提示节点`,
+      detail: `策略组（${urltestMissingExclude.map((o: any) => o.tag).join('、')}）未配置 exclude 正则，若机场首节点为「1 官网 xxx」假节点可能被选为最低延迟导致断流。`,
+      fixable: 'add-urltest-exclude'
+    });
+  }
+
+  const clashSecret = String(cfg.experimental?.clash_api?.secret || '').trim();
+  const clashPublic = isPublicListenAddr(clashCtrl) && !clashSecret;
+  const nativeApiPublic = Array.isArray(cfg.services) && cfg.services.some(
+    (s: any) => s?.type === 'api' && (!s.listen || isPublicListenAddr(s.listen)) && !String(s.secret || '').trim()
+  );
+  if (clashPublic || nativeApiPublic) {
+    issues.push({
+      id: 'public-api-no-secret',
+      severity: 'warning',
+      category: 'security',
+      title: '控制面板 API 监听全网卡 (0.0.0.0 / ::) 且未设置密钥 (secret="")',
+      detail: '在校园网/公共 Wi-Fi 或蜂窝公网 IPv6 下，同网段设备可直接免密访问 :9090/:9999 查看连接记录或切换节点；建议收敛绑定到 127.0.0.1 或设置 secret。',
+      fixable: 'lock-api-loopback'
+    });
+  }
+
+  const dohPubSrv = dnsServers.find((s: any) => s?.server === 'doh.pub' || (typeof s?.address === 'string' && s.address.includes('doh.pub')));
+  const aliQuicSrv = dnsServers.find((s: any) => s?.tag === 'alidns-quic' || s?.server === 'dns.alidns.com');
+  if (dohPubSrv?.tag && aliQuicSrv?.tag) {
+    const usesDohPubForCn = dnsRules.some((r: any) => toStringArray(r?.rule_set).includes('cn') && r?.server === dohPubSrv.tag);
+    if (usesDohPubForCn) {
+      issues.push({
+        id: 'doh-pub-rate-limit',
+        severity: 'info',
+        category: 'dns',
+        title: `国内大规则集 cn 使用免费公网 ${dohPubSrv.tag} (doh.pub)，高并发下易触发 429 限流`,
+        detail: `刷短视频/多 CDN 并发 A+AAAA 查询时 doh.pub 易返回 HTTP 429 Too Many Requests；建议切为已配置的 ${aliQuicSrv.tag}。`,
+        fixable: 'prefer-alidns-cn'
+      });
+    }
+  }
+
+  // 4. 1.11–1.15 Deprecation & Modernization checks
+  const tunIn = inbounds.find((i: any) => i?.type === 'tun');
+  const hasDepTunStack = Boolean(tunIn && 'stack' in tunIn);
+  const hasDepIndepCache = Boolean(cfg.dns && 'independent_cache' in cfg.dns);
+  const hasDepStoreRdrc = Boolean(cfg.experimental?.cache_file && 'store_rdrc' in cfg.experimental.cache_file);
+  const hasLegacyDnsOutbound = outbounds.some((o: any) => o?.type === 'dns');
+  if (hasDepTunStack || hasDepIndepCache || hasDepStoreRdrc || hasLegacyInboundSniff || hasLegacyDns || hasLegacyDnsOutbound) {
+    const parts: string[] = [];
+    if (hasDepTunStack) parts.push('tun.stack');
+    if (hasDepIndepCache) parts.push('dns.independent_cache');
+    if (hasDepStoreRdrc) parts.push('cache_file.store_rdrc');
+    if (hasLegacyInboundSniff) parts.push('inbounds[].sniff');
+    if (hasLegacyDns) parts.push('1.11 dns.servers[].address');
+    if (hasLegacyDnsOutbound) parts.push('outbounds[type=dns]');
+    issues.push({
+      id: 'dep-legacy-fields',
+      severity: 'warning',
+      category: 'deprecation',
+      title: `检测到旧版弃用字段 (${parts.join(' / ')})`,
+      detail: 'sing-box 1.14 / 1.15 已将 sniff 迁入 route.rules action、启用全局乐观 DNS 缓存与内置 sing-tun 栈，可一键无损升级。',
+      fixable: 'modernize-114'
+    });
+  }
+
+  // 5. Windows Anti-cheat checks (skip on Android eBPF / box4 configs)
+  const ebpfIn = inbounds.find((i: any) => i?.type === 'ebpf');
+  const isAndroidConfig = Boolean(box4 || ebpfIn || allRouteConds.some((r) => r.package_name));
   const hasProcessRule = [...allDnsConds, ...allRouteConds].some(
     (r) => r.process_name || r.process_path || r.process_path_regex
   );
-  const antiCheatSafe = Boolean(box4) || !(tunIn?.strict_route === true || cfg.route?.find_process === true || hasProcessRule);
+  const antiCheatSafe = isAndroidConfig || !(tunIn?.strict_route === true || cfg.route?.find_process === true || hasProcessRule);
   if (!antiCheatSafe) {
     issues.push({
       id: 'anticheat-warn',
       severity: 'warning',
       category: 'anticheat',
-      title: '游戏反作弊保护未完全开启',
+      title: 'Windows 游戏反作弊保护未完全开启',
       detail:
         '检测到 tun.strict_route=true、route.find_process=true 或 process_name 规则，Windows 玩米哈游/反作弊游戏时可能触发 WFP 冲突或冻结卡顿。',
       fixable: 'enable-anticheat'
     });
   }
 
-  // 5. Box4Magisk cross-file inbound & port checks
+  // 6. Box4 cross-file inbound, eBPF dual-hijack & port checks
   if (box4) {
     const method = (box4.proxyMethod || '').toUpperCase();
-    const ebpfIn = inbounds.find((i: any) => i?.type === 'ebpf');
+    const tproxyIn = inbounds.find((i: any) => i?.type === 'tproxy');
     if (ebpfIn) {
-      // eBPF inbound handles interception directly on Android Root
+      if (method !== 'CORE' && box4.rawProxyModeNum !== 3 && !tproxyIn) {
+        issues.push({
+          id: 'box4-ebpf-tproxy-conflict',
+          severity: 'warning',
+          category: 'box4',
+          title: `已启用 ebpf-in 内核直连入站，但 box4 仍处于 ${method} 模式 (PROXY_MODE=${box4.rawProxyModeNum ?? 0})`,
+          detail: `box.tproxy 仍会挂载 iptables TPROXY 规则将非 cgroup 流量打标转发至空端口 :${box4.tproxyPort ?? 1536} 并引发 net.inotify 重复刷链；建议一键将 tproxy.conf 切为 PROXY_MODE=3（Core 模式）。`,
+          fixable: 'set-box4-core-mode'
+        });
+      }
     } else if (method === 'TPROXY' || method === 'MIXED') {
-      const tproxyIn = inbounds.find((i: any) => i?.type === 'tproxy');
       if (!tproxyIn) {
         issues.push({
           id: 'box4-missing-tproxy',
           severity: 'error',
           category: 'box4',
-          title: `box4magisk 当前模式为 ${method}，但 config.json 缺少 tproxy 入站`,
-          detail: `检测到 ${box4.configFile} 配置 tproxy_port=${box4.tproxyPort ?? '未知'}，缺少对应 tproxy 入站会导致手机断网。`,
+          title: `box4 当前模式为 ${method}，但配置缺少 tproxy 入站`,
+          detail: `检测到 ${box4.configFile} 配置端口=${box4.tproxyPort ?? 1536}，缺少对应 tproxy（或 ebpf）入站会导致手机断网。`,
           fixable: 'sync-box4-inbound'
         });
       } else if (box4.tproxyPort && tproxyIn.listen_port !== box4.tproxyPort) {
@@ -428,7 +719,7 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
           id: 'box4-port-mismatch',
           severity: 'error',
           category: 'box4',
-          title: `tproxy 端口与 box4magisk 不一致 (${tproxyIn.listen_port} ≠ ${box4.tproxyPort})`,
+          title: `tproxy 端口与 box4 不一致 (${tproxyIn.listen_port} ≠ ${box4.tproxyPort})`,
           detail: `请将 tproxy 入站的 listen_port 修改为 ${box4.tproxyPort} 以匹配 ${box4.configFile}。`,
           fixable: 'sync-box4-inbound'
         });
@@ -440,8 +731,8 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
           id: 'box4-redir-mismatch',
           severity: 'error',
           category: 'box4',
-          title: `box4magisk 为 REDIRECT 模式，需要匹配端口 ${box4.redirPort ?? 9797} 的 redirect 入站`,
-          detail: `当前 config.json 未匹配 ${box4.configFile} 的 redir_port。`,
+          title: `box4 为 REDIRECT 模式，需要匹配端口 ${box4.redirPort ?? 9797} 的 redirect 入站`,
+          detail: `当前配置未匹配 ${box4.configFile} 的端口设置。`,
           fixable: 'sync-box4-inbound'
         });
       }
@@ -451,7 +742,7 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
           id: 'box4-missing-tun',
           severity: 'error',
           category: 'box4',
-          title: 'box4magisk 当前模式为 TUN，但 config.json 缺少 tun 入站',
+          title: 'box4 当前模式为 TUN，但配置缺少 tun 入站',
           detail: `建议添加 interface_name="${box4.tunDevice || 'tun0'}" 的 tun 入站。`,
           fixable: 'sync-box4-inbound'
         });
@@ -459,25 +750,29 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
     }
   }
 
-  // 6. Detect IPv6 mode
+  // 7. Detect IPv6 mode
   const dnsStrat = cfg.dns?.strategy || '';
   const tunAddrs = toStringArray(tunIn?.address);
   const hasTunV6 = tunAddrs.some((a) => a.includes(':'));
   const hasV6RejectRoute = routeRules.some((r: any) => r?.ip_version === 6 && r?.action === 'reject');
-  const hasAaaaBlockDns = dnsRules.some(
-    (r: any) => toStringArray(r?.query_type).includes('AAAA') && (r?.action === 'predefined' || r?.action === 'reject')
+  const hasUncondAaaaBlockDns = dnsRules.some(
+    (r: any) =>
+      !r?.clash_mode &&
+      !r?.domain_suffix &&
+      !r?.rule_set &&
+      toStringArray(r?.query_type).includes('AAAA') &&
+      (r?.action === 'predefined' || r?.action === 'reject')
   );
 
   let ipv6Mode: ConfigAnalysis['ipv6Mode'] = 'custom';
-  if (dnsStrat === 'ipv4_only' && !hasTunV6) {
+  if (dnsStrat === 'ipv4_only' && (!tunIn || !hasTunV6)) {
     ipv6Mode = 'disabled';
-  } else if (dnsStrat === 'prefer_ipv4' && hasV6RejectRoute && hasAaaaBlockDns) {
+  } else if ((dnsStrat === 'prefer_ipv4' || dnsStrat === 'prefer_ipv6' || !dnsStrat) && hasUncondAaaaBlockDns) {
     ipv6Mode = 'direct-only';
-  } else if ((dnsStrat === 'prefer_ipv4' || dnsStrat === 'prefer_ipv6' || !dnsStrat) && !hasV6RejectRoute && !hasAaaaBlockDns) {
+  } else if ((dnsStrat === 'prefer_ipv4' || dnsStrat === 'prefer_ipv6' || !dnsStrat) && !hasV6RejectRoute && !hasUncondAaaaBlockDns && (!tunIn || hasTunV6)) {
     ipv6Mode = 'dual-stack';
   }
 
-  // Deduplicate issues by id
   const seen = new Set<string>();
   const dedupIssues = issues.filter((it) => {
     if (seen.has(it.id)) return false;
@@ -490,8 +785,13 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
     syntaxErrors: [],
     expandedRuleSets,
     outboundTags,
+    inlineNodes,
+    primaryProxyTag,
+    directTags,
     dnsServerTags,
     providerTags,
+    providerFieldKey,
+    schemaFlavor,
     httpClientTags,
     clashModes: Array.from(modeSet),
     ipv6Mode,
@@ -501,28 +801,176 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
   };
 }
 
+function ipToBigInt4(ip: string): number | null {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  let res = 0;
+  for (const p of parts) {
+    if (!/^\d+$/.test(p)) return null;
+    const n = Number(p);
+    if (n < 0 || n > 255) return null;
+    res = (res << 8) | n;
+  }
+  return res >>> 0;
+}
+
+function matchIpv4Cidr(ipNum: number, cidr: string): boolean {
+  const [netStr, bitsStr] = cidr.split('/');
+  const netNum = ipToBigInt4(netStr);
+  if (netNum === null) return false;
+  const bits = bitsStr !== undefined ? Number(bitsStr) : 32;
+  if (bits <= 0) return true;
+  if (bits >= 32) return ipNum === netNum;
+  const mask = (~((1 << (32 - bits)) - 1)) >>> 0;
+  return (ipNum & mask) === (netNum & mask);
+}
+
+function parseIpv6Words(rawIp: string): number[] | null {
+  const ip = rawIp.split('%')[0].trim();
+  if (!ip.includes(':')) return null;
+  const halves = ip.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  if (halves.length === 1 && left.length !== 8) return null;
+  if (halves.length === 2 && left.length + right.length > 7) return null;
+  const zeros = Array(8 - left.length - right.length).fill('0');
+  const full = [...left, ...zeros, ...right];
+  if (full.length !== 8) return null;
+  const words: number[] = [];
+  for (const g of full) {
+    if (!/^[0-9a-fA-F]{1,4}$/.test(g)) return null;
+    words.push(parseInt(g, 16));
+  }
+  return words;
+}
+
+function matchIpv6CidrWords(ipWords: number[], cidr: string): boolean {
+  const [netStr, bitsStr] = cidr.split('/');
+  const netWords = parseIpv6Words(netStr);
+  if (!netWords) return false;
+  const bits = bitsStr !== undefined ? Number(bitsStr) : 128;
+  if (bits <= 0) return true;
+  const fullWords = Math.min(8, Math.floor(bits / 16));
+  for (let i = 0; i < fullWords; i++) {
+    if (ipWords[i] !== netWords[i]) return false;
+  }
+  const rem = bits % 16;
+  if (rem > 0 && fullWords < 8) {
+    const mask = (0xffff << (16 - rem)) & 0xffff;
+    if ((ipWords[fullWords] & mask) !== (netWords[fullWords] & mask)) return false;
+  }
+  return true;
+}
+
+function parseSimTarget(raw: string): { host: string; port?: number } {
+  const t = raw.trim();
+  const br = /^\[([^\]]+)\](?::(\d+))?$/.exec(t);
+  if (br) return { host: br[1].toLowerCase(), port: br[2] ? Number(br[2]) : undefined };
+  const firstColon = t.indexOf(':');
+  const lastColon = t.lastIndexOf(':');
+  if (firstColon > 0 && firstColon === lastColon) {
+    const p = Number(t.slice(lastColon + 1));
+    if (Number.isInteger(p) && p > 0 && p <= 65535) {
+      return { host: t.slice(0, lastColon).toLowerCase(), port: p };
+    }
+  }
+  return { host: t.toLowerCase() };
+}
+
 /**
- * Simulate DNS & Route rule matching for a given domain/IP input.
+ * Simulate DNS & Route rule matching for a given domain, IPv4, IPv6, port, network, or Android package input.
  */
 export function simulateDomainMatch(
   cfg: Record<string, any>,
-  input: { domain: string; clashMode: string; queryType: 'A' | 'AAAA'; ipVersion: 4 | 6; localRules?: Record<string, any> }
+  input: {
+    domain: string;
+    clashMode: string;
+    queryType: 'A' | 'AAAA';
+    ipVersion: 4 | 6;
+    network?: 'tcp' | 'udp';
+    port?: number;
+    localRules?: Record<string, any>;
+  }
 ): { dnsTrace: TraceStep[]; routeTrace: TraceStep[] } {
-  const domain = input.domain.trim().toLowerCase();
+  const parsedTarget = parseSimTarget(input.domain);
+  const domain = parsedTarget.host;
+  const effPort = input.port || parsedTarget.port;
+  const effNet = (input.network || 'tcp').toLowerCase();
+  const ip4 = ipToBigInt4(domain);
+  const ip6 = ip4 === null ? parseIpv6Words(domain) : null;
+  const isIpInput = ip4 !== null || ip6 !== null;
   const localSets = input.localRules || {};
 
-  const matchDomainInRuleSet = (rsName: string): boolean => {
+  const matchPortCond = (rule: any): boolean => {
+    let hasPortRule = false;
+    let portMatched = false;
+    if (rule.port !== undefined) {
+      hasPortRule = true;
+      const ports = (Array.isArray(rule.port) ? rule.port : [rule.port]).map(Number);
+      if (effPort && ports.includes(effPort)) portMatched = true;
+    }
+    if (rule.port_range !== undefined) {
+      hasPortRule = true;
+      for (const rng of toStringArray(rule.port_range)) {
+        const [a, b] = rng.split(':').map((x) => Number(x || 0));
+        const lo = a || 1;
+        const hi = b || 65535;
+        if (effPort && effPort >= lo && effPort <= hi) portMatched = true;
+      }
+    }
+    return !hasPortRule || portMatched;
+  };
+
+  const matchSingleHeadlessRule = (rule: any): boolean => {
+    if (!rule || typeof rule !== 'object') return false;
+    let hasAnyGroup = false;
+
+    const domList = toStringArray(rule.domain);
+    const sfxList = toStringArray(rule.domain_suffix);
+    const kwList = toStringArray(rule.domain_keyword);
+    const rxList = toStringArray(rule.domain_regex);
+    if (domList.length || sfxList.length || kwList.length || rxList.length) {
+      hasAnyGroup = true;
+      if (isIpInput) return false;
+      const domHit =
+        domList.some((d) => d.toLowerCase() === domain) ||
+        sfxList.some((s) => {
+          const clean = s.toLowerCase().replace(/^\./, '');
+          return domain === clean || domain.endsWith('.' + clean);
+        }) ||
+        kwList.some((k) => domain.includes(k.toLowerCase())) ||
+        rxList.some((p) => compileSingBoxRegex(p).regex?.test(domain));
+      if (!domHit) return false;
+    }
+
+    const cidrs = toStringArray(rule.ip_cidr);
+    if (cidrs.length) {
+      hasAnyGroup = true;
+      const ipHit =
+        (ip4 !== null && cidrs.some((c) => !c.includes(':') && matchIpv4Cidr(ip4, c))) ||
+        (ip6 !== null && cidrs.some((c) => c.includes(':') && matchIpv6CidrWords(ip6, c)));
+      if (!ipHit) return false;
+    }
+
+    if (rule.port !== undefined || rule.port_range !== undefined) {
+      hasAnyGroup = true;
+      if (!matchPortCond(rule)) return false;
+    }
+
+    const pkgs = toStringArray(rule.package_name);
+    if (pkgs.length) {
+      hasAnyGroup = true;
+      if (!pkgs.some((p) => p.toLowerCase() === domain)) return false;
+    }
+
+    return hasAnyGroup;
+  };
+
+  const matchInRuleSet = (rsName: string): boolean => {
     const data = localSets[rsName];
     if (!data || !Array.isArray(data.rules)) return false;
-    for (const rule of data.rules) {
-      if (toStringArray(rule.domain).some((d) => d.toLowerCase() === domain)) return true;
-      if (toStringArray(rule.domain_suffix).some((s) => {
-        const clean = s.toLowerCase().replace(/^\./, '');
-        return domain === clean || domain.endsWith('.' + clean);
-      })) return true;
-      if (toStringArray(rule.domain_keyword).some((k) => domain.includes(k.toLowerCase()))) return true;
-    }
-    return false;
+    return data.rules.some((rule: any) => matchSingleHeadlessRule(rule));
   };
 
   const evalCond = (r: any, isDns: boolean): boolean => {
@@ -535,47 +983,56 @@ export function simulateDomainMatch(
     }
 
     let ok = true;
-    if (r.clash_mode) {
-      const modes = toStringArray(r.clash_mode);
-      if (!modes.includes(input.clashMode)) ok = false;
-    }
-    if (isDns && r.query_type) {
-      const qts = toStringArray(r.query_type);
-      if (!qts.includes(input.queryType)) ok = false;
-    }
-    if (!isDns && r.ip_version) {
-      if (Number(r.ip_version) !== input.ipVersion) ok = false;
-    }
-    if (r.domain) {
-      if (!toStringArray(r.domain).some((d) => d.toLowerCase() === domain)) ok = false;
-    }
+    if (r.clash_mode && !toStringArray(r.clash_mode).includes(input.clashMode)) ok = false;
+    if (isDns && r.query_type && !toStringArray(r.query_type).includes(input.queryType)) ok = false;
+    const effIpVer = ip4 !== null ? 4 : ip6 !== null ? 6 : input.ipVersion;
+    if (!isDns && r.ip_version && Number(r.ip_version) !== effIpVer) ok = false;
+    if (!isDns && r.network && !toStringArray(r.network).some((n) => n.toLowerCase() === effNet)) ok = false;
+    if (r.package_name && !toStringArray(r.package_name).some((p) => p.toLowerCase() === domain)) ok = false;
+    if (r.process_name && !toStringArray(r.process_name).some((p) => p.toLowerCase() === domain)) ok = false;
+    if (r.domain && (isIpInput || !toStringArray(r.domain).some((d) => d.toLowerCase() === domain))) ok = false;
     if (r.domain_suffix) {
-      const matched = toStringArray(r.domain_suffix).some((s) => {
+      const matched = !isIpInput && toStringArray(r.domain_suffix).some((s) => {
         const clean = s.toLowerCase().replace(/^\./, '');
         return domain === clean || domain.endsWith('.' + clean);
       });
       if (!matched) ok = false;
     }
-    if (r.domain_keyword) {
-      if (!toStringArray(r.domain_keyword).some((k) => domain.includes(k.toLowerCase()))) ok = false;
-    }
+    if (r.domain_keyword && (isIpInput || !toStringArray(r.domain_keyword).some((k) => domain.includes(k.toLowerCase())))) ok = false;
     if (r.domain_regex) {
-      const matched = toStringArray(r.domain_regex).some((p) => {
-        const { regex } = compileSingBoxRegex(p);
-        return regex ? regex.test(domain) : false;
-      });
+      const matched = !isIpInput && toStringArray(r.domain_regex).some((p) => compileSingBoxRegex(p).regex?.test(domain));
       if (!matched) ok = false;
+    }
+    if (r.ip_cidr) {
+      const cidrs = toStringArray(r.ip_cidr);
+      const matched =
+        (ip4 !== null && cidrs.some((c) => !c.includes(':') && matchIpv4Cidr(ip4, c))) ||
+        (ip6 !== null && cidrs.some((c) => c.includes(':') && matchIpv6CidrWords(ip6, c)));
+      if (!matched) ok = false;
+    }
+    if (r.ip_is_private) {
+      const isPriv4 = ip4 !== null && ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8', '169.254.0.0/16'].some((c) => matchIpv4Cidr(ip4, c));
+      const isPriv6 = ip6 !== null && ['fc00::/7', 'fe80::/10', '::1/128'].some((c) => matchIpv6CidrWords(ip6, c));
+      if (!isPriv4 && !isPriv6) ok = false;
     }
     if (r.rule_set) {
       const sets = toStringArray(r.rule_set);
       const matched = sets.some((rs) => {
-        if (rs in localSets) return matchDomainInRuleSet(rs);
-        if (rs === 'cn' && domain.endsWith('.cn')) return true;
+        if (rs in localSets) return matchInRuleSet(rs);
+        if (!isIpInput && (rs === 'cn' || rs === 'geosite-cn' || rs === 'cn-domain') && domain.endsWith('.cn')) return true;
         return false;
       });
       if (!matched) ok = false;
     }
-    if (r.port || r.protocol || r.ip_cidr || r.ip_is_private) {
+    if (r.port !== undefined || r.port_range !== undefined) {
+      if (!matchPortCond(r)) ok = false;
+    }
+    if (r.protocol) {
+      const protos = toStringArray(r.protocol).map((p) => p.toLowerCase());
+      const protoHit = (effPort === 53 && protos.includes('dns')) || (effNet === 'udp' && effPort === 123 && protos.includes('ntp'));
+      if (!protoHit) ok = false;
+    }
+    if (r.network_type || r.wifi_ssid) {
       ok = false;
     }
     return r.invert ? !ok : ok;
@@ -585,13 +1042,17 @@ export function simulateDomainMatch(
     const parts: string[] = [];
     if (r.type === 'logical') parts.push(`${r.mode?.toUpperCase()}(${(r.rules || []).map(summarize).join(', ')})`);
     if (r.clash_mode) parts.push(`mode=${toStringArray(r.clash_mode).join('|')}`);
+    if (r.network) parts.push(`net=${toStringArray(r.network).join('|')}`);
     if (r.query_type) parts.push(`qtype=${toStringArray(r.query_type).join('|')}`);
     if (r.ip_version) parts.push(`ipv${r.ip_version}`);
+    if (r.port !== undefined) parts.push(`port=${Array.isArray(r.port) ? r.port.join(',') : r.port}`);
+    if (r.package_name) parts.push(`pkg[${toStringArray(r.package_name).slice(0, 2).join(',')}…]`);
     if (r.domain_suffix) parts.push(`suffix[${toStringArray(r.domain_suffix).slice(0, 2).join(',')}${toStringArray(r.domain_suffix).length > 2 ? '…' : ''}]`);
     if (r.domain_regex) parts.push(`regex[${toStringArray(r.domain_regex)[0]}]`);
     if (r.rule_set) parts.push(`rule_set=${toStringArray(r.rule_set).join(',')}`);
     if (r.protocol) parts.push(`proto=${toStringArray(r.protocol).join(',')}`);
     if (r.ip_cidr) parts.push(`cidr=${toStringArray(r.ip_cidr).join(',')}`);
+    if (r.ip_is_private) parts.push('ip_is_private');
     if (r.invert) parts.push('(取反)');
     if (parts.length === 0) parts.push('无条件匹配');
     return parts.join(' & ');
@@ -602,12 +1063,12 @@ export function simulateDomainMatch(
   let dnsHit = false;
   for (let i = 0; i < dnsRules.length; i++) {
     const r = dnsRules[i];
-    const matched = !dnsHit && evalCond(r, true);
+    const matched = !dnsHit && !isIpInput && evalCond(r, true);
     const result = r.action ? `${r.action}${r.rcode ? `(${r.rcode})` : ''}` : `server → ${r.server || '?'}`;
     dnsTrace.push({ index: i + 1, matched, summary: summarize(r), result });
     if (matched) dnsHit = true;
   }
-  if (!dnsHit) {
+  if (!dnsHit && !isIpInput) {
     dnsTrace.push({ index: dnsRules.length + 1, matched: true, summary: 'dns.final 兜底', result: `server → ${cfg.dns?.final || '默认'}` });
   }
 
@@ -617,7 +1078,7 @@ export function simulateDomainMatch(
   for (let i = 0; i < routeRules.length; i++) {
     const r = routeRules[i];
     const isNonTerminal = r.action === 'sniff' || r.action === 'route-options' || r.action === 'resolve';
-    const matched = !routeHit && (isNonTerminal || evalCond(r, false));
+    const matched = !routeHit && (isNonTerminal ? !r.domain && !r.rule_set && !r.ip_cidr : evalCond(r, false));
     const result = r.action ? `action: ${r.action}${r.method ? `(${r.method})` : ''}` : `outbound → ${r.outbound || '?'}`;
     routeTrace.push({ index: i + 1, matched, summary: summarize(r), result });
     if (matched && !isNonTerminal) routeHit = true;

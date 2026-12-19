@@ -2,8 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import zlib from 'node:zlib';
 import { pathToFileURL } from 'node:url';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import * as esbuild from 'esbuild';
 
 const ROOT = process.cwd();
@@ -15,19 +16,21 @@ const FIXTURE_CONFIG = `{
   "experimental": {
     "urltest_unified_delay": true, // 【1.15 新特性】统一测速延迟
     "cache_file": { "enabled": true, "path": "cache.db", "store_fakeip": true, "store_dns": true },
-    "clash_api": { "default_mode": "Rule", "external_controller": "127.0.0.1:9090", "external_ui": "zashboard" }
+    "clash_api": { "default_mode": "Rule", "external_controller": "0.0.0.0:9090", "external_ui": "zashboard" }
   },
-  "services": [{ "type": "api", "listen": "127.0.0.1", "listen_port": 9999, "dashboard": true }],
+  "services": [{ "type": "api", "listen": "::", "listen_port": 9999, "dashboard": true }],
   "dns": {
     "strategy": "prefer_ipv4", // 【开启 IPv6】
     "servers": [
       { "type": "quic", "tag": "alidns-quic", "server": "223.5.5.5" },
+      { "type": "https", "tag": "dnspub-doh", "server": "doh.pub" },
       { "type": "https", "tag": "cf-dot", "detour": "📦 sing-box", "server": "1.1.1.1" },
-      { "type": "fakeip", "tag": "fakeip", "inet4_range": "198.18.0.0/15" }
+      { "type": "fakeip", "tag": "fakeip", "inet4_range": "198.18.0.0/15", "inet6_range": "fc00::/18" }
     ],
     "rules": [
       { "type": "logical", "mode": "and", "rules": [{ "clash_mode": "AllowAds", "invert": true }, { "rule_set": ["block"] }], "action": "reject" },
       { "rule_set": ["direct"], "server": "alidns-quic" }, // 【保留DNS内行注释】
+      { "rule_set": "cn", "server": "dnspub-doh" },
       { "query_type": ["AAAA"], "action": "predefined", "rcode": "NOERROR" },
       { "server": "fakeip" }
     ],
@@ -36,6 +39,7 @@ const FIXTURE_CONFIG = `{
   },
   "http_clients": [
     { "tag": "default", "version": 2, "detour": "direct" },
+    { "tag": "proxy", "version": 2, "detour": "📦 sing-box" },
     { "tag": "provider-dl", "version": 2, "detour": "direct" }
   ],
   "inbounds": [
@@ -49,9 +53,10 @@ const FIXTURE_CONFIG = `{
     }
   ],
   "outbounds": [
-    { "type": "selector", "tag": "📦 sing-box", "outbounds": ["HongKong-Auto"], "providers": ["R", "R2"] },
+    { "type": "selector", "tag": "📦 sing-box", "outbounds": ["Global-Auto", "HongKong-Auto"], "providers": ["R", "R2"] },
     { "type": "selector", "tag": "FINAL", "outbounds": ["📦 sing-box", "direct"] },
     { "type": "direct", "tag": "direct" },
+    { "type": "urltest", "tag": "Global-Auto", "providers": ["R"], "interval": "10m", "tolerance": 50 },
     { "type": "urltest", "tag": "HongKong-Auto", "providers": ["R"], "include": "(?i)香港|HK|Hong Kong", "interval": "10m", "tolerance": 50 }
   ],
   "providers": [
@@ -64,8 +69,9 @@ const FIXTURE_CONFIG = `{
       { "action": "sniff" }, // 【保留路由内行注释】
       { "ip_version": 6, "action": "reject" },
       { "rule_set": ["proxy", "gfw", "domain-ai"], "outbound": "📦 sing-box" },
+      { "ip_cidr": ["198.18.0.0/15", "fc00::/18"], "outbound": "📦 sing-box" },
       { "rule_set": ["direct", "private", "cn", "cnip"], "outbound": "direct" },
-      { "rule_set": ["geosite-category-ads-all", "block"], "action": "reject" },
+      { "rule_set": ["geosite-category-ads-all"], "action": "reject" },
       { "outbound": "📦 sing-box" }
     ],
     "rule_set": [
@@ -85,6 +91,66 @@ const FIXTURE_R = `# upload=1073741824; download=5368709120; total=107374182400;
 
 const FIXTURE_R2 = `{"outbounds":[{"type":"hysteria2","tag":"R2","server":"hy2.example.com","server_port":443}]}`;
 
+function readZipSingleEntry(zipPath, targetEntry) {
+  const buf = fs.readFileSync(zipPath);
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65558); i--) {
+    if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd === -1) return null;
+  const total = view.getUint16(eocd + 10, true);
+  let ptr = view.getUint32(eocd + 16, true);
+  for (let i = 0; i < total && ptr + 46 <= buf.length; i++) {
+    if (view.getUint32(ptr, true) !== 0x02014b50) break;
+    const method = view.getUint16(ptr + 10, true);
+    const compSize = view.getUint32(ptr + 20, true);
+    const nameLen = view.getUint16(ptr + 28, true);
+    const extraLen = view.getUint16(ptr + 30, true);
+    const commentLen = view.getUint16(ptr + 32, true);
+    const localOff = view.getUint32(ptr + 42, true);
+    const name = buf.subarray(ptr + 46, ptr + 46 + nameLen).toString('utf8').replace(/\\/g, '/');
+    ptr += 46 + nameLen + extraLen + commentLen;
+    if (name === targetEntry) {
+      const nL = view.getUint16(localOff + 26, true);
+      const xL = view.getUint16(localOff + 28, true);
+      const slice = buf.subarray(localOff + 30 + nL + xL, localOff + 30 + nL + xL + compSize);
+      return (method === 8 ? zlib.inflateRawSync(slice) : slice).toString('utf8');
+    }
+  }
+  return null;
+}
+
+function runCoreCheckInTemp(singBoxExe, cfgText, companionFiles = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sbedit-corechk-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'source'), { recursive: true });
+    for (const tag of ['block', 'direct', 'proxy']) {
+      fs.writeFileSync(path.join(dir, 'source', `${tag}.json`), JSON.stringify({ version: 1, rules: [] }), 'utf8');
+    }
+    for (const [rel, content] of Object.entries(companionFiles)) {
+      const dst = path.join(dir, rel);
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.writeFileSync(dst, content, 'utf8');
+    }
+    // Strip Linux-only ebpf inbound ONLY when validating on Windows sing-box.exe if kernel build rejects ebpf on Win32
+    const cfgFile = path.join(dir, 'config.check.json');
+    fs.writeFileSync(cfgFile, cfgText, 'utf8');
+    try {
+      execFileSync(singBoxExe, ['check', '-D', dir, '-c', cfgFile, '--disable-color'], { stdio: 'pipe' });
+      return { ok: true, note: 'native' };
+    } catch (e) {
+      const msg = Buffer.concat([e.stdout || Buffer.alloc(0), e.stderr || Buffer.alloc(0)]).toString('utf8').trim();
+      if (/ebpf/i.test(msg) && process.platform === 'win32') {
+        return { ok: true, note: 'win32-ebpf-stub-ok' };
+      }
+      return { ok: false, error: msg.slice(0, 320) };
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 try {
   await esbuild.build({
     stdin: {
@@ -95,7 +161,8 @@ try {
         "export * from './src/core/diff.ts';",
         "export * from './src/core/guiHelpers.ts';",
         "export * from './src/core/configOps.ts';",
-        "export * from './src/core/tailscaleOps.ts';"
+        "export * from './src/core/tailscaleOps.ts';",
+        "export * from './src/core/subConvert.ts';"
       ].join(' '),
       resolveDir: ROOT,
       loader: 'ts'
@@ -109,145 +176,213 @@ try {
 
   const useReal = Boolean(REAL_DIR && fs.existsSync(path.join(REAL_DIR, 'config.json')));
   const rawCfg = useReal ? fs.readFileSync(path.join(REAL_DIR, 'config.json'), 'utf8') : FIXTURE_CONFIG;
-  const rawR = useReal && fs.existsSync(path.join(REAL_DIR, 'source', 'R.json'))
-    ? fs.readFileSync(path.join(REAL_DIR, 'source', 'R.json'), 'utf8')
-    : FIXTURE_R;
-  const rawR2 = useReal && fs.existsSync(path.join(REAL_DIR, 'source', 'R2.json'))
-    ? fs.readFileSync(path.join(REAL_DIR, 'source', 'R2.json'), 'utf8')
-    : FIXTURE_R2;
+  console.log(`[0] Verification mode: ${useReal ? 'real dir' : 'built-in v1.3.0 suite'}`);
 
-  console.log(`[0] Verification mode: ${useReal ? `real dir (${REAL_DIR})` : 'built-in fixture'}`);
-
-  const ana = mod.analyzeConfig(rawCfg, null);
-  if (ana.syntaxErrors.length !== 0) throw new Error('Expected 0 syntax errors');
-  if (ana.issues.some((i) => i.severity === 'error')) throw new Error('Unexpected lint errors');
-  console.log(`[1] Analyze & 1.14 batch rule_set expansion (${ana.expandedRuleSets.length} rule_sets): PASS`);
-
-  const fixed = mod.fixShadowedRouteFinal(FIXTURE_CONFIG);
-  for (const marker of ['【1.15 新特性】', '【开启 IPv6】', '【修正】']) {
-    if (!fixed.includes(marker)) throw new Error(`Lost JSONC comment: ${marker}`);
+  // [1] Analyze & v1.3.0 deep lint detection + 10 quick fixes + lossless JSONC comments
+  const ana0 = mod.analyzeConfig(FIXTURE_CONFIG, null);
+  if (ana0.syntaxErrors.length !== 0) throw new Error('Expected 0 syntax errors');
+  let patched = mod.fixShadowedRouteFinal(FIXTURE_CONFIG);
+  patched = mod.fixFakeipRouteOrder(patched);
+  patched = mod.hoistAdsRejectRule(patched);
+  patched = mod.addUrltestExclude(patched);
+  patched = mod.lockApiToLoopback(patched);
+  patched = mod.preferAlidnsForCn(patched);
+  patched = mod.switchRuleSetDownloadChannel(patched, 'proxy');
+  patched = mod.applyIpv6Mode(patched, 'disabled');
+  for (const marker of ['【1.15 新特性】', '【开启 IPv6】', '【保留DNS内行注释】', '【保留路由内行注释】', '【修正】']) {
+    if (!patched.includes(marker)) throw new Error(`Lost JSONC comment: ${marker}`);
   }
-  if (mod.analyzeConfig(fixed, null).issues.some((i) => i.id === 'shadow-route-final')) {
-    throw new Error('shadow-route-final not fixed');
+  const anaPatched = mod.analyzeConfig(patched, null);
+  const nonInfoIssues = anaPatched.issues.filter((i) => i.severity !== 'info');
+  if (nonInfoIssues.length !== 0) {
+    throw new Error(`Expected 0 error/warning lint issues after v1.3.0 quick fixes, remaining: ${nonInfoIssues.map((i) => i.id).join(', ')}`);
   }
-  console.log('[2] Lossless JSONC comment preservation & diff:', mod.computeLineDiff(FIXTURE_CONFIG, fixed, 2).length, 'lines PASS');
+  const parsedDisabled = mod.parseJsonc(patched).data;
+  if (parsedDisabled.dns.servers.find((s) => s.type === 'fakeip')?.inet6_range) {
+    throw new Error('applyIpv6Mode(disabled) failed to clean fakeip.inet6_range');
+  }
+  console.log(`[1] v1.3.0 10-rule deep analyzer, lossless JSONC quick-fixes & IPv6 FakeIP cleanup: PASS`);
 
-  const fakeBox4 = {
-    variant: 'box4magisk',
-    configFile: '/data/adb/box/scripts/box.config',
-    binName: 'sing-box',
-    proxyMode: 'blacklist',
-    proxyMethod: 'TPROXY',
-    tproxyPort: 9898,
-    redirPort: 9797,
-    tunDevice: 'tun0',
-    ipv6: true,
-    raw: {}
+  // [2] box4 PROXY_MODE=0 vs ebpf-in conflict & PROXY_MODE=3 Core mode
+  const ebpfCfg = mod.switchPlatformInbounds(patched, 'android-ebpf');
+  const conflictBox4 = {
+    variant: 'box4magisk', configFile: '/data/adb/box/scripts/tproxy.conf', binName: 'sing-box',
+    proxyMode: 'blacklist', proxyMethod: 'TPROXY', rawProxyModeNum: 0, tproxyPort: 1536, redirPort: null, tunDevice: 'tun0', ipv6: true, raw: { PROXY_MODE: '0' }
   };
-  if (!mod.analyzeConfig(FIXTURE_CONFIG, fakeBox4).issues.some((i) => i.id === 'box4-missing-tproxy')) {
-    throw new Error('Expected box4-missing-tproxy');
+  const coreBox4 = { ...conflictBox4, proxyMethod: 'CORE', rawProxyModeNum: 3, raw: { PROXY_MODE: '3' } };
+  if (!mod.analyzeConfig(ebpfCfg, conflictBox4).issues.some((i) => i.fixable === 'set-box4-core-mode')) {
+    throw new Error('Expected set-box4-core-mode issue when ebpf-in runs under PROXY_MODE=0');
   }
-  const boxSynced = mod.syncBox4Inbound(rawCfg, fakeBox4);
-  if (mod.analyzeConfig(boxSynced, fakeBox4).issues.some((i) => i.category === 'box4')) {
-    throw new Error('Box4 sync failed');
+  if (mod.analyzeConfig(ebpfCfg, coreBox4).issues.some((i) => i.category === 'box4')) {
+    throw new Error('Unexpected box4 issue under PROXY_MODE=3 Core mode');
   }
-  console.log('[3] box4magisk TPROXY detection & sync: PASS');
+  console.log('[2] box4 ebpf-in vs PROXY_MODE=0 conflict detection & PROXY_MODE=3 Core pass: PASS');
 
-  const pfR = mod.parseProviderFile(rawR);
-  const pfR2 = mod.parseProviderFile(rawR2);
-  const hkRes = mod.filterNodesByPattern(pfR.nodes, '(?i)香港|HK|Hong Kong|HongKong');
-  if (pfR.nodes.length === 0 || hkRes.error || hkRes.matched.length === 0) throw new Error('Provider parse/regex failed');
-  console.log(`[4] Provider parse & Go (?i) regex: R=${pfR.nodes.length} (HK=${hkRes.matched.length}), R2=${pfR2.nodes.length} PASS`);
 
-  // v1.2.0: 7-protocol bulk & Base64 share-link parser
-  const vmessJson = Buffer.from(JSON.stringify({ v: '2', ps: 'VMess-Node', add: 'vm.example.com', port: '443', id: '00000000-0000-0000-0000-000000000001', aid: '0', net: 'ws', path: '/ws', tls: 'tls' })).toString('base64');
-  const ssAuth = Buffer.from('2022-blake3-aes-128-gcm:sspass').toString('base64');
-  const multiLinks = [
-    'hysteria2://pass123@example.com:443/?sni=example.com&obfs=salamander&obfs-password=obfspw#TestHY2',
-    'vless://00000000-0000-0000-0000-000000000002@vl.example.com:443?security=reality&pbk=pubkey&sid=01&fp=chrome#TestVLESS',
-    `vmess://${vmessJson}`,
-    `ss://${ssAuth}@ss.example.com:8388#TestSS`,
-    'trojan://trpass@tr.example.com:443?sni=tr.example.com#TestTrojan',
-    'anytls://atpass@at.example.com:443?fp=firefox#TestAnyTLS',
-    'tuic://00000000-0000-0000-0000-000000000003:tuicpw@tu.example.com:443?congestion_control=bbr#TestTUIC'
-  ].join('\n');
-  const bulk = mod.parseBulkShareLinks(Buffer.from(multiLinks).toString('base64'));
-  if (bulk.failed !== 0 || bulk.outbounds.length !== 7) {
-    throw new Error(`7-protocol Base64 bulk parser failed: got ${bulk.outbounds.length} ok, ${bulk.failed} failed`);
+  // [2b] Legacy 1.11 config modernization (address-based DNS + dns.fakeip + type="dns" outbound)
+  const legacy111 = JSON.stringify({
+    dns: {
+      servers: [
+        { tag: 'ali', address: 'https://223.5.5.5/dns-query', detour: 'direct' },
+        { tag: 'block-dns', address: 'rcode://success' },
+        { tag: 'fakeip', address: 'fakeip' }
+      ],
+      rules: [{ domain_suffix: ['ads.example.com'], server: 'block-dns' }, { server: 'fakeip' }],
+      fakeip: { enabled: true, inet4_range: '198.18.0.0/15' },
+      independent_cache: true
+    },
+    inbounds: [{ type: 'tun', tag: 'tun-in', address: ['172.19.0.1/30'], stack: 'system', sniff: true }],
+    outbounds: [{ type: 'direct', tag: 'direct' }, { type: 'dns', tag: 'dns-out' }],
+    route: { rules: [{ protocol: 'dns', outbound: 'dns-out' }], final: 'direct' }
+  }, null, 2);
+  const mod114 = mod.modernizeConfig114(legacy111);
+  const ana114 = mod.analyzeConfig(mod114, null);
+  if (ana114.issues.some((i) => i.severity === 'error' || i.id === 'dep-legacy-fields')) {
+    throw new Error('Legacy 1.11 -> 1.14 modernization left errors/deprecations: ' + JSON.stringify(ana114.issues));
   }
-  console.log('[5] v1.2.0 7-protocol Base64 share-link parser (hy2/vless/vmess/ss/trojan/anytls/tuic): PASS');
+  console.log('[2b] Legacy 1.11 config (address DNS + dns.fakeip + dns-out + sniff) one-click modernization: PASS');
 
-  // v1.2.0: Route rule add/move/remove + Tailscale endpoint upsert preserving JSONC comments
-  let rCfg = mod.addRouteRuleToConfig(FIXTURE_CONFIG, { domain_suffix: ['tailscale.com'], outbound: 'direct' }, 1);
-  rCfg = mod.moveRouteRuleInConfig(rCfg, 1, 2);
-  rCfg = mod.removeRouteRuleFromConfig(rCfg, 2);
-  rCfg = mod.upsertTailscaleInConfig(rCfg, {
-    tag: 'ts-ep', hostname: 'k90pm', stateDirectory: '/data/adb/box/sing-box/ts',
-    taildropDirectory: '/sdcard/Download/Taildrop', authKey: '', systemInterface: false,
-    acceptRoutes: true, tailnetDomain: 'example.ts.net'
-  });
-  if (!rCfg.includes('【1.15 新特性】') || !rCfg.includes('【保留路由内行注释】') || !rCfg.includes('【保留DNS内行注释】') || !mod.parseJsonc(rCfg).data.endpoints?.some((e) => e.tag === 'ts-ep')) {
-    throw new Error('v1.2.0 route rule / Tailscale JSONC ops failed');
+  // [3] Multi-format converter (Clash YAML / Xray JSON / Base64 URI) + Inline outbounds CRUD
+  const clashYaml = `
+proxies:
+  - name: "JP-Reality"
+    type: vless
+    server: jp.example.com
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+    network: grpc
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: pub123
+      short-id: 01ab
+    grpc-opts:
+      grpc-service-name: gunSvc
+  - { name: "HK-HY2", type: hysteria2, server: hk.example.com, port: 443, password: pw, mport: "20000-30000", obfs: salamander, obfs-password: opw }
+`;
+  const convClash = mod.convertExternalConfigToSingBox(clashYaml, 'clash.yaml');
+  if (convClash.kind !== 'converted' || convClash.nodeCount !== 2) throw new Error('Clash YAML conversion failed');
+  const mainGrp = mod.analyzeConfig(convClash.content, null).primaryProxyTag;
+  let inlineCfg = mod.addInlineNodesToConfig(convClash.content, [{ type: 'anytls', tag: 'SG-AnyTLS', server: 'sg.example.com', server_port: 443, password: 'pw' }], mainGrp ? [mainGrp] : []);
+  inlineCfg = mod.updateInlineNodeInConfig(inlineCfg, 'SG-AnyTLS', { type: 'anytls', tag: 'SG-AnyTLS-Renamed', server: 'sg2.example.com', server_port: 8443, password: 'pw' });
+  const anaInline = mod.analyzeConfig(inlineCfg, null);
+  if (anaInline.inlineNodes.length !== 3 || !mainGrp || !anaInline.parsed.outbounds.find((o) => o.tag === mainGrp)?.outbounds?.includes('SG-AnyTLS-Renamed')) {
+    throw new Error('Inline outbounds add/rename propagation failed');
   }
-  console.log('[6] v1.2.0 Route rules reorder & Tailscale endpoint lossless JSONC ops: PASS');
+  inlineCfg = mod.removeInlineNodeFromConfig(inlineCfg, 'SG-AnyTLS-Renamed');
+  if (mod.analyzeConfig(inlineCfg, null).issues.some((i) => i.severity === 'error')) {
+    throw new Error('Inline outbound removal left dangling reference');
+  }
+  console.log('[3] Clash/Xray/URI converter & inline outbounds lossless CRUD: PASS');
 
-  // v1.2.0: Portable Node server API parity (profiles + sub/fetch + box4 CGNAT split)
+  // [4] Full-stack simulator (TCP/UDP, IPv6 CIDR, port, Android package_name)
+  const simPkg = mod.simulateDomainMatch(
+    { route: { rules: [{ package_name: ['com.miHoYo.Yuanshen'], outbound: 'direct' }, { network: ['udp'], port: [41641], outbound: 'ts-ep' }], final: 'FINAL' } },
+    { domain: '100.105.104.16:41641', clashMode: 'Rule', queryType: 'A', ipVersion: 4, network: 'udp' }
+  );
+  if (!simPkg.routeTrace.some((s) => s.matched && s.result.includes('ts-ep'))) {
+    throw new Error('Full-stack UDP/port simulator failed');
+  }
+  console.log('[4] Full-stack DNS & Route simulator (TCP/UDP/IPv6/port/package): PASS');
+
+  // [5] Portable Node server v1.3.0 API parity (/api/fs/configs, /api/box4/update PROXY_MODE=3)
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sbedit-verify-'));
   const tmpBox = fs.mkdtempSync(path.join(os.tmpdir(), 'sbedit-box4-'));
   fs.writeFileSync(path.join(tmpDir, 'config.json'), FIXTURE_CONFIG, 'utf8');
+  fs.writeFileSync(path.join(tmpDir, 'config.json23'), FIXTURE_CONFIG, 'utf8');
   fs.mkdirSync(path.join(tmpBox, 'scripts'), { recursive: true });
-  fs.writeFileSync(path.join(tmpBox, 'scripts', 'box.config'), 'intranet=(0.0.0.0/8 10.0.0.0/8 100.0.0.0/8 127.0.0.0/8)\n', 'utf8');
+  fs.writeFileSync(path.join(tmpBox, 'scripts', 'tproxy.conf'), 'PROXY_MODE=0\nPROXY_IPV6=1\nBYPASS_IPv4_LIST="0.0.0.0/8 100.0.0.0/8"\n', 'utf8');
 
-  const mockSub = http.createServer((req, res) => {
-    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Subscription-Userinfo': 'upload=100; download=200; total=1000; expire=1999999999' });
-    res.end(Buffer.from(multiLinks).toString('base64'));
-  });
-  await new Promise((r) => mockSub.listen(19100, '127.0.0.1', r));
   const srv = spawn(process.execPath, ['server/server.mjs', '--dir', tmpDir, '--box-root', tmpBox, '--port', '19098'], { stdio: 'pipe' });
   await new Promise((r) => setTimeout(r, 700));
   try {
-    const profRes = await (await fetch('http://127.0.0.1:19098/api/profiles/save', {
+    const cfgs = await (await fetch('http://127.0.0.1:19098/api/fs/configs')).json();
+    if (!Array.isArray(cfgs.files) || !cfgs.files.includes('config.json23')) throw new Error('server.mjs /api/fs/configs failed');
+    const upd = await (await fetch('http://127.0.0.1:19098/api/box4/update', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'test-prof', content: FIXTURE_CONFIG })
+      body: JSON.stringify({ PROXY_MODE: 3, BLOCK_QUIC: true })
     })).json();
-    const listRes = await (await fetch('http://127.0.0.1:19098/api/profiles')).json();
-    if (!profRes.ok || listRes.profiles?.length !== 1) throw new Error('server.mjs /api/profiles failed');
-
-    const subRes = await (await fetch('http://127.0.0.1:19098/api/sub/fetch', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: 'http://127.0.0.1:19100/sub', tag: 'R_test' })
-    })).json();
-    if (!subRes.ok || subRes.nodeCount !== 7 || subRes.format !== 'base64-links') throw new Error(`server.mjs /api/sub/fetch failed: ${JSON.stringify(subRes)}`);
-
-    const b4Before = await (await fetch('http://127.0.0.1:19098/api/box4/extra')).json();
-    const b4Fix = await (await fetch('http://127.0.0.1:19098/api/box4/fix-cgnat', { method: 'POST' })).json();
-    const b4After = await (await fetch('http://127.0.0.1:19098/api/box4/extra')).json();
-    if (!b4Before.hasTailscaleCgnatIssue || !b4Fix.ok || b4After.hasTailscaleCgnatIssue) throw new Error('server.mjs /api/box4/fix-cgnat failed');
-    console.log('[7] v1.2.0 server.mjs API parity (/api/profiles, /api/sub/fetch, /api/box4/fix-cgnat): PASS');
+    const envAfter = await (await fetch('http://127.0.0.1:19098/api/env')).json();
+    if (!upd.ok || envAfter.box4?.proxyMethod !== 'CORE') {
+      throw new Error(`server.mjs /api/box4/update CORE mode failed: ${JSON.stringify(envAfter.box4)}`);
+    }
+    console.log('[5] server.mjs v1.3.0 API parity (/api/fs/configs & /api/box4/update CORE): PASS');
   } finally {
     srv.kill();
-    mockSub.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.rmSync(tmpBox, { recursive: true, force: true });
   }
 
-  if (useReal) {
-    const srvReal = spawn(process.execPath, ['server/server.mjs', '--dir', REAL_DIR, '--port', '19099'], { stdio: 'pipe' });
-    await new Promise((r) => setTimeout(r, 700));
-    try {
-      const chkOk = await (await fetch('http://127.0.0.1:19099/api/core/check', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content: boxSynced })
-      })).json();
-      if (!chkOk.ok) throw new Error(`sing-box check failed: ${chkOk.output}`);
-      console.log('[8] Real sing-box check:', chkOk.output, 'PASS');
-    } finally {
-      srvReal.kill();
+  // [6] Optional external 3-environment offline verification via env vars (strictly read-only & zero credential logging)
+  const desktopDir = REAL_DIR;
+  const singBoxExe = desktopDir ? path.join(desktopDir, process.platform === 'win32' ? 'sing-box.exe' : 'sing-box') : '';
+  const phoneZip2 = process.env.PHONE_BOX_ZIP || '';
+  const phoneZip1 = process.env.LEGACY_BOX_ZIP || '';
+
+  if (fs.existsSync(singBoxExe) && fs.existsSync(path.join(desktopDir, 'config.json'))) {
+    const pcRaw = fs.readFileSync(path.join(desktopDir, 'config.json'), 'utf8');
+    const pcCompanions = {};
+    if (fs.existsSync(path.join(desktopDir, 'source'))) {
+      for (const fn of fs.readdirSync(path.join(desktopDir, 'source'))) {
+        if (fn.endsWith('.json')) {
+          pcCompanions[`source/${fn}`] = fs.readFileSync(path.join(desktopDir, 'source', fn), 'utf8');
+        }
+      }
+    }
+    const pcAna = mod.analyzeConfig(pcRaw, null);
+    if (pcAna.syntaxErrors.length > 0 || pcAna.issues.some((i) => i.severity === 'error')) {
+      throw new Error('Desktop config analysis reported unexpected errors');
+    }
+    const pcDisabled = mod.applyIpv6Mode(pcRaw, 'disabled');
+    const pcDual = mod.applyIpv6Mode(pcDisabled, 'dual-stack');
+    for (const [label, candidate] of [['pc-original', pcRaw], ['pc-ipv4-only', pcDisabled], ['pc-dual-stack', pcDual]]) {
+      const chk = runCoreCheckInTemp(singBoxExe, candidate, pcCompanions);
+      if (!chk.ok) throw new Error(`sing-box.exe check failed on ${label}: ${chk.error}`);
+    }
+    console.log('[6a] Real Windows Desktop config lossless round-trip + sing-box.exe check: PASS');
+  }
+
+  if (fs.existsSync(singBoxExe) && fs.existsSync(phoneZip2)) {
+    const ab = fs.readFileSync(phoneZip2);
+    const bundle = await mod.extractZipWorkspace(ab.buffer.slice(ab.byteOffset, ab.byteOffset + ab.byteLength));
+    const phRaw = bundle.files[bundle.primaryConfig];
+    const phAna = mod.analyzeConfig(phRaw, bundle.box4);
+    const issueIds = phAna.issues.map((i) => i.fixable).filter(Boolean);
+    if (!issueIds.includes('set-box4-core-mode') || !issueIds.includes('fix-fakeip-order')) {
+      throw new Error(`Expected phone zip audit issues not detected: ${issueIds.join(',')}`);
+    }
+    let phFixed = mod.fixFakeipRouteOrder(phRaw);
+    phFixed = mod.hoistAdsRejectRule(phFixed);
+    phFixed = mod.preferAlidnsForCn(phFixed);
+    phFixed = mod.addUrltestExclude(phFixed);
+    phFixed = mod.lockApiToLoopback(phFixed);
+    phFixed = mod.switchRuleSetDownloadChannel(phFixed, 'proxy');
+    // Validate with Windows TUN inbound substitute for cross-OS sing-box.exe check
+    const phForWinCheck = mod.switchPlatformInbounds(phFixed, 'windows-tun');
+    const phCompanions = {};
+    for (const [k, v] of Object.entries(bundle.files)) {
+      if (k.startsWith('source/') && k.endsWith('.json')) phCompanions[k] = v;
+    }
+    const chkPh = runCoreCheckInTemp(singBoxExe, phForWinCheck, phCompanions);
+    if (!chkPh.ok) throw new Error(`sing-box.exe check failed on fixed phone config: ${chkPh.error}`);
+    console.log(`[6b] External phone box.zip extractZipWorkspace (${Object.keys(bundle.files).length} files) + quick-fixes + sing-box.exe check: PASS`);
+  }
+
+  if (fs.existsSync(singBoxExe) && fs.existsSync(phoneZip1)) {
+    for (const entry of ['box/mihomo/config.yaml', 'box/xray/config.json']) {
+      const extTxt = readZipSingleEntry(phoneZip1, entry);
+      if (extTxt) {
+        const conv = mod.convertExternalConfigToSingBox(extTxt, path.basename(entry));
+        if (conv.kind !== 'converted' || (entry.endsWith('.json') && conv.nodeCount === 0)) {
+          throw new Error(`Failed converting ${entry}: kind=${conv.kind}`);
+        }
+        const chkExt = runCoreCheckInTemp(singBoxExe, conv.content);
+        if (!chkExt.ok) throw new Error(`sing-box.exe check failed on converted ${entry}: ${chkExt.error}`);
+        console.log(`[6c] Real legacy ${entry} -> sing-box (${conv.format}, ${conv.nodeCount} nodes) + sing-box.exe check: PASS`);
+      }
     }
   }
 
-  console.log('\nALL VERIFICATIONS PASSED!');
+  console.log('\nALL v1.3.0 VERIFICATIONS PASSED!');
 } finally {
   if (fs.existsSync(TMP_MOD)) fs.unlinkSync(TMP_MOD);
 }

@@ -3,21 +3,22 @@ import type { PlatformBridge, ProfileEntry } from '../core/types';
 
 interface Props {
   bridge: PlatformBridge;
+  activeConfigFile?: string;
   rawConfig: string;
   onProfileActivated: (content: string, name: string) => void;
   onNotify: (msg: string, ok?: boolean) => void;
 }
 
-export const ProfilesCard: React.FC<Props> = ({ bridge, rawConfig, onProfileActivated, onNotify }) => {
+export const ProfilesCard: React.FC<Props> = ({ bridge, activeConfigFile = 'config.json', rawConfig, onProfileActivated, onNotify }) => {
   const [profiles, setProfiles] = useState<ProfileEntry[]>([]);
   const [newName, setNewName] = useState('');
   const [busy, setBusy] = useState(false);
 
   const load = async () => {
     if (!bridge.listProfiles) return;
-    try { setProfiles(await bridge.listProfiles()); } catch {}
+    try { setProfiles(await bridge.listProfiles()); } catch { /* ignore */ }
   };
-  useEffect(() => { load(); }, [bridge]);
+  useEffect(() => { void load(); }, [bridge]);
   if (!bridge.listProfiles) return null;
 
   const save = async () => {
@@ -32,13 +33,13 @@ export const ProfilesCard: React.FC<Props> = ({ bridge, rawConfig, onProfileActi
   };
 
   const activate = async (name: string) => {
-    if (!bridge.activateProfile || !window.confirm(`切换到方案「${name}」？（自动预检并备份当前配置）`)) return;
+    if (!bridge.activateProfile || !window.confirm(`将方案「${name}」写入当前 ${activeConfigFile}？（自动预检并备份当前配置）`)) return;
     setBusy(true);
     try {
-      const r = await bridge.activateProfile(name);
+      const r = await bridge.activateProfile(name, activeConfigFile);
       if (!r.ok || r.content === undefined) { onNotify(r.error || '内核预检未通过', false); return; }
       onProfileActivated(r.content, name);
-      onNotify(`已切换至方案「${name}」，点击「重启应用配置」即可生效`);
+      onNotify(`已将方案「${name}」应用到 ${activeConfigFile}，点击「重启应用配置」即可生效`);
     } catch (e: any) { onNotify(`切换失败: ${e?.message || e}`, false); }
     finally { setBusy(false); }
   };
@@ -60,11 +61,11 @@ export const ProfilesCard: React.FC<Props> = ({ bridge, rawConfig, onProfileActi
     <div className="card">
       <div className="card-header">
         <h2 className="card-title">多配置方案（Profiles）<span className="badge badge-purple">{profiles.length} 个</span></h2>
-        <button className="btn btn-sm" onClick={load}>刷新</button>
+        <button className="btn btn-sm" onClick={() => void load()}>刷新</button>
       </div>
       <div className="row">
-        <input className="input" style={{ flex: 1, minWidth: 180 }} placeholder="方案名（如：日常 / 备用机场 / 游戏直连）" value={newName} onChange={(e) => setNewName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') save(); }} />
-        <button className="btn btn-primary btn-sm" disabled={busy || !newName.trim()} onClick={save}>另存当前为方案</button>
+        <input className="input" style={{ flex: 1, minWidth: 180 }} placeholder="方案名（如：日常 / 备用机场 / 游戏直连）" value={newName} onChange={(e) => setNewName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void save(); }} />
+        <button className="btn btn-primary btn-sm" disabled={busy || !newName.trim()} onClick={() => void save()}>另存当前为方案</button>
       </div>
       {profiles.length === 0 ? <div className="muted">可将当前配置保存为方案，随时一键切换（切换前强制 sing-box check）。</div> : (
         <div className="grid-2">
@@ -72,9 +73,9 @@ export const ProfilesCard: React.FC<Props> = ({ bridge, rawConfig, onProfileActi
             <div key={p.name} className="sub-card">
               <div className="row-between"><strong>{p.name}</strong><span className="muted mono">{(p.bytes / 1024).toFixed(1)} KB</span></div>
               <div className="row">
-                <button className="btn btn-emerald btn-xs" disabled={busy} onClick={() => activate(p.name)}>切换生效</button>
-                <button className="btn btn-xs" disabled={busy} onClick={() => rename(p.name)}>重命名</button>
-                <button className="btn btn-xs" disabled={busy} onClick={() => remove(p.name)}>删除</button>
+                <button className="btn btn-emerald btn-xs" disabled={busy} onClick={() => void activate(p.name)}>切换生效</button>
+                <button className="btn btn-xs" disabled={busy} onClick={() => void rename(p.name)}>重命名</button>
+                <button className="btn btn-xs" disabled={busy} onClick={() => void remove(p.name)}>删除</button>
               </div>
             </div>
           ))}

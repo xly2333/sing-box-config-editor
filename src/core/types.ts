@@ -8,6 +8,7 @@ export interface Box4ConfigInfo {
   binName: string;
   proxyMode: string;
   proxyMethod: string;
+  rawProxyModeNum?: number | null;
   tproxyPort: number | null;
   redirPort: number | null;
   tunDevice: string;
@@ -19,6 +20,8 @@ export interface EnvInfo {
   adapter: AdapterKind;
   platform: string;
   workDir: string;
+  activeConfig?: string;
+  configFiles?: string[];
   binPath: string | null;
   coreVersion: string | null;
   running: boolean;
@@ -66,7 +69,6 @@ export interface LogResult {
   content: string;
 }
 
-
 export interface ProfileEntry {
   name: string;
   bytes: number;
@@ -90,6 +92,12 @@ export interface Box4ExtraInfo {
   bypassIpv4?: string;
   blockQuic?: boolean;
   perfMode?: boolean;
+  proxyMode?: number;
+  proxyIpv6?: number;
+  appProxyEnable?: boolean;
+  appProxyMode?: string;
+  bypassAppsList?: string;
+  proxyAppsList?: string;
 }
 
 export interface PlatformBridge {
@@ -97,6 +105,7 @@ export interface PlatformBridge {
   getEnv(): Promise<EnvInfo>;
   setWorkDir(workDir: string): Promise<{ ok: boolean; workDir: string }>;
   listDir(rel?: string): Promise<DirEntry[]>;
+  listConfigFiles?(): Promise<string[]>;
   readFile(rel: string): Promise<{ content: string; bytes: number; mtime: number }>;
   writeFile(rel: string, content: string, opts?: { backup?: boolean; checkBeforeWrite?: boolean }): Promise<WriteResult>;
   checkConfig(content: string): Promise<CheckResult>;
@@ -107,23 +116,37 @@ export interface PlatformBridge {
   fetchSubscription?(opts: { url: string; savePath?: string; tag?: string; proxyUrl?: string }): Promise<SubFetchResult>;
   listProfiles?(): Promise<ProfileEntry[]>;
   saveProfile?(name: string, content: string): Promise<{ ok: boolean; name: string }>;
-  activateProfile?(name: string): Promise<{ ok: boolean; name?: string; content?: string; check?: CheckResult; error?: string }>;
+  activateProfile?(name: string, targetConfig?: string): Promise<{ ok: boolean; name?: string; content?: string; check?: CheckResult; error?: string }>;
   deleteProfile?(name: string): Promise<{ ok: boolean }>;
   renameProfile?(from: string, to: string): Promise<{ ok: boolean; name: string }>;
   getBox4Extra?(): Promise<Box4ExtraInfo>;
   fixBox4Cgnat?(): Promise<{ ok: boolean; message?: string; error?: string }>;
+  updateBox4Settings?(patch: Record<string, string | number | boolean>): Promise<{ ok: boolean; message?: string; error?: string }>;
+  importWorkspaceBundle?(files: Record<string, string>, box4?: Box4ConfigInfo | null): void;
   toast?(msg: string): void;
 }
 
 export type LintSeverity = 'error' | 'warning' | 'info';
 
+export type LintFixAction =
+  | 'remove-shadow-route'
+  | 'enable-anticheat'
+  | 'sync-box4-inbound'
+  | 'fix-fakeip-order'
+  | 'hoist-ads-reject'
+  | 'add-urltest-exclude'
+  | 'lock-api-loopback'
+  | 'prefer-alidns-cn'
+  | 'modernize-114'
+  | 'set-box4-core-mode';
+
 export interface LintIssue {
   id: string;
   severity: LintSeverity;
-  category: 'syntax' | 'reference' | 'shadow' | 'anticheat' | 'box4' | 'deprecation' | 'ipv6';
+  category: 'syntax' | 'reference' | 'shadow' | 'anticheat' | 'box4' | 'deprecation' | 'ipv6' | 'security' | 'routing' | 'dns';
   title: string;
   detail: string;
-  fixable?: 'remove-shadow-route' | 'enable-anticheat' | 'sync-box4-inbound';
+  fixable?: LintFixAction;
 }
 
 export interface ExpandedRuleSet {
@@ -133,7 +156,9 @@ export interface ExpandedRuleSet {
   url?: string;
   path?: string;
   http_client?: string;
+  download_detour?: string;
   update_interval?: string;
+  rulesCount?: number;
   sourceIndex: number;
   isBatch: boolean;
 }
@@ -171,8 +196,13 @@ export interface ConfigAnalysis {
   syntaxErrors: Array<{ line: number; col: number; message: string }>;
   expandedRuleSets: ExpandedRuleSet[];
   outboundTags: string[];
+  inlineNodes: ProviderNode[];
+  primaryProxyTag: string | null;
+  directTags: string[];
   dnsServerTags: string[];
   providerTags: string[];
+  providerFieldKey: 'providers' | 'outbound_providers';
+  schemaFlavor: 'modern-114' | 'ref1nd-xireiki' | 'legacy-111';
   httpClientTags: string[];
   clashModes: string[];
   ipv6Mode: 'disabled' | 'direct-only' | 'dual-stack' | 'custom';

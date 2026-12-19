@@ -1,19 +1,34 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ProfilesCard } from './ProfilesCard';
-import type { ConfigAnalysis, EnvInfo, LintIssue, LogResult, PlatformBridge } from '../core/types';
+import type { Box4ConfigInfo, ConfigAnalysis, EnvInfo, LintIssue, LogResult, PlatformBridge } from '../core/types';
 
 interface Props {
   bridge: PlatformBridge;
   env: EnvInfo | null;
+  activeBox4: Box4ConfigInfo | null;
+  activeConfigFile: string;
   rawConfig: string;
   analysis: ConfigAnalysis;
   onProfileActivated: (content: string, name: string) => void;
   onRefreshEnv: () => Promise<void>;
   onQuickFix: (fix: NonNullable<LintIssue['fixable']>) => void;
+  onImportFile: (file: File) => Promise<void>;
   onNotify: (msg: string, ok?: boolean) => void;
 }
 
-export const OverviewTab: React.FC<Props> = ({ bridge, env, rawConfig, analysis, onRefreshEnv, onProfileActivated, onQuickFix, onNotify }) => {
+export const OverviewTab: React.FC<Props> = ({
+  bridge,
+  env,
+  activeBox4,
+  activeConfigFile,
+  rawConfig,
+  analysis,
+  onRefreshEnv,
+  onProfileActivated,
+  onQuickFix,
+  onImportFile,
+  onNotify
+}) => {
   const [workDirInput, setWorkDirInput] = useState(env?.workDir || '');
   const [svcBusy, setSvcBusy] = useState(false);
   const [svcMsg, setSvcMsg] = useState('');
@@ -21,6 +36,7 @@ export const OverviewTab: React.FC<Props> = ({ bridge, env, rawConfig, analysis,
   const [logFile, setLogFile] = useState<string>('');
   const [loadingLogs, setLoadingLogs] = useState(false);
   const [logFilter, setLogFilter] = useState('');
+  const importRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (env?.workDir) setWorkDirInput(env.workDir);
@@ -67,6 +83,11 @@ export const OverviewTab: React.FC<Props> = ({ bridge, env, rawConfig, analysis,
 
   const errCount = analysis.issues.filter((i) => i.severity === 'error').length;
   const warnCount = analysis.issues.filter((i) => i.severity === 'warning').length;
+  const flavorLabel = analysis.schemaFlavor === 'ref1nd-xireiki'
+    ? 'reF1nd / xireiki 扩展流派'
+    : analysis.schemaFlavor === 'legacy-111'
+      ? '1.11 旧版结构（可一键升级）'
+      : '官方 1.12–1.15 标准流派';
 
   return (
     <>
@@ -77,9 +98,24 @@ export const OverviewTab: React.FC<Props> = ({ bridge, env, rawConfig, analysis,
             <span className={`badge ${env?.running ? 'badge-emerald' : 'badge-rose'}`}>
               {env?.running ? '● 运行中' : '○ 未运行'}
             </span>
+            <span className="badge badge-muted">{flavorLabel}</span>
           </h2>
           <div className="row">
-            <button className="btn btn-sm" onClick={onRefreshEnv}>刷新状态</button>
+            <button className="btn btn-sm" onClick={() => importRef.current?.click()}>
+              导入配置 / Clash / Xray / box.zip
+            </button>
+            <input
+              ref={importRef}
+              type="file"
+              accept=".json,.jsonc,.yaml,.yml,.txt,.conf,.zip"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void onImportFile(f);
+                e.target.value = '';
+              }}
+            />
+            <button className="btn btn-sm" onClick={() => void onRefreshEnv()}>刷新状态</button>
             {analysis.dashboards.map((d) => (
               <a key={d.url} className="btn btn-sm" href={d.url} target="_blank" rel="noreferrer">
                 {d.kind === 'clash' ? '打开 Zashboard' : '原生面板'}
@@ -90,10 +126,11 @@ export const OverviewTab: React.FC<Props> = ({ bridge, env, rawConfig, analysis,
 
         <div className="grid-3">
           <div className="stat-box">
-            <span className="stat-label">运行模式 / 平台</span>
-            <span className="stat-value">
+            <span className="stat-label">当前编辑文件 / 平台</span>
+            <span className="stat-value" style={{ fontSize: 13 }}>
+              <span className="mono">{activeConfigFile}</span> ·{' '}
               {env?.adapter === 'ksu'
-                ? 'KernelSU WebUI (Root)'
+                ? 'KernelSU WebUI'
                 : env?.adapter === 'http'
                   ? `本地服务 (${env.platform})`
                   : '浏览器离线模式'}
@@ -108,28 +145,29 @@ export const OverviewTab: React.FC<Props> = ({ bridge, env, rawConfig, analysis,
           <div className="stat-box">
             <span className="stat-label">配置摘要</span>
             <span className="stat-value" style={{ fontSize: 13 }}>
-              {analysis.outboundTags.length} 出站 · {analysis.expandedRuleSets.length} 规则集 · {analysis.providerTags.length} 订阅
+              {analysis.outboundTags.length} 出站（{analysis.inlineNodes.length} 内联节点）· {analysis.expandedRuleSets.length} 规则集 · {analysis.providerTags.length} 订阅
             </span>
           </div>
         </div>
 
-        {env?.box4 && (
+        {activeBox4 && (
           <div className="stat-box" style={{ borderColor: 'rgba(167,139,250,0.4)' }}>
             <div className="row-between">
               <span className="badge badge-purple">
-                已检测到 {env.box4.variant === 'box4magisk' ? 'box4magisk' : 'Box for Root'}
+                已检测到 {activeBox4.variant === 'box4magisk' ? 'box4magisk' : 'Box for Root'}
+                {!env?.box4 ? '（ZIP 虚拟快照）' : ''}
               </span>
-              <span className="muted mono">{env.box4.configFile}</span>
+              <span className="muted mono">{activeBox4.configFile}</span>
             </div>
             <div className="row" style={{ marginTop: 6 }}>
-              <span className="badge badge-sky">方式: {env.box4.proxyMethod}</span>
-              <span className="badge badge-muted">黑白名单: {env.box4.proxyMode}</span>
-              {env.box4.tproxyPort && <span className="badge badge-emerald">TPROXY: {env.box4.tproxyPort}</span>}
-              {env.box4.redirPort && <span className="badge badge-muted">REDIR: {env.box4.redirPort}</span>}
-              <span className="badge badge-muted">TUN: {env.box4.tunDevice}</span>
-              {env.box4.ipv6 !== null && (
-                <span className={`badge ${env.box4.ipv6 ? 'badge-emerald' : 'badge-amber'}`}>
-                  Box4 IPv6: {env.box4.ipv6 ? '开' : '关'}
+              <span className="badge badge-sky">方式: {activeBox4.proxyMethod}{activeBox4.rawProxyModeNum !== undefined && activeBox4.rawProxyModeNum !== null ? ` (MODE=${activeBox4.rawProxyModeNum})` : ''}</span>
+              <span className="badge badge-muted">分应用: {activeBox4.proxyMode}</span>
+              {activeBox4.tproxyPort && <span className="badge badge-emerald">TPROXY: {activeBox4.tproxyPort}</span>}
+              {activeBox4.redirPort && <span className="badge badge-muted">REDIR: {activeBox4.redirPort}</span>}
+              <span className="badge badge-muted">TUN: {activeBox4.tunDevice}</span>
+              {activeBox4.ipv6 !== null && (
+                <span className={`badge ${activeBox4.ipv6 ? 'badge-emerald' : 'badge-amber'}`}>
+                  Box4 IPv6: {activeBox4.ipv6 ? '开' : '关'}
                 </span>
               )}
             </div>
@@ -137,16 +175,16 @@ export const OverviewTab: React.FC<Props> = ({ bridge, env, rawConfig, analysis,
         )}
 
         <div className="row">
-          <button className="btn btn-emerald" disabled={svcBusy || env?.adapter === 'offline'} onClick={() => runService('start')}>
+          <button className="btn btn-emerald" disabled={svcBusy || env?.adapter === 'offline'} onClick={() => void runService('start')}>
             启动服务
           </button>
-          <button className="btn btn-primary" disabled={svcBusy || env?.adapter === 'offline'} onClick={() => runService('restart')}>
+          <button className="btn btn-primary" disabled={svcBusy || env?.adapter === 'offline'} onClick={() => void runService('restart')}>
             重启应用配置
           </button>
-          <button className="btn btn-rose" disabled={svcBusy || env?.adapter === 'offline'} onClick={() => runService('stop')}>
+          <button className="btn btn-rose" disabled={svcBusy || env?.adapter === 'offline'} onClick={() => void runService('stop')}>
             停止服务
           </button>
-          <button className="btn btn-amber" disabled={svcBusy || env?.adapter === 'offline'} onClick={() => runService('recover')} title="撤回透明代理/NRPT规则并停止内核，立即恢复直连网络">
+          <button className="btn btn-amber" disabled={svcBusy || env?.adapter === 'offline'} onClick={() => void runService('recover')} title="撤回透明代理/NRPT规则并停止内核，立即恢复直连网络">
             紧急恢复网络
           </button>
           {env?.hasStartVbs && <span className="badge badge-emerald">已联动 NRPT 防泄漏脚本</span>}
@@ -163,17 +201,23 @@ export const OverviewTab: React.FC<Props> = ({ bridge, env, rawConfig, analysis,
                 value={workDirInput}
                 onChange={(e) => setWorkDirInput(e.target.value)}
               />
-              <button className="btn" onClick={applyWorkDir}>切换目录</button>
+              <button className="btn" onClick={() => void applyWorkDir()}>切换目录</button>
             </div>
           </div>
         )}
       </div>
 
-      <ProfilesCard bridge={bridge} rawConfig={rawConfig} onProfileActivated={onProfileActivated} onNotify={onNotify} />
+      <ProfilesCard
+        bridge={bridge}
+        activeConfigFile={activeConfigFile}
+        rawConfig={rawConfig}
+        onProfileActivated={onProfileActivated}
+        onNotify={onNotify}
+      />
 
       <div className="card">
         <div className="card-header">
-          <h2 className="card-title">配置深度体检（1.14 / 1.15-xireiki & Box4）</h2>
+          <h2 className="card-title">配置深度体检（通用 1.11–1.15 / xireiki / Box4）</h2>
           <div className="row">
             <span className={`badge ${errCount ? 'badge-rose' : 'badge-emerald'}`}>{errCount} 错误</span>
             <span className={`badge ${warnCount ? 'badge-amber' : 'badge-muted'}`}>{warnCount} 警告</span>
@@ -183,7 +227,7 @@ export const OverviewTab: React.FC<Props> = ({ bridge, env, rawConfig, analysis,
         {analysis.issues.length === 0 ? (
           <div className="stat-box" style={{ borderColor: 'rgba(52,211,153,0.4)' }}>
             <span style={{ color: 'var(--emerald)', fontWeight: 600 }}>全部体检项通过</span>
-            <span className="muted">引用完整性、规则集模板展开、反作弊保护、入站端口均无异常。</span>
+            <span className="muted">引用完整性、路由顺序、DNS 限流防护、面板暴露面、反作弊与入站对齐均无异常。</span>
           </div>
         ) : (
           analysis.issues.map((issue) => (
@@ -214,21 +258,21 @@ export const OverviewTab: React.FC<Props> = ({ bridge, env, rawConfig, analysis,
                 className="select"
                 style={{ width: 'auto' }}
                 value={logFile}
-                onChange={(e) => { setLogFile(e.target.value); fetchLogs(e.target.value); }}
+                onChange={(e) => { setLogFile(e.target.value); void fetchLogs(e.target.value); }}
               >
                 {logs.available.map((f) => (
                   <option key={f} value={f}>{f}</option>
                 ))}
               </select>
             )}
-            <button className="btn btn-sm" disabled={loadingLogs} onClick={() => fetchLogs(logFile)}>
+            <button className="btn btn-sm" disabled={loadingLogs} onClick={() => void fetchLogs(logFile)}>
               {loadingLogs ? '读取中…' : logs ? '刷新日志' : '加载日志'}
             </button>
           </div>
         </div>
         {logs ? (
           <>
-            <input className="input mono" placeholder="按关键词过滤日志（如 error / tailscale / hijack）" value={logFilter} onChange={(e) => setLogFilter(e.target.value)} />
+            <input className="input mono" placeholder="按关键词过滤日志（如 error / 429 / tailscale / hijack）" value={logFilter} onChange={(e) => setLogFilter(e.target.value)} />
             <div className="terminal">
               {(logFilter.trim()
                 ? (logs.content || '').split('\n').filter((l) => l.toLowerCase().includes(logFilter.trim().toLowerCase())).join('\n')

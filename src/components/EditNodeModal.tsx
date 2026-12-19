@@ -7,19 +7,36 @@ interface NodeProps {
 }
 
 export const EditNodeModal: React.FC<NodeProps> = ({ node, onClose, onSave }) => {
+  const isWg = node.type === 'wireguard';
+  const isSS = node.type === 'shadowsocks';
+  const isVless = node.type === 'vless';
+  const isHy2 = node.type === 'hysteria2';
+
   const [tag, setTag] = useState(String(node.tag || ''));
   const [server, setServer] = useState(String(node.server || ''));
   const [port, setPort] = useState(Number(node.server_port) || 443);
-  const secretKey = node.uuid !== undefined ? 'uuid' : 'password';
+  const secretKey = node.uuid !== undefined || isVless || node.type === 'vmess' || node.type === 'tuic' ? 'uuid' : 'password';
   const [secret, setSecret] = useState(String(node[secretKey] || ''));
   const [method, setMethod] = useState(String(node.method || '2022-blake3-aes-128-gcm'));
   const [flow, setFlow] = useState(String(node.flow || ''));
   const [wsPath, setWsPath] = useState(String(node.transport?.path || node.transport?.service_name || ''));
   const [sni, setSni] = useState(String(node.tls?.server_name || ''));
   const [insec, setInsec] = useState(Boolean(node.tls?.insecure));
+  const [utlsFp, setUtlsFp] = useState(String(node.tls?.utls?.fingerprint || ''));
+  const [realityPub, setRealityPub] = useState(String(node.tls?.reality?.public_key || ''));
+  const [realitySid, setRealitySid] = useState(String(node.tls?.reality?.short_id || ''));
 
-  const isSS = node.type === 'shadowsocks';
-  const isVless = node.type === 'vless';
+  // Hysteria2 extras
+  const [mports, setMports] = useState(Array.isArray(node.server_ports) ? node.server_ports.join(', ') : '');
+  const [obfsPw, setObfsPw] = useState(String(node.obfs?.password || ''));
+  const [upMbps, setUpMbps] = useState<string>(node.up_mbps !== undefined ? String(node.up_mbps) : '');
+  const [downMbps, setDownMbps] = useState<string>(node.down_mbps !== undefined ? String(node.down_mbps) : '');
+
+  // WireGuard extras
+  const [wgPriv, setWgPriv] = useState(String(node.private_key || ''));
+  const [wgPub, setWgPub] = useState(String(node.peer_public_key || ''));
+  const [wgAddr, setWgAddr] = useState(Array.isArray(node.local_address) ? node.local_address.join(', ') : String(node.local_address || ''));
+
   const trType = node.transport?.type as string | undefined;
 
   const save = () => {
@@ -27,21 +44,53 @@ export const EditNodeModal: React.FC<NodeProps> = ({ node, onClose, onSave }) =>
       ...node,
       tag: tag.trim() || node.tag,
       server: server.trim(),
-      server_port: Number(port) || 443,
-      [secretKey]: secret
+      server_port: Number(port) || 443
     };
+
+    if (isWg) {
+      next.private_key = wgPriv.trim();
+      next.peer_public_key = wgPub.trim();
+      const addrs = wgAddr.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
+      if (addrs.length) next.local_address = addrs;
+      onSave(next);
+      return;
+    }
+
+    next[secretKey] = secret;
     if (isSS) next.method = method.trim() || 'aes-256-gcm';
     if (isVless) {
       if (flow.trim()) next.flow = flow.trim();
       else delete next.flow;
+    }
+    if (isHy2) {
+      const mp = mports.split(/[,\s]+/).map((s) => s.trim().replace('-', ':')).filter(Boolean);
+      if (mp.length) next.server_ports = mp;
+      else delete next.server_ports;
+      if (obfsPw.trim()) next.obfs = { type: node.obfs?.type || 'salamander', password: obfsPw.trim() };
+      else delete next.obfs;
+      if (upMbps.trim() && Number(upMbps) > 0) next.up_mbps = Number(upMbps); else delete next.up_mbps;
+      if (downMbps.trim() && Number(downMbps) > 0) next.down_mbps = Number(downMbps); else delete next.down_mbps;
     }
     if (trType === 'ws' || trType === 'httpupgrade') {
       next.transport = { ...node.transport, path: wsPath.trim() || '/' };
     } else if (trType === 'grpc') {
       next.transport = { ...node.transport, service_name: wsPath.trim() };
     }
-    if (!isSS && (next.tls || sni.trim())) {
-      next.tls = { ...(next.tls || { enabled: true }), server_name: sni.trim() || server.trim(), insecure: insec };
+    if (!isSS && (next.tls || sni.trim() || realityPub.trim() || utlsFp.trim())) {
+      const tlsObj: Record<string, any> = {
+        ...(next.tls || { enabled: true }),
+        enabled: true,
+        server_name: sni.trim() || server.trim(),
+        insecure: insec
+      };
+      if (utlsFp.trim()) tlsObj.utls = { enabled: true, fingerprint: utlsFp.trim() };
+      else delete tlsObj.utls;
+      if (realityPub.trim()) {
+        tlsObj.reality = { enabled: true, public_key: realityPub.trim(), short_id: realitySid.trim() };
+      } else {
+        delete tlsObj.reality;
+      }
+      next.tls = tlsObj;
     }
     onSave(next);
   };
@@ -49,25 +98,46 @@ export const EditNodeModal: React.FC<NodeProps> = ({ node, onClose, onSave }) =>
   return (
     <div className="modal-mask" onClick={onClose}>
       <div className="modal-box" onClick={(e) => e.stopPropagation()}>
-        <div className="row-between"><h3 className="card-title">编辑本地节点 ({node.type})</h3><button className="btn btn-xs" onClick={onClose}>✕</button></div>
+        <div className="row-between"><h3 className="card-title">编辑节点 ({node.type})</h3><button className="btn btn-xs" onClick={onClose}>✕</button></div>
         <div className="grid-2">
           <div className="field"><label>节点名 (tag)</label><input className="input" value={tag} onChange={(e) => setTag(e.target.value)} /></div>
           <div className="field"><label>服务器 (server)</label><input className="input mono" value={server} onChange={(e) => setServer(e.target.value)} /></div>
           <div className="field"><label>端口 (server_port)</label><input type="number" className="input mono" value={port} onChange={(e) => setPort(Number(e.target.value))} /></div>
-          <div className="field"><label>{secretKey.toUpperCase()}</label><input className="input mono" value={secret} onChange={(e) => setSecret(e.target.value)} /></div>
-          {isSS && (
-            <div className="field"><label>加密方式 (method)</label><input className="input mono" value={method} onChange={(e) => setMethod(e.target.value)} /></div>
-          )}
-          {isVless && (
-            <div className="field"><label>Flow（如 xtls-rprx-vision）</label><input className="input mono" value={flow} placeholder="留空不启用" onChange={(e) => setFlow(e.target.value)} /></div>
-          )}
-          {trType && (
-            <div className="field"><label>{trType === 'grpc' ? 'gRPC ServiceName' : `${trType.toUpperCase()} Path`}</label><input className="input mono" value={wsPath} onChange={(e) => setWsPath(e.target.value)} /></div>
-          )}
-          {!isSS && (
+          {isWg ? (
             <>
-              <div className="field"><label>TLS SNI</label><input className="input mono" value={sni} onChange={(e) => setSni(e.target.value)} /></div>
-              <div className="field"><label>证书校验</label><label className="check-pill"><input type="checkbox" checked={insec} onChange={(e) => setInsec(e.target.checked)} />跳过证书校验 (insecure)</label></div>
+              <div className="field"><label>本地隧道地址 (local_address)</label><input className="input mono" value={wgAddr} onChange={(e) => setWgAddr(e.target.value)} /></div>
+              <div className="field"><label>私钥 (private_key)</label><input className="input mono" value={wgPriv} onChange={(e) => setWgPriv(e.target.value)} /></div>
+              <div className="field"><label>对端公钥 (peer_public_key)</label><input className="input mono" value={wgPub} onChange={(e) => setWgPub(e.target.value)} /></div>
+            </>
+          ) : (
+            <>
+              <div className="field"><label>{secretKey.toUpperCase()}</label><input className="input mono" value={secret} onChange={(e) => setSecret(e.target.value)} /></div>
+              {isSS && (
+                <div className="field"><label>加密方式 (method)</label><input className="input mono" value={method} onChange={(e) => setMethod(e.target.value)} /></div>
+              )}
+              {isVless && (
+                <div className="field"><label>Flow（如 xtls-rprx-vision）</label><input className="input mono" value={flow} placeholder="留空不启用" onChange={(e) => setFlow(e.target.value)} /></div>
+              )}
+              {isHy2 && (
+                <>
+                  <div className="field"><label>端口跳跃 (server_ports)</label><input className="input mono" placeholder="如 20000:30000" value={mports} onChange={(e) => setMports(e.target.value)} /></div>
+                  <div className="field"><label>Salamander 混淆密码</label><input className="input mono" placeholder="留空不启用" value={obfsPw} onChange={(e) => setObfsPw(e.target.value)} /></div>
+                  <div className="field"><label>上行带宽 Mbps (可选)</label><input type="number" className="input mono" value={upMbps} onChange={(e) => setUpMbps(e.target.value)} /></div>
+                  <div className="field"><label>下行带宽 Mbps (可选)</label><input type="number" className="input mono" value={downMbps} onChange={(e) => setDownMbps(e.target.value)} /></div>
+                </>
+              )}
+              {trType && (
+                <div className="field"><label>{trType === 'grpc' ? 'gRPC ServiceName' : `${trType.toUpperCase()} Path`}</label><input className="input mono" value={wsPath} onChange={(e) => setWsPath(e.target.value)} /></div>
+              )}
+              {!isSS && (
+                <>
+                  <div className="field"><label>TLS SNI</label><input className="input mono" value={sni} onChange={(e) => setSni(e.target.value)} /></div>
+                  <div className="field"><label>uTLS 指纹 (fingerprint)</label><input className="input mono" placeholder="chrome / firefox / safari" value={utlsFp} onChange={(e) => setUtlsFp(e.target.value)} /></div>
+                  <div className="field"><label>Reality Public Key</label><input className="input mono" placeholder="留空不启用 Reality" value={realityPub} onChange={(e) => setRealityPub(e.target.value)} /></div>
+                  <div className="field"><label>Reality Short ID</label><input className="input mono" placeholder="如 01ab" value={realitySid} onChange={(e) => setRealitySid(e.target.value)} /></div>
+                  <div className="field"><label>证书校验</label><label className="check-pill"><input type="checkbox" checked={insec} onChange={(e) => setInsec(e.target.checked)} />跳过证书校验 (insecure)</label></div>
+                </>
+              )}
             </>
           )}
         </div>

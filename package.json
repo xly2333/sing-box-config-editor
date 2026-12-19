@@ -1,9 +1,9 @@
 {
   "name": "sing-box-config-editor",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "private": true,
   "type": "module",
-  "description": "Multi-platform sing-box (1.14/1.15-xireiki) lossless JSONC config editor for Windows Desktop & KernelSU box4magisk WebUI",
+  "description": "Universal sing-box (1.11-1.15 / xireiki / box4) lossless JSONC config editor & multi-format converter for Windows, Android Root & Browser",
   "scripts": {
     "dev:web": "vite",
     "dev:server": "node server/server.mjs --port 9099",

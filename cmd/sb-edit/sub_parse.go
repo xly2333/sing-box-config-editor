@@ -3,9 +3,27 @@ package main
 import (
 	"encoding/base64"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 )
+
+var portSpecRe = regexp.MustCompile(`^\d+(:\d+)?$`)
+
+func normalizePortSpecGo(spec string) []string {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return nil
+	}
+	var out []string
+	for _, part := range strings.FieldsFunc(spec, func(r rune) bool { return r == ',' || r == ';' }) {
+		p := strings.ReplaceAll(strings.TrimSpace(part), "-", ":")
+		if portSpecRe.MatchString(p) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
 
 func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
@@ -48,7 +66,16 @@ func parseShareURI(raw string) map[string]any {
 	host := u.Hostname()
 	port, _ := strconv.Atoi(u.Port())
 	if port <= 0 {
-		port = 443
+		switch proto {
+		case "ssh":
+			port = 22
+		case "http":
+			port = 80
+		case "socks", "socks5", "socks5h":
+			port = 1080
+		default:
+			port = 443
+		}
 	}
 	q := u.Query()
 	user := ""
@@ -58,39 +85,69 @@ func parseShareURI(raw string) map[string]any {
 	sni := firstNonEmpty(q.Get("sni"), q.Get("peer"), host)
 	insec := q.Get("insecure") == "1" || q.Get("insecure") == "true" || q.Get("allowInsecure") == "1"
 	addTransport := func(ob map[string]any) {
-		switch strings.ToLower(q.Get("type")) {
-		case "ws", "httpupgrade":
-			tr := map[string]any{"type": strings.ToLower(q.Get("type")), "path": firstNonEmpty(q.Get("path"), "/")}
+		switch strings.ToLower(firstNonEmpty(q.Get("type"), q.Get("net"))) {
+		case "ws":
+			tr := map[string]any{"type": "ws", "path": firstNonEmpty(q.Get("path"), "/")}
+			if h := firstNonEmpty(q.Get("host"), q.Get("wsHost")); h != "" {
+				tr["headers"] = map[string]string{"Host": h}
+			}
+			ob["transport"] = tr
+		case "httpupgrade", "xhttp", "splithttp":
+			tr := map[string]any{"type": "httpupgrade", "path": firstNonEmpty(q.Get("path"), "/")}
 			if h := q.Get("host"); h != "" {
 				tr["headers"] = map[string]string{"Host": h}
 			}
 			ob["transport"] = tr
 		case "grpc":
-			ob["transport"] = map[string]any{"type": "grpc", "service_name": firstNonEmpty(q.Get("serviceName"), q.Get("service_name"))}
+			ob["transport"] = map[string]any{"type": "grpc", "service_name": firstNonEmpty(q.Get("serviceName"), q.Get("service_name"), strings.TrimPrefix(q.Get("path"), "/"))}
+		case "http", "h2":
+			tr := map[string]any{"type": "http", "path": firstNonEmpty(q.Get("path"), "/")}
+			if h := q.Get("host"); h != "" {
+				tr["host"] = strings.Split(h, ",")
+			}
+			ob["transport"] = tr
 		}
 	}
 	switch proto {
 	case "hysteria2", "hy2":
 		ob := map[string]any{
-			"type": "hysteria2", "tag": tag, "server": host, "server_port": port, "password": user,
+			"type": "hysteria2", "tag": tag, "server": host, "server_port": port, "password": firstNonEmpty(user, q.Get("auth")),
 			"tls": map[string]any{"enabled": true, "server_name": sni, "alpn": []string{"h3"}, "insecure": insec},
 		}
-		if o := q.Get("obfs"); o != "" {
+		if hop := normalizePortSpecGo(firstNonEmpty(q.Get("mport"), q.Get("ports"))); len(hop) > 0 {
+			ob["server_ports"] = hop
+		}
+		if o := q.Get("obfs"); o != "" && o != "none" {
 			ob["obfs"] = map[string]any{"type": o, "password": q.Get("obfs-password")}
 		}
 		return ob
+	case "hysteria":
+		up, _ := strconv.Atoi(q.Get("upmbps"))
+		if up <= 0 { up = 50 }
+		down, _ := strconv.Atoi(q.Get("downmbps"))
+		if down <= 0 { down = 200 }
+		return map[string]any{
+			"type": "hysteria", "tag": tag, "server": host, "server_port": port,
+			"auth_str": firstNonEmpty(q.Get("auth"), user), "up_mbps": up, "down_mbps": down,
+			"tls": map[string]any{"enabled": true, "server_name": sni, "alpn": []string{"h3"}, "insecure": insec},
+		}
 	case "vless":
-		tls := map[string]any{"enabled": q.Get("security") != "none", "server_name": sni}
+		sec := strings.ToLower(firstNonEmpty(q.Get("security"), "tls"))
+		tls := map[string]any{"enabled": sec != "none", "server_name": sni}
 		if insec {
 			tls["insecure"] = true
 		}
 		if fp := q.Get("fp"); fp != "" {
 			tls["utls"] = map[string]any{"enabled": true, "fingerprint": fp}
 		}
-		if q.Get("security") == "reality" || q.Get("pbk") != "" {
+		if sec == "reality" || q.Get("pbk") != "" {
+			tls["enabled"] = true
 			tls["reality"] = map[string]any{"enabled": true, "public_key": q.Get("pbk"), "short_id": q.Get("sid")}
 		}
-		ob := map[string]any{"type": "vless", "tag": tag, "server": host, "server_port": port, "uuid": user, "tls": tls, "packet_encoding": "xudp"}
+		ob := map[string]any{"type": "vless", "tag": tag, "server": host, "server_port": port, "uuid": user, "packet_encoding": firstNonEmpty(q.Get("packetEncoding"), "xudp")}
+		if tls["enabled"] == true {
+			ob["tls"] = tls
+		}
 		if fl := q.Get("flow"); fl != "" {
 			ob["flow"] = fl
 		}
@@ -100,6 +157,9 @@ func parseShareURI(raw string) map[string]any {
 		tls := map[string]any{"enabled": true, "server_name": sni, "insecure": insec}
 		if fp := q.Get("fp"); fp != "" {
 			tls["utls"] = map[string]any{"enabled": true, "fingerprint": fp}
+		}
+		if q.Get("security") == "reality" || q.Get("pbk") != "" {
+			tls["reality"] = map[string]any{"enabled": true, "public_key": q.Get("pbk"), "short_id": q.Get("sid")}
 		}
 		ob := map[string]any{"type": "trojan", "tag": tag, "server": host, "server_port": port, "password": user, "tls": tls}
 		addTransport(ob)
@@ -116,10 +176,44 @@ func parseShareURI(raw string) map[string]any {
 			pass, _ = u.User.Password()
 		}
 		return map[string]any{
-			"type": "tuic", "tag": tag, "server": host, "server_port": port, "uuid": user, "password": pass,
+			"type": "tuic", "tag": tag, "server": host, "server_port": port, "uuid": user, "password": firstNonEmpty(pass, q.Get("password")),
 			"congestion_control": firstNonEmpty(q.Get("congestion_control"), "bbr"),
+			"udp_relay_mode":     firstNonEmpty(q.Get("udp_relay_mode"), "native"),
 			"tls":                map[string]any{"enabled": true, "server_name": sni, "alpn": []string{"h3"}, "insecure": insec},
 		}
+	case "wireguard", "wg":
+		addrRaw := firstNonEmpty(q.Get("address"), q.Get("ip"), "10.0.0.2/32")
+		var addrs []string
+		for _, a := range strings.Split(addrRaw, ",") {
+			s := strings.TrimSpace(a)
+			if s == "" { continue }
+			if !strings.Contains(s, "/") {
+				if strings.Contains(s, ":") { s += "/128" } else { s += "/32" }
+			}
+			addrs = append(addrs, s)
+		}
+		mtu, _ := strconv.Atoi(q.Get("mtu"))
+		if mtu <= 0 { mtu = 1408 }
+		return map[string]any{
+			"type": "wireguard", "tag": tag, "server": host, "server_port": port,
+			"local_address": addrs,
+			"private_key":   firstNonEmpty(user, q.Get("privateKey"), q.Get("private_key")),
+			"peer_public_key": firstNonEmpty(q.Get("publicKey"), q.Get("public_key")),
+			"mtu": mtu,
+		}
+	case "socks", "socks5", "socks5h":
+		ob := map[string]any{"type": "socks", "tag": tag, "server": host, "server_port": port, "version": "5"}
+		if user != "" { ob["username"] = user }
+		if u.User != nil {
+			if pw, ok := u.User.Password(); ok && pw != "" { ob["password"] = pw }
+		}
+		return ob
+	case "ssh":
+		ob := map[string]any{"type": "ssh", "tag": tag, "server": host, "server_port": port, "user": firstNonEmpty(user, "root")}
+		if u.User != nil {
+			if pw, ok := u.User.Password(); ok && pw != "" { ob["password"] = pw }
+		}
+		return ob
 	}
 	return nil
 }

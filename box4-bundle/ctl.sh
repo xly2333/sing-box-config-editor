@@ -28,6 +28,7 @@ is_running() {
 
 do_start() {
   mkdir -p "$STATE_DIR"
+  [ -f "$BIN" ] && [ ! -x "$BIN" ] && chmod 0755 "$BIN" 2>/dev/null || true
   if [ ! -x "$BIN" ]; then
     echo "[sb-edit] ERROR: binary not found or not executable: $BIN"
     exit 1

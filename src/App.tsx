@@ -2,9 +2,21 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPlatformBridge } from './adapters/bridge';
 import { analyzeConfig, parseProviderFile } from './core/analyzer';
 import { parseJsonc } from './core/jsonc';
-import { applyAntiCheatShield, fixShadowedRouteFinal, syncBox4Inbound } from './core/presets';
+import {
+  addUrltestExclude,
+  applyAntiCheatShield,
+  fixFakeipRouteOrder,
+  fixShadowedRouteFinal,
+  hoistAdsRejectRule,
+  lockApiToLoopback,
+  modernizeConfig114,
+  preferAlidnsForCn,
+  syncBox4Inbound
+} from './core/presets';
+import { convertExternalConfigToSingBox, extractZipWorkspace } from './core/subConvert';
 import type {
   BackupEntry,
+  Box4ConfigInfo,
   CheckResult,
   EnvInfo,
   LintIssue,
@@ -22,7 +34,7 @@ type TabId = 'overview' | 'rules' | 'providers' | 'features' | 'code';
 const TABS: Array<{ id: TabId; label: string; icon: string }> = [
   { id: 'overview', label: '总览', icon: '⚡' },
   { id: 'rules', label: '分流', icon: '🔀' },
-  { id: 'providers', label: '订阅', icon: '🌐' },
+  { id: 'providers', label: '节点/订阅', icon: '🌐' },
   { id: 'features', label: '特性', icon: '🛡️' },
   { id: 'code', label: '源码', icon: '{}' }
 ];
@@ -30,9 +42,12 @@ const TABS: Array<{ id: TabId; label: string; icon: string }> = [
 export const App: React.FC = () => {
   const [bridge, setBridge] = useState<PlatformBridge | null>(null);
   const [env, setEnv] = useState<EnvInfo | null>(null);
+  const [importedBox4, setImportedBox4] = useState<Box4ConfigInfo | null>(null);
   const [tab, setTab] = useState<TabId>('overview');
   const [theme, setTheme] = useState<'dark' | 'light'>(() => (localStorage.getItem('sb_theme') === 'light' ? 'light' : 'dark'));
 
+  const [activeConfigFile, setActiveConfigFile] = useState('config.json');
+  const [configFiles, setConfigFiles] = useState<string[]>(['config.json']);
   const [savedConfig, setSavedConfig] = useState('');
   const [rawConfig, setRawConfig] = useState('');
   const [localRuleSets, setLocalRuleSets] = useState<Record<string, any>>({});
@@ -44,7 +59,11 @@ export const App: React.FC = () => {
   const [checking, setChecking] = useState(false);
   const [checkResult, setCheckResult] = useState<CheckResult | null>(null);
   const [toast, setToast] = useState<{ msg: string; ok: boolean } | null>(null);
+
   const bridgeRef = useRef<PlatformBridge | null>(null);
+  const activeConfigRef = useRef(activeConfigFile);
+  activeConfigRef.current = activeConfigFile;
+  const topImportRef = useRef<HTMLInputElement | null>(null);
 
   const notify = useCallback((msg: string, ok = true) => {
     setToast({ msg, ok });
@@ -59,80 +78,95 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!toast) return;
     const t = setTimeout(() => setToast(null), 3600);
-    useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        if (savedConfig !== rawConfig && !saving && !loading) handleSaveConfig();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  });
-
-  return () => clearTimeout(t);
+    return () => clearTimeout(t);
   }, [toast]);
 
-  const loadWorkspace = useCallback(async (b: PlatformBridge, silent = false) => {
+  const loadCompanionFiles = useCallback(async (
+    b: PlatformBridge,
+    cfgText: string,
+    b4: Box4ConfigInfo | null | undefined,
+    overrideFiles?: Record<string, string>
+  ) => {
+    if (!cfgText) {
+      setLocalRuleSets({});
+      setProviderFiles({});
+      return;
+    }
+    const ana = analyzeConfig(cfgText, b4);
+    const localMap: Record<string, any> = {};
+    await Promise.all(
+      ana.expandedRuleSets
+        .filter((rs) => rs.type === 'local' && rs.format === 'source' && rs.path)
+        .map(async (rs) => {
+          const rel = rs.path!.replace(/^\.\//, '');
+          try {
+            const content = overrideFiles && rel in overrideFiles
+              ? overrideFiles[rel]
+              : (await b.readFile(rel)).content;
+            const parsed = parseJsonc(content);
+            localMap[rs.tag] = parsed.data || { version: 1, rules: [] };
+          } catch {
+            localMap[rs.tag] = { version: 1, rules: [] };
+          }
+        })
+    );
+    setLocalRuleSets(localMap);
+
+    const pKey = ana.providerFieldKey;
+    const provList: any[] = Array.isArray(ana.parsed?.[pKey]) ? ana.parsed[pKey] : [];
+    const provMap: Record<string, ParsedProviderFile> = {};
+    await Promise.all(
+      provList.map(async (p) => {
+        if (!p?.tag || !p?.path) return;
+        const rel = String(p.path).replace(/^\.\//, '');
+        try {
+          const content = overrideFiles && rel in overrideFiles
+            ? overrideFiles[rel]
+            : (await b.readFile(rel)).content;
+          provMap[p.tag] = parseProviderFile(content);
+        } catch {
+          provMap[p.tag] = { meta: null, nodes: [] };
+        }
+      })
+    );
+    setProviderFiles(provMap);
+  }, []);
+
+  const loadWorkspace = useCallback(async (b: PlatformBridge, silent = false, targetFile?: string) => {
     if (!silent) setLoading(true);
     try {
       const envInfo = await b.getEnv();
       setEnv(envInfo);
+      if (envInfo.box4) setImportedBox4(null);
+
+      const discovered = envInfo.configFiles && envInfo.configFiles.length > 0
+        ? envInfo.configFiles
+        : (await b.listConfigFiles?.().catch(() => ['config.json'])) || ['config.json'];
+      setConfigFiles(discovered);
+
+      const desired = targetFile || activeConfigRef.current || 'config.json';
+      const chosen = discovered.includes(desired) ? desired : (discovered[0] || 'config.json');
+      setActiveConfigFile(chosen);
 
       let cfgText = '';
       try {
-        const res = await b.readFile('config.json');
+        const res = await b.readFile(chosen);
         cfgText = res.content;
       } catch (e: any) {
-        notify(`未读取到 config.json：${e?.message || e}`, false);
+        notify(`未读取到 ${chosen}：${e?.message || e}`, false);
       }
       setSavedConfig(cfgText);
       setRawConfig(cfgText);
       setCheckResult(null);
 
-      // Parse and load companion source rule-sets & provider files
-      if (cfgText) {
-        const ana = analyzeConfig(cfgText, envInfo.box4);
-        const localMap: Record<string, any> = {};
-        await Promise.all(
-          ana.expandedRuleSets
-            .filter((rs) => rs.type === 'local' && rs.format === 'source' && rs.path)
-            .map(async (rs) => {
-              const rel = rs.path!.replace(/^\.\//, '');
-              try {
-                const f = await b.readFile(rel);
-                const parsed = parseJsonc(f.content);
-                localMap[rs.tag] = parsed.data || { version: 1, rules: [] };
-              } catch {
-                localMap[rs.tag] = { version: 1, rules: [] };
-              }
-            })
-        );
-        setLocalRuleSets(localMap);
-
-        const provList: any[] = Array.isArray(ana.parsed?.providers) ? ana.parsed.providers : [];
-        const provMap: Record<string, ParsedProviderFile> = {};
-        await Promise.all(
-          provList.map(async (p) => {
-            if (!p?.tag || !p?.path) return;
-            const rel = String(p.path).replace(/^\.\//, '');
-            try {
-              const f = await b.readFile(rel);
-              provMap[p.tag] = parseProviderFile(f.content);
-            } catch {
-              provMap[p.tag] = { meta: null, nodes: [] };
-            }
-          })
-        );
-        setProviderFiles(provMap);
-      }
+      await loadCompanionFiles(b, cfgText, envInfo.box4);
 
       const bks = await b.listBackups().catch(() => []);
       setBackups(bks);
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [notify]);
+  }, [loadCompanionFiles, notify]);
 
   useEffect(() => {
     let alive = true;
@@ -140,16 +174,17 @@ export const App: React.FC = () => {
       if (!alive) return;
       bridgeRef.current = b;
       setBridge(b);
-      loadWorkspace(b, false);
+      loadWorkspace(b, false, 'config.json');
     });
     return () => { alive = false; };
   }, [loadWorkspace]);
 
-  const analysis = useMemo(() => analyzeConfig(rawConfig, env?.box4), [rawConfig, env?.box4]);
+  const activeBox4 = env?.box4 ?? importedBox4;
+  const analysis = useMemo(() => analyzeConfig(rawConfig, activeBox4), [rawConfig, activeBox4]);
   const isDirty = savedConfig !== rawConfig;
   const errCount = analysis.issues.filter((i) => i.severity === 'error').length;
 
-  const handleRunCheck = async () => {
+  const handleRunCheck = useCallback(async () => {
     if (!bridge) return;
     setChecking(true);
     try {
@@ -161,9 +196,9 @@ export const App: React.FC = () => {
     } finally {
       setChecking(false);
     }
-  };
+  }, [bridge, rawConfig, notify]);
 
-  const handleSaveConfig = async () => {
+  const handleSaveConfig = useCallback(async () => {
     if (!bridge) return;
     if (analysis.syntaxErrors.length > 0) {
       notify('存在 JSONC 语法错误，已阻止保存', false);
@@ -172,7 +207,7 @@ export const App: React.FC = () => {
     }
     setSaving(true);
     try {
-      const res = await bridge.writeFile('config.json', rawConfig, { backup: true, checkBeforeWrite: true });
+      const res = await bridge.writeFile(activeConfigFile, rawConfig, { backup: true, checkBeforeWrite: true });
       if (res.check) setCheckResult(res.check);
       if (!res.ok) {
         notify(res.error || '保存失败（内核预检未通过）', false);
@@ -180,15 +215,116 @@ export const App: React.FC = () => {
         return;
       }
       setSavedConfig(rawConfig);
+      if (!configFiles.includes(activeConfigFile)) {
+        setConfigFiles((prev) => [...prev, activeConfigFile]);
+      }
       const bks = await bridge.listBackups().catch(() => []);
       setBackups(bks);
-      notify(res.backupName ? `保存成功（已自动备份 ${res.backupName}）` : '保存成功');
+      notify(res.backupName ? `已保存 ${activeConfigFile}（自动备份 ${res.backupName}）` : `已保存 ${activeConfigFile}`);
     } catch (e: any) {
       notify(`保存异常: ${e?.message || e}`, false);
     } finally {
       setSaving(false);
     }
+  }, [bridge, analysis.syntaxErrors.length, activeConfigFile, rawConfig, configFiles, notify]);
+
+  const saveKeyRef = useRef<() => void>(() => {});
+  saveKeyRef.current = () => {
+    if (isDirty && !saving && !loading) {
+      void handleSaveConfig();
+    }
   };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        saveKeyRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const handleSwitchConfigFile = async (nextFile: string) => {
+    if (!bridge || nextFile === activeConfigFile) return;
+    if (isDirty && !window.confirm(`当前 ${activeConfigFile} 有未保存修改，确定切换至 ${nextFile} 并放弃未保存草稿？`)) {
+      return;
+    }
+    await loadWorkspace(bridge, false, nextFile);
+    notify(`已切换当前配置文件为 ${nextFile}`);
+  };
+
+  const handleSaveAsNewConfig = async () => {
+    if (!bridge) return;
+    const input = window.prompt('另存为新配置文件名（位于当前工作目录）：', 'config.custom.json');
+    if (!input || !input.trim()) return;
+    let clean = input.trim().replace(/[/\\]/g, '_').replace(/\.\./g, '');
+    if (!/\.(json|jsonc)$/i.test(clean) && !/^config\.json/i.test(clean)) {
+      clean += '.json';
+    }
+    if (analysis.syntaxErrors.length > 0) {
+      notify('当前草稿存在 JSONC 语法错误，请先修复后再另存', false);
+      setTab('code');
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await bridge.writeFile(clean, rawConfig, { backup: true, checkBeforeWrite: true });
+      if (res.check) setCheckResult(res.check);
+      if (!res.ok) {
+        notify(res.error || `另存 ${clean} 失败`, false);
+        return;
+      }
+      setActiveConfigFile(clean);
+      setSavedConfig(rawConfig);
+      setConfigFiles((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+      notify(`已另存并切换至 ${clean}`);
+    } catch (e: any) {
+      notify(`另存失败: ${e?.message || e}`, false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleUniversalImport = useCallback(async (file: File) => {
+    if (!bridge) return;
+    try {
+      if (file.name.toLowerCase().endsWith('.zip')) {
+        const buf = await file.arrayBuffer();
+        const bundle = await extractZipWorkspace(buf);
+        if (bridge.importWorkspaceBundle) {
+          bridge.importWorkspaceBundle(bundle.files, bundle.box4);
+          await loadWorkspace(bridge, false, bundle.primaryConfig);
+          notify(`已解包载入 ${file.name}（主配置 ${bundle.primaryConfig}，共 ${Object.keys(bundle.files).length} 个关联文件）`);
+        } else {
+          const rawPrimary = bundle.files[bundle.primaryConfig] || '';
+          const conv = convertExternalConfigToSingBox(rawPrimary, bundle.primaryConfig);
+          const nextContent = conv.kind === 'invalid' ? rawPrimary : conv.content;
+          setImportedBox4(bundle.box4);
+          setRawConfig(nextContent);
+          await loadCompanionFiles(bridge, nextContent, bundle.box4, bundle.files);
+          notify(`已从 ${file.name} 提取 ${bundle.primaryConfig} 到草稿区（含伴生规则集/订阅快照预览，确认无误再点保存）`);
+        }
+        return;
+      }
+
+      const text = await file.text();
+      const conv = convertExternalConfigToSingBox(text, file.name);
+      if (conv.kind === 'invalid') {
+        notify(conv.error || `无法识别 ${file.name} 的配置格式`, false);
+        return;
+      }
+      setRawConfig(conv.content);
+      if (conv.kind === 'converted') {
+        notify(`已将 ${file.name}（${conv.format}，共 ${conv.nodeCount} 个节点）自动转换为 sing-box 标准配置草稿`);
+      } else {
+        notify(`已载入 ${file.name} 到草稿区（可检查 Diff 后保存）`);
+      }
+    } catch (e: any) {
+      notify(`导入失败: ${e?.message || e}`, false);
+    }
+  }, [bridge, loadCompanionFiles, loadWorkspace, notify]);
 
   const handleSaveLocalRuleSet = async (tag: string, data: any) => {
     if (!bridge) return;
@@ -209,7 +345,8 @@ export const App: React.FC = () => {
     const text = JSON.stringify({ outbounds }, null, 2) + '\n';
     const res = await bridge.writeFile(relPath, text, { backup: true, checkBeforeWrite: false });
     if (res.ok) {
-      const prov = (analysis.parsed?.providers || []).find((p: any) => String(p?.path || '').replace(/^\.\//, '') === relPath);
+      const pKey = analysis.providerFieldKey;
+      const prov = (analysis.parsed?.[pKey] || []).find((p: any) => String(p?.path || '').replace(/^\.\//, '') === relPath);
       const tag = prov?.tag || 'R2';
       setProviderFiles((prev) => ({ ...prev, [tag]: parseProviderFile(text) }));
       notify(`已保存 ${relPath}（共 ${outbounds.length} 个节点）`);
@@ -218,16 +355,65 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleQuickFix = (fix: NonNullable<LintIssue['fixable']>) => {
-    if (fix === 'remove-shadow-route') {
-      setRawConfig((prev) => fixShadowedRouteFinal(prev));
-      notify('已移除遮蔽 route.final 的无条件规则（请检查 Diff 后保存）');
-    } else if (fix === 'enable-anticheat') {
-      setRawConfig((prev) => applyAntiCheatShield(prev));
-      notify('已关闭 strict_route 与 find_process 开启反作弊护盾');
-    } else if (fix === 'sync-box4-inbound' && env?.box4) {
-      setRawConfig((prev) => syncBox4Inbound(prev, env.box4!));
-      notify('已按 box4magisk box.config 对齐入站端口');
+  const handleQuickFix = async (fix: NonNullable<LintIssue['fixable']>) => {
+    switch (fix) {
+      case 'remove-shadow-route':
+        setRawConfig((prev) => fixShadowedRouteFinal(prev));
+        notify('已移除遮蔽 route.final 的无条件规则（请检查 Diff 后保存）');
+        break;
+      case 'enable-anticheat':
+        setRawConfig((prev) => applyAntiCheatShield(prev));
+        notify('已关闭 strict_route 与 find_process 开启反作弊护盾');
+        break;
+      case 'sync-box4-inbound':
+        if (activeBox4) {
+          setRawConfig((prev) => syncBox4Inbound(prev, activeBox4));
+          notify('已按 box4 配置对齐入站与端口');
+        }
+        break;
+      case 'fix-fakeip-order':
+        setRawConfig((prev) => fixFakeipRouteOrder(prev));
+        notify('已将 FakeIP 路由规则下移至国内直连规则之后，避免抢跑截胡国内嗅探流量');
+        break;
+      case 'hoist-ads-reject':
+        setRawConfig((prev) => hoistAdsRejectRule(prev));
+        notify('已将广告拦截规则上移至主分流规则前方');
+        break;
+      case 'add-urltest-exclude':
+        setRawConfig((prev) => addUrltestExclude(prev));
+        notify('已为全局自动测速组补齐官网/到期/剩余流量节点排除正则');
+        break;
+      case 'lock-api-loopback':
+        setRawConfig((prev) => lockApiToLoopback(prev));
+        notify('已将免密 Clash API / 原生控制面板收敛绑定至本机 127.0.0.1');
+        break;
+      case 'prefer-alidns-cn':
+        setRawConfig((prev) => preferAlidnsForCn(prev));
+        notify('已将国内 cn 规则集 DNS 切换至 alidns-quic 规避 doh.pub 429 限流');
+        break;
+      case 'modernize-114':
+        setRawConfig((prev) => modernizeConfig114(prev));
+        notify('已自动迁移 1.12–1.14 废弃字段（sniff action / store_dns 等）');
+        break;
+      case 'set-box4-core-mode':
+        if (env?.box4 && bridge?.updateBox4Settings) {
+          const r = await bridge.updateBox4Settings({ PROXY_MODE: 3 });
+          if (r.ok) {
+            await loadWorkspace(bridge, true);
+            notify(r.message || '已停用残余 TPROXY 链并将 tproxy.conf 切换为 PROXY_MODE=3 (Core 模式)');
+          } else {
+            notify(r.error || '更新 tproxy.conf 失败', false);
+          }
+        } else if (importedBox4) {
+          setImportedBox4({
+            ...importedBox4,
+            proxyMethod: 'CORE',
+            rawProxyModeNum: 3,
+            raw: { ...importedBox4.raw, PROXY_MODE: '3' }
+          });
+          notify('已在导入的虚拟 box4 上下文中切换为 PROXY_MODE=3 (Core 模式)');
+        }
+        break;
     }
   };
 
@@ -254,20 +440,49 @@ export const App: React.FC = () => {
         <div className="topbar-brand">
           <span className="topbar-logo">SB</span>
           <span className="topbar-title">sing-box 配置修改器</span>
-          <span className="badge badge-muted mono">v1.2.1</span>
+          <span className="badge badge-muted mono">v1.3.0</span>
           <span className={`badge ${env?.adapter === 'ksu' ? 'badge-purple' : env?.adapter === 'http' ? 'badge-sky' : 'badge-amber'}`}>
             {envLabel}
           </span>
         </div>
         <div className="topbar-actions">
+          <select
+            className="select mono"
+            style={{ width: 'auto', maxWidth: 190, padding: '4px 8px', fontSize: 12.5 }}
+            title="切换当前工作目录下的配置文件"
+            value={activeConfigFile}
+            disabled={loading}
+            onChange={(e) => void handleSwitchConfigFile(e.target.value)}
+          >
+            {configFiles.map((cf) => (
+              <option key={cf} value={cf}>{cf}</option>
+            ))}
+          </select>
+          <button className="btn btn-sm" title="将当前草稿另存为新配置文件" disabled={loading || saving} onClick={() => void handleSaveAsNewConfig()}>
+            另存
+          </button>
+          <button className="btn btn-sm" title="导入 sing-box JSONC / Clash YAML / Xray JSON / Base64 / 分享链接 / box.zip" disabled={loading} onClick={() => topImportRef.current?.click()}>
+            导入
+          </button>
+          <input
+            ref={topImportRef}
+            type="file"
+            accept=".json,.jsonc,.yaml,.yml,.txt,.conf,.zip"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void handleUniversalImport(f);
+              e.target.value = '';
+            }}
+          />
           <button className="btn btn-sm" title="切换深浅主题" onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}>
             {theme === 'dark' ? '☀️' : '🌙'}
           </button>
           {isDirty && <span className="badge badge-amber">未保存</span>}
-          <button className="btn btn-sm" disabled={checking || loading} onClick={handleRunCheck}>
+          <button className="btn btn-sm" disabled={checking || loading} onClick={() => void handleRunCheck()}>
             {checking ? '预检…' : '预检'}
           </button>
-          <button className="btn btn-sm btn-primary" disabled={saving || loading || !isDirty} onClick={handleSaveConfig}>
+          <button className="btn btn-sm btn-primary" disabled={saving || loading || !isDirty} onClick={() => void handleSaveConfig()}>
             {saving ? '保存…' : '保存'}
           </button>
         </div>
@@ -301,11 +516,14 @@ export const App: React.FC = () => {
                 <OverviewTab
                   bridge={bridge}
                   env={env}
+                  activeBox4={activeBox4}
+                  activeConfigFile={activeConfigFile}
                   rawConfig={rawConfig}
                   analysis={analysis}
                   onRefreshEnv={() => loadWorkspace(bridge, true)}
-                  onProfileActivated={(content) => { setSavedConfig(content); setRawConfig(content); loadWorkspace(bridge, true); }}
-                  onQuickFix={handleQuickFix}
+                  onProfileActivated={(content) => { setSavedConfig(content); setRawConfig(content); void loadWorkspace(bridge, true); }}
+                  onQuickFix={(f) => void handleQuickFix(f)}
+                  onImportFile={handleUniversalImport}
                   onNotify={notify}
                 />
               )}
@@ -336,13 +554,16 @@ export const App: React.FC = () => {
                   bridge={bridge}
                   rawConfig={rawConfig}
                   env={env}
+                  activeBox4={activeBox4}
                   analysis={analysis}
+                  onRefreshEnv={() => loadWorkspace(bridge, true)}
                   onUpdateConfig={setRawConfig}
                   onNotify={notify}
                 />
               )}
               {tab === 'code' && (
                 <CodeTab
+                  activeConfigFile={activeConfigFile}
                   savedConfig={savedConfig}
                   rawConfig={rawConfig}
                   analysis={analysis}
@@ -352,6 +573,7 @@ export const App: React.FC = () => {
                   onUpdateConfig={setRawConfig}
                   onResetDraft={() => { setRawConfig(savedConfig); notify('已恢复到磁盘已保存版本'); }}
                   onRunCheck={handleRunCheck}
+                  onImportFile={handleUniversalImport}
                   onLoadBackups={async () => setBackups(await bridge.listBackups())}
                   onRestoreBackup={handleRestoreBackup}
                   onNotify={notify}

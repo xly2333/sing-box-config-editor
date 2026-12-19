@@ -9,10 +9,10 @@ const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const DIST_DIR = path.join(PROJECT_ROOT, 'dist');
-const APP_VERSION = 'v1.2.1';
+const APP_VERSION = 'v1.3.0';
 
 function parseArgs(argv) {
-  const out = { port: 9099, host: '127.0.0.1', dir: process.env.SINGBOX_DIR || '', boxRoot: process.env.BOX4_ROOT || '' };
+  const out = { port: 9099, host: '127.0.0.1', dir: process.env.SINGBOX_DIR || '', boxRoot: process.env.BOX4_ROOT || process.env.BOX_ROOT || '' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if ((a === '--port' || a === '-p') && argv[i + 1]) out.port = Number(argv[++i]);
@@ -38,9 +38,7 @@ function detectDefaultWorkDir() {
   for (const c of candidates) {
     try {
       if (fs.existsSync(path.join(c, 'config.json'))) return path.resolve(c);
-    } catch {
-      // ignore
-    }
+    } catch { /* ignore */ }
   }
   return args.dir ? path.resolve(args.dir) : process.cwd();
 }
@@ -49,6 +47,116 @@ let currentWorkDir = detectDefaultWorkDir();
 
 function isWindows() {
   return process.platform === 'win32';
+}
+
+function isCandidateConfigName(name) {
+  if (!name || name.startsWith('.')) return false;
+  const low = name.toLowerCase();
+  if (low.endsWith('.tmp.json') || low.includes('.bak-')) return false;
+  if (['package.json', 'package-lock.json', 'tsconfig.json'].includes(low)) return false;
+  return low.endsWith('.json') || low.endsWith('.jsonc') || low.startsWith('config.json');
+}
+
+function listWorkspaceConfigFiles(workDir) {
+  const seen = new Set();
+  const out = [];
+  const add = (rel) => { if (!seen.has(rel)) { seen.add(rel); out.push(rel); } };
+  try {
+    for (const d of fs.readdirSync(workDir, { withFileTypes: true })) {
+      if (!d.isDirectory() && isCandidateConfigName(d.name)) add(d.name);
+    }
+  } catch { /* ignore */ }
+  for (const sub of ['configs', 'confdir']) {
+    const sp = path.join(workDir, sub);
+    try {
+      if (fs.existsSync(sp) && fs.statSync(sp).isDirectory()) {
+        for (const d of fs.readdirSync(sp, { withFileTypes: true })) {
+          if (!d.isDirectory() && isCandidateConfigName(d.name)) add(`${sub}/${d.name}`);
+        }
+      }
+    } catch { /* ignore */ }
+  }
+  out.sort((a, b) => (a === 'config.json' ? -1 : b === 'config.json' ? 1 : a.localeCompare(b)));
+  return out.length ? out : ['config.json'];
+}
+
+function parseShellKV(content) {
+  const out = {};
+  for (const rawLine of String(content || '').split(/\r?\n/)) {
+    let line = rawLine.trim();
+    if (!line || line.startsWith('#') || line.startsWith(';') || line.startsWith('[')) continue;
+    line = line.replace(/^export\s+/, '').trim();
+    const idx = line.indexOf('=');
+    if (idx <= 0) continue;
+    const k = line.slice(0, idx).trim();
+    let v = line.slice(idx + 1).trim();
+    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+      v = v.slice(1, -1);
+    } else {
+      const hi = v.indexOf('#');
+      if (hi >= 0) v = v.slice(0, hi).trim();
+    }
+    out[k] = v;
+  }
+  return out;
+}
+
+function replaceShellKVLine(txt, key, val) {
+  const formatted = typeof val === 'boolean' ? (val ? '1' : '0') : typeof val === 'number' ? String(val) : `"${String(val).replace(/"/g, '\\"')}"`;
+  const re = new RegExp(`^(\\s*${key}\\s*=).*$`, 'm');
+  if (re.test(txt)) return txt.replace(re, `$1${formatted}`);
+  return txt.replace(/\s*$/, '') + `\n${key}=${formatted}\n`;
+}
+
+function resolveBoxRoot(workDir) {
+  const cands = [args.boxRoot, !isWindows() ? path.dirname(workDir) : '', !isWindows() ? '/data/adb/box' : ''].filter(Boolean);
+  for (const b of cands) {
+    for (const probe of ['scripts/box.service', 'settings.ini', 'scripts/box.config', 'scripts/tproxy.conf']) {
+      if (fs.existsSync(path.join(b, probe))) return b;
+    }
+  }
+  return args.boxRoot || (!isWindows() ? path.dirname(workDir) : '');
+}
+
+function detectBox4Info(workDir) {
+  if (isWindows() && !args.boxRoot) return null;
+  const br = resolveBoxRoot(workDir);
+  if (!br) return null;
+  const m = {};
+  let variant = 'box4magisk', cfgFile = '';
+  for (const p of [
+    { fp: path.join(br, 'scripts', 'tproxy.conf'), vr: 'box4magisk' },
+    { fp: path.join(br, 'scripts', 'box.config'), vr: 'box4magisk' },
+    { fp: path.join(br, 'settings.ini'), vr: 'bfr' }
+  ]) {
+    if (fs.existsSync(p.fp)) {
+      if (!cfgFile) { cfgFile = p.fp; variant = p.vr; }
+      for (const [k, val] of Object.entries(parseShellKV(fs.readFileSync(p.fp, 'utf8')))) {
+        if (!(k in m)) m[k] = val;
+      }
+    }
+  }
+  if (!cfgFile) return null;
+  const rawMode = m.PROXY_MODE !== undefined && m.PROXY_MODE !== '' ? Number(m.PROXY_MODE) : null;
+  const method = m.proxy_method
+    ? m.proxy_method.toUpperCase()
+    : rawMode === 2 ? 'REDIRECT' : rawMode === 3 ? 'CORE' : 'TPROXY';
+  const tp = Number(m.tproxy_port || m.PROXY_TCP_PORT) || null;
+  const rp = Number(m.redir_port || m.REDIR_PORT) || null;
+  const iv6 = m.PROXY_IPV6 !== undefined ? m.PROXY_IPV6 === '1' : m.ipv6 !== undefined ? (m.ipv6 === 'true' || m.ipv6 === '1') : null;
+  return {
+    variant,
+    configFile: cfgFile,
+    binName: m.bin_name || m.BIN_NAME || 'sing-box',
+    proxyMode: (m.proxy_mode || m.APP_PROXY_MODE || 'blacklist').toLowerCase(),
+    proxyMethod: method,
+    rawProxyModeNum: rawMode,
+    tproxyPort: tp,
+    redirPort: rp,
+    tunDevice: m.tun_device || 'tun0',
+    ipv6: iv6,
+    raw: m
+  };
 }
 
 function findSingBoxBin(workDir) {
@@ -118,9 +226,7 @@ function pruneBackups(dir, keep = 30) {
     for (const old of files.slice(keep)) {
       fs.unlinkSync(path.join(dir, old.name));
     }
-  } catch {
-    // ignore
-  }
+  } catch { /* ignore */ }
 }
 
 async function runSingBoxCheck(content) {
@@ -161,11 +267,7 @@ async function getCoreVersion(bin) {
 async function isSingBoxRunning() {
   try {
     if (isWindows()) {
-      const { stdout } = await execFileAsync(
-        'tasklist.exe',
-        ['/FI', 'IMAGENAME eq sing-box.exe', '/NH'],
-        { timeout: 5000, windowsHide: true }
-      );
+      const { stdout } = await execFileAsync('tasklist.exe', ['/FI', 'IMAGENAME eq sing-box.exe', '/NH'], { timeout: 5000, windowsHide: true });
       return /sing-box\.exe/i.test(stdout);
     }
     const { stdout } = await execFileAsync('pgrep', ['-x', 'sing-box'], { timeout: 5000 });
@@ -202,10 +304,7 @@ async function controlService(rawAction) {
       }
       if (!bin) return { ok: false, message: '未找到 sing-box.exe' };
       const child = spawn(bin, ['run', '-D', currentWorkDir, '-c', path.join(currentWorkDir, 'config.json')], {
-        cwd: currentWorkDir,
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true
+        cwd: currentWorkDir, detached: true, stdio: 'ignore', windowsHide: true
       });
       child.unref();
       return { ok: true, message: '已直接启动 sing-box.exe' };
@@ -234,7 +333,13 @@ async function controlService(rawAction) {
   return { ok: false, message: `当前平台暂未配置自动 ${action}，请在终端或服务管理器操作。` };
 }
 
-// ── Subscription Conversion (sing-box JSON / Clash YAML / Base64 / Share URIs) ──
+// ── Multi-Format Subscription Conversion (sing-box / Xray / Clash YAML / Base64 / Share URIs) ──
+const PROXY_TYPES = new Set([
+  'vless', 'vmess', 'trojan', 'shadowsocks', 'shadowsocksr',
+  'hysteria', 'hysteria2', 'tuic', 'anytls', 'wireguard',
+  'ssh', 'socks', 'http', 'shadowtls', 'tor', 'naive'
+]);
+
 function decodeB64Loose(s) {
   const clean = String(s || '').trim().replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
   if (!clean || /[^A-Za-z0-9+/=]/.test(clean)) return null;
@@ -265,6 +370,16 @@ function dedupOutboundTags(obs) {
   return obs;
 }
 
+function normalizePortSpec(spec) {
+  if (!spec || !String(spec).trim()) return undefined;
+  const out = [];
+  for (const part of String(spec).split(/[,;]+/)) {
+    const p = part.trim().replace('-', ':');
+    if (/^\d+(:\d+)?$/.test(p)) out.push(p);
+  }
+  return out.length ? out : undefined;
+}
+
 function parseShareURI(line) {
   const t = String(line || '').trim();
   if (!t || t.startsWith('#')) return null;
@@ -278,8 +393,14 @@ function parseShareURI(line) {
         type: 'vmess', tag: String(m.ps || `vmess-${server}`), server, server_port: port,
         uuid: String(m.id || ''), security: String(m.scy || 'auto'), alter_id: Number(m.aid) || 0
       };
-      if (String(m.tls || '').toLowerCase() === 'tls') ob.tls = { enabled: true, server_name: String(m.sni || m.host || server) };
-      if (m.net === 'ws') ob.transport = { type: 'ws', path: String(m.path || '/'), ...(m.host ? { headers: { Host: String(m.host) } } : {}) };
+      if (String(m.tls || '').toLowerCase() === 'tls') {
+        ob.tls = { enabled: true, server_name: String(m.sni || m.host || server) };
+        if (m.fp) ob.tls.utls = { enabled: true, fingerprint: String(m.fp) };
+      }
+      const net = String(m.net || '').toLowerCase();
+      if (net === 'ws') ob.transport = { type: 'ws', path: String(m.path || '/'), ...(m.host ? { headers: { Host: String(m.host) } } : {}) };
+      else if (net === 'grpc') ob.transport = { type: 'grpc', service_name: String(m.path || m.serviceName || '') };
+      else if (net === 'httpupgrade') ob.transport = { type: 'httpupgrade', path: String(m.path || '/'), ...(m.host ? { headers: { Host: String(m.host) } } : {}) };
       return ob;
     } catch { return null; }
   }
@@ -305,70 +426,133 @@ function parseShareURI(line) {
     const u = new URL(t);
     const proto = u.protocol.replace(/:$/, '').toLowerCase();
     const server = u.hostname.replace(/^\[|\]$/g, '');
-    const port = Number(u.port) || 443;
+    const defPort = proto === 'ssh' ? 22 : proto === 'http' ? 80 : proto.startsWith('socks') ? 1080 : 443;
+    const port = Number(u.port) || defPort;
     const tag = decodeURIComponent(u.hash.replace(/^#/, '')) || `${proto}-${server}`;
     const q = u.searchParams;
+    const sni = q.get('sni') || q.get('peer') || server;
+    const insec = q.get('insecure') === '1' || q.get('insecure') === 'true' || q.get('allowInsecure') === '1';
+    const addTr = (ob) => {
+      const tr = (q.get('type') || q.get('net') || '').toLowerCase();
+      if (tr === 'ws' || tr === 'httpupgrade') {
+        ob.transport = { type: tr, path: q.get('path') || '/', ...(q.get('host') ? { headers: { Host: q.get('host') } } : {}) };
+      } else if (tr === 'grpc') {
+        ob.transport = { type: 'grpc', service_name: q.get('serviceName') || q.get('service_name') || '' };
+      }
+    };
     if (proto === 'hysteria2' || proto === 'hy2') {
       const ob = {
-        type: 'hysteria2', tag, server, server_port: port, password: decodeURIComponent(u.username || ''),
-        tls: { enabled: true, server_name: q.get('sni') || server, alpn: ['h3'], insecure: q.get('insecure') === '1' || q.get('insecure') === 'true' }
+        type: 'hysteria2', tag, server, server_port: port, password: decodeURIComponent(u.username || q.get('auth') || ''),
+        tls: { enabled: true, server_name: sni, alpn: ['h3'], insecure: insec }
       };
-      if (q.get('obfs')) ob.obfs = { type: q.get('obfs'), password: q.get('obfs-password') || '' };
+      const hop = normalizePortSpec(q.get('mport') || q.get('ports'));
+      if (hop) ob.server_ports = hop;
+      if (q.get('obfs') && q.get('obfs') !== 'none') ob.obfs = { type: q.get('obfs'), password: q.get('obfs-password') || '' };
       return ob;
     }
     if (proto === 'vless') {
-      const tls = { enabled: q.get('security') !== 'none', server_name: q.get('sni') || server };
+      const sec = (q.get('security') || 'tls').toLowerCase();
+      const tls = { enabled: sec !== 'none', server_name: sni };
+      if (insec) tls.insecure = true;
       if (q.get('fp')) tls.utls = { enabled: true, fingerprint: q.get('fp') };
-      if (q.get('security') === 'reality' || q.get('pbk')) tls.reality = { enabled: true, public_key: q.get('pbk') || '', short_id: q.get('sid') || '' };
-      const ob = { type: 'vless', tag, server, server_port: port, uuid: decodeURIComponent(u.username || ''), tls, packet_encoding: 'xudp' };
+      if (sec === 'reality' || q.get('pbk')) { tls.enabled = true; tls.reality = { enabled: true, public_key: q.get('pbk') || '', short_id: q.get('sid') || '' }; }
+      const ob = { type: 'vless', tag, server, server_port: port, uuid: decodeURIComponent(u.username || ''), packet_encoding: 'xudp' };
+      if (tls.enabled) ob.tls = tls;
       if (q.get('flow')) ob.flow = q.get('flow');
+      addTr(ob);
       return ob;
     }
     if (proto === 'trojan') {
-      return { type: 'trojan', tag, server, server_port: port, password: decodeURIComponent(u.username || ''), tls: { enabled: true, server_name: q.get('sni') || server, insecure: q.get('allowInsecure') === '1' || q.get('insecure') === '1' } };
+      const tls = { enabled: true, server_name: sni, insecure: insec };
+      if (q.get('fp')) tls.utls = { enabled: true, fingerprint: q.get('fp') };
+      if (q.get('security') === 'reality' || q.get('pbk')) tls.reality = { enabled: true, public_key: q.get('pbk') || '', short_id: q.get('sid') || '' };
+      const ob = { type: 'trojan', tag, server, server_port: port, password: decodeURIComponent(u.username || ''), tls };
+      addTr(ob);
+      return ob;
     }
     if (proto === 'anytls') {
-      const tls = { enabled: true, server_name: q.get('sni') || server, insecure: q.get('insecure') === '1' };
+      const tls = { enabled: true, server_name: sni, insecure: insec };
       if (q.get('fp')) tls.utls = { enabled: true, fingerprint: q.get('fp') };
       return { type: 'anytls', tag, server, server_port: port, password: decodeURIComponent(u.username || ''), tls };
     }
     if (proto === 'tuic') {
-      return { type: 'tuic', tag, server, server_port: port, uuid: decodeURIComponent(u.username || ''), password: decodeURIComponent(u.password || ''), congestion_control: q.get('congestion_control') || 'bbr', tls: { enabled: true, server_name: q.get('sni') || server, alpn: ['h3'], insecure: q.get('insecure') === '1' } };
+      return { type: 'tuic', tag, server, server_port: port, uuid: decodeURIComponent(u.username || ''), password: decodeURIComponent(u.password || q.get('password') || ''), congestion_control: q.get('congestion_control') || 'bbr', tls: { enabled: true, server_name: sni, alpn: ['h3'], insecure: insec } };
+    }
+    if (proto === 'socks' || proto === 'socks5' || proto === 'socks5h') {
+      const ob = { type: 'socks', tag, server, server_port: port, version: '5' };
+      if (u.username) ob.username = decodeURIComponent(u.username);
+      if (u.password) ob.password = decodeURIComponent(u.password);
+      return ob;
     }
   } catch { /* ignore */ }
   return null;
 }
 
+function splitInlineYamlMap(body) {
+  const out = {};
+  let depth = 0, quote = '', start = 0;
+  const push = (seg) => {
+    const idx = seg.indexOf(':');
+    if (idx <= 0) return;
+    const k = seg.slice(0, idx).trim();
+    const v = seg.slice(idx + 1).trim().replace(/^["']|["']$/g, '');
+    if (k) out[k] = v;
+  };
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (quote) { if (ch === quote && body[i - 1] !== '\\') quote = ''; continue; }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '{' || ch === '[') depth++;
+    else if (ch === '}' || ch === ']') depth = Math.max(0, depth - 1);
+    else if (ch === ',' && depth === 0) { push(body.slice(start, i)); start = i + 1; }
+  }
+  push(body.slice(start));
+  return out;
+}
+
 function parseClashYAMLProxies(text) {
   const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
-  let inP = false, cur = null;
+  let inP = false, cur = null, subSection = '';
   const items = [];
-  const flush = () => { if (cur && Object.keys(cur).length) items.push(cur); cur = null; };
+  const flush = () => { if (cur && Object.keys(cur).length) items.push(cur); cur = null; subSection = ''; };
   for (const rl of lines) {
     const t = rl.trim();
     if (!t || t.startsWith('#')) continue;
-    if (!rl.startsWith(' ') && !rl.startsWith('\t') && !rl.startsWith('-')) {
+    const indent = rl.length - rl.trimStart().length;
+    if (indent === 0 && !t.startsWith('-')) {
       if (t.startsWith('proxies:')) { inP = true; continue; }
       if (inP) break;
     }
     if (!inP) continue;
     if (t.startsWith('- {') && t.endsWith('}')) {
       flush();
-      const it = {};
-      for (const seg of t.slice(3, -1).split(',')) {
-        const idx = seg.indexOf(':');
-        if (idx > 0) it[seg.slice(0, idx).trim()] = seg.slice(idx + 1).trim().replace(/^["']|["']$/g, '');
-      }
+      const it = splitInlineYamlMap(t.slice(3, -1));
       if (Object.keys(it).length) items.push(it);
       continue;
     }
-    let body = t;
-    if (body.startsWith('- ')) { flush(); cur = {}; body = body.slice(2).trim(); }
+    let body = t, effIndent = indent;
+    if (body.startsWith('- ')) { flush(); cur = {}; body = body.slice(2).trim(); effIndent = 2; }
     if (cur) {
       const idx = body.indexOf(':');
       if (idx > 0) {
-        const val = body.slice(idx + 1).trim().replace(/^["']|["']$/g, '');
-        if (val) cur[body.slice(0, idx).trim()] = val;
+        const k = body.slice(0, idx).trim();
+        const rawV = body.slice(idx + 1).trim();
+        if (rawV.startsWith('{') && rawV.endsWith('}')) {
+          const prefix = k === 'headers' && subSection === 'ws-opts' ? 'ws-headers' : k;
+          for (const [nk, nv] of Object.entries(splitInlineYamlMap(rawV.slice(1, -1)))) cur[`${prefix}.${nk}`] = nv;
+          continue;
+        }
+        const v = rawV.replace(/^["']|["']$/g, '');
+        if (!v) {
+          if (['ws-opts', 'grpc-opts', 'reality-opts', 'httpupgrade-opts', 'h2-opts', 'http-opts', 'plugin-opts', 'headers'].includes(k)) {
+            subSection = k === 'headers' && subSection === 'ws-opts' ? 'ws-headers' : k;
+          }
+          continue;
+        }
+        if (effIndent <= 4 && subSection && !['path', 'Host', 'host', 'grpc-service-name', 'public-key', 'short-id', 'mode', 'max-early-data', 'early-data-header-name'].includes(k)) {
+          subSection = '';
+        }
+        cur[subSection ? `${subSection}.${k}` : k] = v;
       }
     }
   }
@@ -383,24 +567,82 @@ function parseClashYAMLProxies(text) {
       const t = { enabled: en, server_name: sni, insecure: ins };
       if (h3) t.alpn = ['h3'];
       if (m['client-fingerprint']) t.utls = { enabled: true, fingerprint: m['client-fingerprint'] };
+      if (m['reality-opts.public-key']) {
+        t.enabled = true;
+        t.reality = { enabled: true, public_key: m['reality-opts.public-key'], short_id: m['reality-opts.short-id'] || '' };
+      }
       return t;
     };
-    if (typ === 'ss' || typ === 'shadowsocks') out.push({ type: 'shadowsocks', tag: name, server: srv, server_port: port, method: m.cipher, password: m.password });
-    else if (typ === 'trojan') out.push({ type: 'trojan', tag: name, server: srv, server_port: port, password: m.password, tls: tlsObj(true, false) });
+    const applyTr = (ob) => {
+      const net = String(m.network || '').toLowerCase();
+      if (net === 'ws') {
+        const tr = { type: 'ws', path: m['ws-opts.path'] || m['ws-path'] || '/' };
+        const h = m['ws-headers.Host'] || m['ws-headers.host'] || m['ws-opts.Host'] || m.servername || '';
+        if (h) tr.headers = { Host: h };
+        ob.transport = tr;
+      } else if (net === 'grpc') {
+        ob.transport = { type: 'grpc', service_name: m['grpc-opts.grpc-service-name'] || m['grpc-service-name'] || '' };
+      } else if (net === 'httpupgrade') {
+        const tr = { type: 'httpupgrade', path: m['httpupgrade-opts.path'] || m['ws-opts.path'] || '/' };
+        const h = m['httpupgrade-opts.host'] || m['ws-headers.Host'] || '';
+        if (h) tr.headers = { Host: h };
+        ob.transport = tr;
+      }
+    };
+    if (typ === 'ss' || typ === 'shadowsocks') out.push({ type: 'shadowsocks', tag: name, server: srv, server_port: port, method: m.cipher || 'aes-256-gcm', password: m.password });
+    else if (typ === 'trojan') { const ob = { type: 'trojan', tag: name, server: srv, server_port: port, password: m.password, tls: tlsObj(true, false) }; applyTr(ob); out.push(ob); }
     else if (typ === 'hysteria2' || typ === 'hy2') {
       const ob = { type: 'hysteria2', tag: name, server: srv, server_port: port, password: m.password, tls: tlsObj(true, true) };
-      if (m.obfs) ob.obfs = { type: m.obfs, password: m['obfs-password'] || '' };
+      if (m.obfs && m.obfs !== 'none') ob.obfs = { type: m.obfs, password: m['obfs-password'] || '' };
+      const hop = normalizePortSpec(m.ports || m.mport);
+      if (hop) ob.server_ports = hop;
       out.push(ob);
     } else if (typ === 'vless') {
-      const ob = { type: 'vless', tag: name, server: srv, server_port: port, uuid: m.uuid, tls: tlsObj(String(m.tls).toLowerCase() === 'true', false), packet_encoding: 'xudp' };
+      const tlsEn = String(m.tls).toLowerCase() === 'true' || Boolean(m['reality-opts.public-key']);
+      const ob = { type: 'vless', tag: name, server: srv, server_port: port, uuid: m.uuid, packet_encoding: 'xudp' };
+      if (tlsEn) ob.tls = tlsObj(true, false);
       if (m.flow) ob.flow = m.flow;
+      applyTr(ob);
       out.push(ob);
     } else if (typ === 'vmess') {
       const ob = { type: 'vmess', tag: name, server: srv, server_port: port, uuid: m.uuid, security: m.cipher || 'auto', alter_id: Number(m.alterId) || 0 };
       if (String(m.tls).toLowerCase() === 'true') ob.tls = tlsObj(true, false);
+      applyTr(ob);
       out.push(ob);
     } else if (typ === 'anytls') out.push({ type: 'anytls', tag: name, server: srv, server_port: port, password: m.password, tls: tlsObj(true, false) });
     else if (typ === 'tuic') out.push({ type: 'tuic', tag: name, server: srv, server_port: port, uuid: m.uuid, password: m.password, tls: tlsObj(true, true) });
+  }
+  return out;
+}
+
+function parseXrayJSON(obj) {
+  if (!Array.isArray(obj?.outbounds) || !obj.outbounds.some((o) => typeof o?.protocol === 'string')) return [];
+  const out = [];
+  for (const item of obj.outbounds) {
+    const proto = String(item?.protocol || '').toLowerCase();
+    if (!proto || ['freedom', 'blackhole', 'dns', 'loopback'].includes(proto)) continue;
+    const tag = String(item.tag || proto);
+    const st = item.streamSettings || {};
+    const sec = String(st.security || 'none').toLowerCase();
+    const buildTls = (defHost) => {
+      if (sec === 'none') return undefined;
+      const src = sec === 'reality' ? st.realitySettings : sec === 'xtls' ? st.xtlsSettings : st.tlsSettings;
+      const t = { enabled: true, server_name: String(src?.serverName || defHost), insecure: Boolean(src?.allowInsecure) };
+      if (src?.fingerprint) t.utls = { enabled: true, fingerprint: String(src.fingerprint) };
+      if (sec === 'reality') t.reality = { enabled: true, public_key: String(src?.publicKey || ''), short_id: String(src?.shortId || '') };
+      return t;
+    };
+    if (proto === 'vless' || proto === 'vmess') {
+      const vn = item.settings?.vnext?.[0];
+      if (!vn?.address || !vn?.port) continue;
+      const usr = vn.users?.[0] || {};
+      const ob = { type: proto, tag, server: String(vn.address), server_port: Number(vn.port), uuid: String(usr.id || '') };
+      if (proto === 'vless') { ob.packet_encoding = 'xudp'; if (usr.flow && !String(usr.flow).includes('splice')) ob.flow = String(usr.flow); }
+      else { ob.security = String(usr.security || 'auto'); ob.alter_id = Number(usr.alterId) || 0; }
+      const tls = buildTls(String(vn.address));
+      if (tls) ob.tls = tls;
+      out.push(ob);
+    }
   }
   return out;
 }
@@ -412,9 +654,23 @@ function convertSubBody(rawText) {
   while (i < lines.length && (!lines[i].trim() || lines[i].trim().startsWith('#'))) i++;
   const nc = lines.slice(i).join('\n').trim();
   if (nc.startsWith('{')) {
-    try { const o = JSON.parse(nc); if (Array.isArray(o?.outbounds) && o.outbounds.length) return { format: 'sing-box-json', obs: o.outbounds }; } catch { /* ignore */ }
+    try {
+      const o = JSON.parse(nc);
+      const xr = parseXrayJSON(o);
+      if (xr.length) return { format: 'xray-json', obs: dedupOutboundTags(xr) };
+      if (Array.isArray(o?.outbounds)) {
+        const nodes = o.outbounds.filter((x) => PROXY_TYPES.has(String(x?.type || '').toLowerCase()));
+        if (nodes.length) return { format: 'sing-box-json', obs: dedupOutboundTags(nodes) };
+      }
+    } catch { /* ignore */ }
   } else if (nc.startsWith('[')) {
-    try { const a = JSON.parse(nc); if (Array.isArray(a) && a.length) return { format: 'sing-box-array', obs: a }; } catch { /* ignore */ }
+    try {
+      const a = JSON.parse(nc);
+      if (Array.isArray(a)) {
+        const nodes = a.filter((x) => PROXY_TYPES.has(String(x?.type || '').toLowerCase()));
+        if (nodes.length) return { format: 'sing-box-array', obs: dedupOutboundTags(nodes) };
+      }
+    } catch { /* ignore */ }
   }
   if (tr.includes('proxies:')) {
     const obs = parseClashYAMLProxies(tr);
@@ -425,6 +681,10 @@ function convertSubBody(rawText) {
   if (direct.length) return { format: 'share-links', obs: dedupOutboundTags(direct) };
   const dec = decodeB64Loose(tr);
   if (dec) {
+    if (dec.includes('proxies:')) {
+      const cy = parseClashYAMLProxies(dec);
+      if (cy.length) return { format: 'base64-clash-yaml', obs: dedupOutboundTags(cy) };
+    }
     const b64Obs = parseLines(dec);
     if (b64Obs.length) return { format: 'base64-links', obs: dedupOutboundTags(b64Obs) };
   }
@@ -432,16 +692,18 @@ function convertSubBody(rawText) {
 }
 
 const CGNAT8_RE = /(^|[\s"'=(])100\.0\.0\.0\/8($|[\s"')])/;
+const ALLOWED_BOX4_KEYS = new Set(['PROXY_MODE', 'PROXY_IPV6', 'PERFORMANCE_MODE', 'BLOCK_QUIC', 'DNS_HIJACK_ENABLE', 'APP_PROXY_ENABLE', 'APP_PROXY_MODE', 'BYPASS_APPS_LIST', 'PROXY_APPS_LIST']);
+
 function locateBox4Cgnat(boxRoot) {
   if (!boxRoot) return null;
   for (const fn of ['tproxy.conf', 'box.config']) {
     const fp = path.join(boxRoot, 'scripts', fn);
     if (fs.existsSync(fp)) {
-      const txt = fs.readFileSync(fp, 'utf8');
-      const mKv = /^\s*BYPASS_IPV4(?:_LIST)?=["']?([^"'\r\n]+)["']?/im.exec(txt);
+      const txt = fs.readFileSync(fp, 'utf8').replace(/\r\n/g, '\n');
+      const kv = parseShellKV(txt);
       const mArr = /^\s*intranet=\(([^)]*)\)/m.exec(txt);
-      const v4 = mKv ? mKv[1].trim() : mArr ? mArr[1].trim().replace(/\s+/g, ' ') : '';
-      if (v4 || fn === 'tproxy.conf') return { fp, txt, v4 };
+      const v4 = kv.BYPASS_IPv4_LIST || kv.BYPASS_IPV4 || (mArr ? mArr[1].trim().replace(/\s+/g, ' ') : '');
+      if (v4 || fn === 'tproxy.conf') return { fp, txt, kv, v4 };
     }
   }
   return null;
@@ -543,30 +805,39 @@ const server = http.createServer(async (req, res) => {
   try {
     if (pathname === '/api/env' && req.method === 'GET') {
       const bin = findSingBoxBin(currentWorkDir);
+      const b4 = detectBox4Info(currentWorkDir);
       const [coreVersion, running] = await Promise.all([getCoreVersion(bin), isSingBoxRunning()]);
       return sendJson(res, 200, {
         adapter: 'http',
         backend: 'node-portable',
         version: APP_VERSION,
-        platform: isWindows() ? 'windows' : process.platform,
+        platform: b4 ? 'android' : (isWindows() ? 'windows' : process.platform),
         workDir: currentWorkDir,
+        configFiles: listWorkspaceConfigFiles(currentWorkDir),
         binPath: bin,
         coreVersion,
         running,
         hasStartVbs: fs.existsSync(path.join(currentWorkDir, 'sing-box.start.vbs')),
         hasStopVbs: fs.existsSync(path.join(currentWorkDir, 'sing-box.stop.vbs')),
-        box4: null
+        box4: b4
       });
     }
 
     if (pathname === '/api/env/workdir' && req.method === 'POST') {
       const body = await readBody(req);
-      const nextDir = path.resolve(String(body.workDir || '').trim());
+      let nextDir = path.resolve(String(body.workDir || '').trim());
       if (!nextDir || !fs.existsSync(nextDir) || !fs.statSync(nextDir).isDirectory()) {
         return sendJson(res, 400, { error: `目录不存在: ${nextDir}` });
       }
+      if (!fs.existsSync(path.join(nextDir, 'config.json')) && fs.existsSync(path.join(nextDir, 'sing-box', 'config.json'))) {
+        nextDir = path.join(nextDir, 'sing-box');
+      }
       currentWorkDir = nextDir;
       return sendJson(res, 200, { ok: true, workDir: currentWorkDir });
+    }
+
+    if (pathname === '/api/fs/configs' && req.method === 'GET') {
+      return sendJson(res, 200, { files: listWorkspaceConfigFiles(currentWorkDir) });
     }
 
     if (pathname === '/api/fs/list' && req.method === 'GET') {
@@ -575,13 +846,8 @@ const server = http.createServer(async (req, res) => {
       if (!fs.existsSync(target)) return sendJson(res, 200, { entries: [] });
       const entries = fs.readdirSync(target, { withFileTypes: true }).map((d) => {
         const p = path.join(target, d.name);
-        let bytes = 0;
-        let mtime = 0;
-        try {
-          const s = fs.statSync(p);
-          bytes = s.size;
-          mtime = s.mtimeMs;
-        } catch { /* ignore */ }
+        let bytes = 0, mtime = 0;
+        try { const s = fs.statSync(p); bytes = s.size; mtime = s.mtimeMs; } catch { /* ignore */ }
         return { name: d.name, type: d.isDirectory() ? 'directory' : 'file', bytes, mtime };
       });
       return sendJson(res, 200, { entries });
@@ -603,9 +869,11 @@ const server = http.createServer(async (req, res) => {
       const doBackup = body.backup !== false;
       const doCheck = Boolean(body.checkBeforeWrite);
       const full = resolveSafePath(rel);
+      const relClean = rel.trim().replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+      const isDataSubdir = relClean.startsWith('source/') || relClean.startsWith('ruleset/');
 
       let checkResult = null;
-      if (doCheck && path.basename(full).toLowerCase() === 'config.json') {
+      if (doCheck && !isDataSubdir) {
         checkResult = await runSingBoxCheck(content);
         if (!checkResult.ok && !checkResult.skipped) {
           return sendJson(res, 422, { ok: false, error: 'sing-box check 未通过，已阻止写入', check: checkResult });
@@ -668,7 +936,7 @@ const server = http.createServer(async (req, res) => {
       const rawText = await resp.text();
       const ui = resp.headers.get('subscription-userinfo') || '';
       const { format, obs } = convertSubBody(rawText);
-      if (!obs.length) return sendJson(res, 422, { ok: false, error: '未解析出有效节点（支持 sing-box / Clash YAML / Base64 / 分享链接）' });
+      if (!obs.length) return sendJson(res, 422, { ok: false, error: '未解析出有效节点（支持 sing-box / Xray / Clash YAML / Base64 / 分享链接）' });
       const out = (ui.trim() ? `# ${ui.trim()}\n` : '') + JSON.stringify({ outbounds: obs }, null, 2) + '\n';
       let rel = String(body.savePath || body.SavePath || '').trim();
       const tag = String(body.tag || body.Tag || '').trim();
@@ -702,16 +970,17 @@ const server = http.createServer(async (req, res) => {
       }
       if (pathname === '/api/profiles/activate' && req.method === 'POST') {
         const nm = cleanProfileName(body.name ?? body.Name);
+        const targetRel = String(body.targetConfig || 'config.json').trim() || 'config.json';
         const fp = path.join(pdir, `${nm}.json`);
         if (!nm || !fs.existsSync(fp)) return sendJson(res, 404, { error: '方案不存在' });
+        const cfgPath = resolveSafePath(targetRel);
         const content = fs.readFileSync(fp, 'utf8');
         const chk = await runSingBoxCheck(content);
         if (!chk.ok && !chk.skipped) return sendJson(res, 422, { ok: false, error: '该方案未通过 sing-box check', check: chk });
-        const cfgPath = path.join(currentWorkDir, 'config.json');
         if (fs.existsSync(cfgPath)) {
           const bdir = backupDir();
           fs.mkdirSync(bdir, { recursive: true });
-          fs.copyFileSync(cfgPath, path.join(bdir, `config.json.pre-profile-${formatTimestamp()}.bak`));
+          fs.copyFileSync(cfgPath, path.join(bdir, `${targetRel.replace(/[\\/]/g, '_')}.pre-profile-${formatTimestamp()}.bak`));
           pruneBackups(bdir, 30);
         }
         atomicWrite(cfgPath, content);
@@ -732,8 +1001,8 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    if (pathname === '/api/box4/extra' || pathname === '/api/box4/fix-cgnat') {
-      const boxRoot = args.boxRoot || (!isWindows() ? path.dirname(currentWorkDir) : '');
+    if (pathname === '/api/box4/extra' || pathname === '/api/box4/fix-cgnat' || pathname === '/api/box4/update') {
+      const boxRoot = resolveBoxRoot(currentWorkDir);
       const loc = locateBox4Cgnat(boxRoot);
       if (!loc) return sendJson(res, 200, { available: false });
       const hasIssue = CGNAT8_RE.test(loc.v4);
@@ -745,9 +1014,35 @@ const server = http.createServer(async (req, res) => {
         atomicWrite(loc.fp, next);
         return sendJson(res, 200, { ok: true, message: `已修复 ${baseName}（拆分 100.0.0.0/8 放行 Tailscale 100.64.0.0/10）` });
       }
+      if (pathname === '/api/box4/update' && req.method === 'POST') {
+        const patch = await readBody(req);
+        if (!isWindows() && patch.PROXY_MODE !== undefined && String(patch.PROXY_MODE) === '3' && loc.kv.PROXY_MODE !== '3') {
+          const tpScript = path.join(boxRoot, 'scripts', 'box.tproxy');
+          if (fs.existsSync(tpScript)) {
+            await execFileAsync('sh', [tpScript, 'stop'], { timeout: 15000 }).catch(() => {});
+          }
+        }
+        fs.writeFileSync(`${loc.fp}.bak`, loc.txt, 'utf8');
+        let next = loc.txt;
+        for (const [k, val] of Object.entries(patch || {})) {
+          if (ALLOWED_BOX4_KEYS.has(k)) next = replaceShellKVLine(next, k, val);
+        }
+        atomicWrite(loc.fp, next);
+        return sendJson(res, 200, { ok: true, message: `已更新 ${baseName} 设置` });
+      }
       return sendJson(res, 200, {
-        available: true, tproxyConf: loc.fp, hasTailscaleCgnatIssue: hasIssue,
-        bypassIpv4: loc.v4, blockQuic: /^\s*BLOCK_QUIC=["']?1["']?/m.test(loc.txt), perfMode: /^\s*PERFORMANCE_MODE=["']?1["']?/m.test(loc.txt)
+        available: true,
+        tproxyConf: loc.fp,
+        hasTailscaleCgnatIssue: hasIssue,
+        bypassIpv4: loc.v4,
+        blockQuic: loc.kv.BLOCK_QUIC === '1',
+        perfMode: loc.kv.PERFORMANCE_MODE === '1',
+        proxyMode: Number(loc.kv.PROXY_MODE) || 0,
+        proxyIpv6: Number(loc.kv.PROXY_IPV6) || 0,
+        appProxyEnable: loc.kv.APP_PROXY_ENABLE === '1',
+        appProxyMode: loc.kv.APP_PROXY_MODE || 'blacklist',
+        bypassAppsList: loc.kv.BYPASS_APPS_LIST || '',
+        proxyAppsList: loc.kv.PROXY_APPS_LIST || ''
       });
     }
 
@@ -769,9 +1064,7 @@ const server = http.createServer(async (req, res) => {
         }
       }
       const available = [];
-      for (const c of ['sing-box.log']) {
-        if (fs.existsSync(path.join(currentWorkDir, c))) available.push(c);
-      }
+      if (fs.existsSync(path.join(currentWorkDir, 'sing-box.log'))) available.push('sing-box.log');
       const logDir = path.join(currentWorkDir, 'log');
       if (fs.existsSync(logDir)) {
         const sub = fs.readdirSync(logDir)
@@ -796,6 +1089,6 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(args.port, args.host, () => {
-  console.log(`[sing-box-edit] HTTP listening at http://${args.host}:${args.port}`);
+  console.log(`[sing-box-edit ${APP_VERSION}] HTTP listening at http://${args.host}:${args.port}`);
   console.log(`[sing-box-edit] Working directory: ${currentWorkDir}`);
 });

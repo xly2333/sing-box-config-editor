@@ -9,16 +9,17 @@ import (
 )
 
 type box4Info struct {
-	Variant     string            `json:"variant"`
-	ConfigFile  string            `json:"configFile"`
-	BinName     string            `json:"binName"`
-	ProxyMode   string            `json:"proxyMode"`
-	ProxyMethod string            `json:"proxyMethod"`
-	TproxyPort  *int              `json:"tproxyPort"`
-	RedirPort   *int              `json:"redirPort"`
-	TunDevice   string            `json:"tunDevice"`
-	IPv6        *bool             `json:"ipv6"`
-	Raw         map[string]string `json:"raw"`
+	Variant         string            `json:"variant"`
+	ConfigFile      string            `json:"configFile"`
+	BinName         string            `json:"binName"`
+	ProxyMode       string            `json:"proxyMode"`
+	ProxyMethod     string            `json:"proxyMethod"`
+	RawProxyModeNum *int              `json:"rawProxyModeNum,omitempty"`
+	TproxyPort      *int              `json:"tproxyPort"`
+	RedirPort       *int              `json:"redirPort"`
+	TunDevice       string            `json:"tunDevice"`
+	IPv6            *bool             `json:"ipv6"`
+	Raw             map[string]string `json:"raw"`
 }
 
 func parseShellKV(content string) map[string]string {
@@ -37,6 +38,8 @@ func parseShellKV(content string) map[string]string {
 		v := strings.TrimSpace(line[idx+1:])
 		if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
 			v = v[1 : len(v)-1]
+		} else if hi := strings.IndexByte(v, '#'); hi >= 0 {
+			v = strings.TrimSpace(v[:hi])
 		}
 		out[k] = v
 	}
@@ -78,16 +81,16 @@ func detectBoxRoot(workDir, explicitBoxRoot string) string {
 }
 
 func detectBox4(workDir, explicitBoxRoot string) *box4Info {
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" && strings.TrimSpace(explicitBoxRoot) == "" {
 		return nil
 	}
 	br := detectBoxRoot(workDir, explicitBoxRoot)
 	m := map[string]string{}
 	variant, cfgFile := "box4magisk", ""
 	for _, p := range []struct{ path, vr string }{
-		{filepath.Join(br, "settings.ini"), "bfr"},
-		{filepath.Join(br, "scripts", "box.config"), "box4magisk"},
 		{filepath.Join(br, "scripts", "tproxy.conf"), "box4magisk"},
+		{filepath.Join(br, "scripts", "box.config"), "box4magisk"},
+		{filepath.Join(br, "settings.ini"), "bfr"},
 	} {
 		if b, err := os.ReadFile(p.path); err == nil {
 			if cfgFile == "" {
@@ -119,11 +122,15 @@ func detectBox4(workDir, explicitBoxRoot string) *box4Info {
 			pm = "blacklist"
 		}
 	}
+	rawModeNum := parseIntPtr(m["PROXY_MODE"])
 	mtd := strings.ToUpper(strings.TrimSpace(m["proxy_method"]))
 	if mtd == "" {
-		if strings.TrimSpace(m["PROXY_MODE"]) == "2" {
+		switch strings.TrimSpace(m["PROXY_MODE"]) {
+		case "2":
 			mtd = "REDIRECT"
-		} else {
+		case "3":
+			mtd = "CORE"
+		default:
 			mtd = "TPROXY"
 		}
 	}
@@ -147,5 +154,5 @@ func detectBox4(workDir, explicitBoxRoot string) *box4Info {
 		b := strings.EqualFold(strings.TrimSpace(val), "true") || strings.TrimSpace(val) == "1"
 		iv6 = &b
 	}
-	return &box4Info{variant, cfgFile, bn, pm, mtd, tp, rp, td, iv6, m}
+	return &box4Info{variant, cfgFile, bn, pm, mtd, rawModeNum, tp, rp, td, iv6, m}
 }

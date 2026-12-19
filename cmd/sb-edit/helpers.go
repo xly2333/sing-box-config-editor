@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-var appVersion = "v1.2.1"
+var appVersion = "v1.3.0"
 
 type appState struct {
 	mu              sync.RWMutex
@@ -57,6 +57,61 @@ func resolveSafePath(workDir, rel string) (string, error) {
 		return "", errors.New("path escapes working directory")
 	}
 	return full, nil
+}
+
+func isCandidateConfigName(name string) bool {
+	if strings.HasPrefix(name, ".") {
+		return false
+	}
+	low := strings.ToLower(name)
+	if strings.HasSuffix(low, ".tmp.json") || strings.Contains(low, ".bak-") {
+		return false
+	}
+	switch low {
+	case "package.json", "package-lock.json", "tsconfig.json":
+		return false
+	}
+	return strings.HasSuffix(low, ".json") || strings.HasSuffix(low, ".jsonc") || strings.HasPrefix(low, "config.json")
+}
+
+func listWorkspaceConfigFiles(workDir string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(rel string) {
+		if !seen[rel] {
+			seen[rel] = true
+			out = append(out, rel)
+		}
+	}
+	if ents, err := os.ReadDir(workDir); err == nil {
+		for _, e := range ents {
+			if !e.IsDir() && isCandidateConfigName(e.Name()) {
+				add(e.Name())
+			}
+		}
+	}
+	for _, sub := range []string{"configs", "confdir"} {
+		if ents, err := os.ReadDir(filepath.Join(workDir, sub)); err == nil {
+			for _, e := range ents {
+				if !e.IsDir() && isCandidateConfigName(e.Name()) {
+					add(sub + "/" + e.Name())
+				}
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i] == "config.json" {
+			return true
+		}
+		if out[j] == "config.json" {
+			return false
+		}
+		return out[i] < out[j]
+	})
+	if len(out) == 0 {
+		return []string{"config.json"}
+	}
+	return out
 }
 
 func sendJSON(w http.ResponseWriter, status int, v any) {

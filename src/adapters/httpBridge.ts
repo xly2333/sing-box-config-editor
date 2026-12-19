@@ -41,6 +41,15 @@ export class HttpBridge implements PlatformBridge {
     return data.entries || [];
   }
 
+  async listConfigFiles(): Promise<string[]> {
+    try {
+      const data = await reqJson<{ files: string[] }>('/api/fs/configs');
+      return Array.isArray(data.files) && data.files.length > 0 ? data.files : ['config.json'];
+    } catch {
+      return ['config.json'];
+    }
+  }
+
   async readFile(rel: string): Promise<{ content: string; bytes: number; mtime: number }> {
     return reqJson(`/api/fs/read?rel=${encodeURIComponent(rel)}`);
   }
@@ -99,8 +108,8 @@ export class HttpBridge implements PlatformBridge {
     return reqJson('/api/profiles/save', { method: 'POST', body: JSON.stringify({ name, content }) });
   }
 
-  async activateProfile(name: string): Promise<{ ok: boolean; name?: string; content?: string; check?: CheckResult; error?: string }> {
-    return reqJson('/api/profiles/activate', { method: 'POST', body: JSON.stringify({ name }) });
+  async activateProfile(name: string, targetConfig = 'config.json'): Promise<{ ok: boolean; name?: string; content?: string; check?: CheckResult; error?: string }> {
+    return reqJson('/api/profiles/activate', { method: 'POST', body: JSON.stringify({ name, targetConfig }) });
   }
 
   async deleteProfile(name: string): Promise<{ ok: boolean }> {
@@ -117,5 +126,9 @@ export class HttpBridge implements PlatformBridge {
 
   async fixBox4Cgnat(): Promise<{ ok: boolean; message?: string; error?: string }> {
     return reqJson('/api/box4/fix-cgnat', { method: 'POST', body: '{}' });
+  }
+
+  async updateBox4Settings(patch: Record<string, string | number | boolean>): Promise<{ ok: boolean; message?: string; error?: string }> {
+    return reqJson('/api/box4/update', { method: 'POST', body: JSON.stringify(patch) });
   }
 }
