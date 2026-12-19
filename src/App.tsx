@@ -59,7 +59,18 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!toast) return;
     const t = setTimeout(() => setToast(null), 3600);
-    return () => clearTimeout(t);
+    useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (savedConfig !== rawConfig && !saving && !loading) handleSaveConfig();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  return () => clearTimeout(t);
   }, [toast]);
 
   const loadWorkspace = useCallback(async (b: PlatformBridge, silent = false) => {

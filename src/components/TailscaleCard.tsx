@@ -28,7 +28,20 @@ export const TailscaleCard: React.FC<Props> = ({ bridge, rawConfig, parsed, onUp
   const [extra, setExtra] = useState<Box4ExtraInfo | null>(null);
   const [fixBusy, setFixBusy] = useState(false);
 
+  useEffect(() => {
+    setTag(ts?.tag || 'ts-ep');
+    setHostname(ts?.hostname || 'android-singbox');
+    setStateDir(ts?.state_directory || '/data/adb/box/sing-box/tailscale');
+    setTdDir(ts?.taildrop_directory ?? '/sdcard/Download/Taildrop');
+    setAuthKey(ts?.auth_key || '');
+    setDomain(initDom);
+    setSysIf(Boolean(ts?.system_interface));
+    setAccR(ts?.accept_routes !== false);
+  }, [ts?.tag, ts?.hostname, ts?.state_directory, ts?.taildrop_directory, ts?.auth_key, ts?.system_interface, ts?.accept_routes, initDom]);
+
   useEffect(() => { bridge?.getBox4Extra?.().then(setExtra).catch(() => {}); }, [bridge]);
+
+  const cgnatFileName = extra?.tproxyConf ? extra.tproxyConf.split(/[/\\]/).pop() || 'tproxy.conf' : 'tproxy.conf';
 
   const applyTs = () => {
     onUpdateConfig(upsertTailscaleInConfig(rawConfig, { tag, hostname, stateDirectory: stateDir, taildropDirectory: tdDir, authKey, systemInterface: sysIf, acceptRoutes: accR, tailnetDomain: domain }));
@@ -58,10 +71,10 @@ export const TailscaleCard: React.FC<Props> = ({ bridge, rawConfig, parsed, onUp
       {extra?.available && extra.hasTailscaleCgnatIssue && (
         <div className="issue-item issue-warning">
           <div className="row-between">
-            <strong>⚠️ 检测到 tproxy.conf 绕过 100.0.0.0/8（会吞掉 Tailscale 100.64.0.0/10）</strong>
+            <strong>⚠️ 检测到 {cgnatFileName} 绕过 100.0.0.0/8（会吞掉 Tailscale 100.64.0.0/10）</strong>
             <button className="btn btn-sm btn-amber" disabled={fixBusy} onClick={fixCgnat}>{fixBusy ? '修复中…' : '一键拆分放行'}</button>
           </div>
-          <div className="muted">自动备份 tproxy.conf 并将 100.0.0.0/8 拆分为 100.0.0.0/10 + 100.128.0.0/9。</div>
+          <div className="muted">自动备份 {cgnatFileName} 并将 100.0.0.0/8 拆分为 100.0.0.0/10 + 100.128.0.0/9。</div>
         </div>
       )}
       <div className="grid-2">
