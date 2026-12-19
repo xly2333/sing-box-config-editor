@@ -27,7 +27,7 @@ const FIXTURE_CONFIG = `{
     ],
     "rules": [
       { "type": "logical", "mode": "and", "rules": [{ "clash_mode": "AllowAds", "invert": true }, { "rule_set": ["block"] }], "action": "reject" },
-      { "rule_set": ["direct"], "server": "alidns-quic" },
+      { "rule_set": ["direct"], "server": "alidns-quic" }, // 【保留DNS内行注释】
       { "query_type": ["AAAA"], "action": "predefined", "rcode": "NOERROR" },
       { "server": "fakeip" }
     ],
@@ -61,7 +61,7 @@ const FIXTURE_CONFIG = `{
   "route": {
     "default_http_client": "default",
     "rules": [
-      { "action": "sniff" },
+      { "action": "sniff" }, // 【保留路由内行注释】
       { "ip_version": 6, "action": "reject" },
       { "rule_set": ["proxy", "gfw", "domain-ai"], "outbound": "📦 sing-box" },
       { "rule_set": ["direct", "private", "cn", "cnip"], "outbound": "direct" },
@@ -186,7 +186,7 @@ try {
     taildropDirectory: '/sdcard/Download/Taildrop', authKey: '', systemInterface: false,
     acceptRoutes: true, tailnetDomain: 'example.ts.net'
   });
-  if (!rCfg.includes('【1.15 新特性】') || !mod.parseJsonc(rCfg).data.endpoints?.some((e) => e.tag === 'ts-ep')) {
+  if (!rCfg.includes('【1.15 新特性】') || !rCfg.includes('【保留路由内行注释】') || !rCfg.includes('【保留DNS内行注释】') || !mod.parseJsonc(rCfg).data.endpoints?.some((e) => e.tag === 'ts-ep')) {
     throw new Error('v1.2.0 route rule / Tailscale JSONC ops failed');
   }
   console.log('[6] v1.2.0 Route rules reorder & Tailscale endpoint lossless JSONC ops: PASS');

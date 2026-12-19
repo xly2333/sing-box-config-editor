@@ -1,9 +1,6 @@
-import { parseJsonc, patchJsonc, patchJsoncMany } from './jsonc';
+import { insertJsoncArrayItem, parseJsonc, patchJsonc, patchJsoncMany } from './jsonc';
 import type { Box4ConfigInfo } from './types';
 
-/**
- * Remove trailing unconditional route rule that shadows route.final.
- */
 export function fixShadowedRouteFinal(rawText: string): string {
   const { data: cfg } = parseJsonc<any>(rawText);
   if (!cfg || !Array.isArray(cfg.route?.rules)) return rawText;
@@ -17,9 +14,6 @@ export function fixShadowedRouteFinal(rawText: string): string {
   return patchJsonc(rawText, ['route', 'rules', idx], undefined);
 }
 
-/**
- * Enforce Windows anti-cheat protection: tun.strict_route = false & route.find_process = false.
- */
 export function applyAntiCheatShield(rawText: string): string {
   const { data: cfg } = parseJsonc<any>(rawText);
   if (!cfg) return rawText;
@@ -38,9 +32,6 @@ export function applyAntiCheatShield(rawText: string): string {
   return patchJsoncMany(rawText, patches);
 }
 
-/**
- * Find & synchronize the direct game domain_suffix list across both dns.rules and route.rules.
- */
 export function extractGameDomains(cfg: any): { dnsIdx: number; routeIdx: number; domains: string[] } {
   const dnsRules = Array.isArray(cfg?.dns?.rules) ? cfg.dns.rules : [];
   const routeRules = Array.isArray(cfg?.route?.rules) ? cfg.route.rules : [];
@@ -69,9 +60,6 @@ export function syncGameDomains(rawText: string, domains: string[]): string {
   return patchJsoncMany(rawText, patches);
 }
 
-/**
- * Coordinated 3-mode IPv6 switch: disabled | direct-only | dual-stack.
- */
 export function applyIpv6Mode(rawText: string, mode: 'disabled' | 'direct-only' | 'dual-stack'): string {
   const { data: cfg } = parseJsonc<any>(rawText);
   if (!cfg) return rawText;
@@ -99,19 +87,16 @@ export function applyIpv6Mode(rawText: string, mode: 'disabled' | 'direct-only' 
         (r: any) => Array.isArray(r?.query_type) && r.query_type.includes('AAAA') && r.action === 'predefined'
       );
       if (!hasAaaaBlock) {
-        const rules = [...c2.dns.rules];
-        const insertAt = Math.max(0, rules.length - 2);
-        rules.splice(insertAt, 0, { query_type: ['AAAA'], action: 'predefined', rcode: 'NOERROR' });
-        next = patchJsonc(next, ['dns', 'rules'], rules);
+        const insertAt = Math.max(0, c2.dns.rules.length - 1);
+        next = insertJsoncArrayItem(next, ['dns', 'rules'], insertAt, { query_type: ['AAAA'], action: 'predefined', rcode: 'NOERROR' });
       }
     }
-    if (Array.isArray(c2?.route?.rules)) {
-      const hasV6Reject = c2.route.rules.some((r: any) => r?.ip_version === 6 && r?.action === 'reject');
+    const { data: c3 } = parseJsonc<any>(next);
+    if (Array.isArray(c3?.route?.rules)) {
+      const hasV6Reject = c3.route.rules.some((r: any) => r?.ip_version === 6 && r?.action === 'reject');
       if (!hasV6Reject) {
-        const rules = [...c2.route.rules];
-        const insertAt = Math.max(0, rules.length - 3);
-        rules.splice(insertAt, 0, { ip_version: 6, action: 'reject' });
-        next = patchJsonc(next, ['route', 'rules'], rules);
+        const insertAt = Math.max(0, c3.route.rules.length - 1);
+        next = insertJsoncArrayItem(next, ['route', 'rules'], insertAt, { ip_version: 6, action: 'reject' });
       }
     }
   } else if (mode === 'dual-stack') {
@@ -121,7 +106,6 @@ export function applyIpv6Mode(rawText: string, mode: 'disabled' | 'direct-only' 
       if (!addrs.some((a) => a.includes(':'))) addrs.push('fdfe:dcba:9876::1/126');
       next = patchJsonc(next, ['inbounds', tunIdx, 'address'], addrs);
     }
-    // Remove AAAA predefined blocks in dns.rules and ip_version: 6 reject rules in route.rules
     const { data: c2 } = parseJsonc<any>(next);
     if (Array.isArray(c2?.dns?.rules)) {
       for (let i = c2.dns.rules.length - 1; i >= 0; i--) {
@@ -131,9 +115,10 @@ export function applyIpv6Mode(rawText: string, mode: 'disabled' | 'direct-only' 
         }
       }
     }
-    if (Array.isArray(c2?.route?.rules)) {
-      for (let i = c2.route.rules.length - 1; i >= 0; i--) {
-        const r = c2.route.rules[i];
+    const { data: c3 } = parseJsonc<any>(next);
+    if (Array.isArray(c3?.route?.rules)) {
+      for (let i = c3.route.rules.length - 1; i >= 0; i--) {
+        const r = c3.route.rules[i];
         if (r?.ip_version === 6 && r?.action === 'reject') {
           next = patchJsonc(next, ['route', 'rules', i], undefined);
         }
@@ -143,13 +128,10 @@ export function applyIpv6Mode(rawText: string, mode: 'disabled' | 'direct-only' 
   return next;
 }
 
-/**
- * Sync or inject box4magisk transparent proxy inbound (TPROXY / REDIRECT / TUN) into config.json.
- */
 export function syncBox4Inbound(rawText: string, box4: Box4ConfigInfo): string {
   const { data: cfg } = parseJsonc<any>(rawText);
   if (!cfg) return rawText;
-  const inbounds: any[] = Array.isArray(cfg.inbounds) ? [...cfg.inbounds] : [];
+  const inbounds: any[] = Array.isArray(cfg.inbounds) ? cfg.inbounds : [];
   const method = (box4.proxyMethod || 'TPROXY').toUpperCase();
 
   if (method === 'TPROXY' || method === 'MIXED') {
@@ -158,13 +140,12 @@ export function syncBox4Inbound(rawText: string, box4: Box4ConfigInfo): string {
     if (idx !== -1) {
       return patchJsonc(rawText, ['inbounds', idx, 'listen_port'], port);
     }
-    const tproxyInbound = {
+    return insertJsoncArrayItem(rawText, ['inbounds'], inbounds.length, {
       type: 'tproxy',
       tag: 'tproxy-in',
       listen: '::',
       listen_port: port
-    };
-    return patchJsonc(rawText, ['inbounds', inbounds.length], tproxyInbound);
+    });
   }
 
   if (method === 'REDIRECT') {
@@ -173,7 +154,7 @@ export function syncBox4Inbound(rawText: string, box4: Box4ConfigInfo): string {
     if (idx !== -1) {
       return patchJsonc(rawText, ['inbounds', idx, 'listen_port'], port);
     }
-    return patchJsonc(rawText, ['inbounds', inbounds.length], {
+    return insertJsoncArrayItem(rawText, ['inbounds'], inbounds.length, {
       type: 'redirect',
       tag: 'redirect-in',
       listen: '::',
@@ -181,13 +162,12 @@ export function syncBox4Inbound(rawText: string, box4: Box4ConfigInfo): string {
     });
   }
 
-  // TUN mode on Android
   const tunIdx = inbounds.findIndex((i) => i?.type === 'tun');
   const dev = box4.tunDevice || 'tun0';
   if (tunIdx !== -1) {
     return patchJsonc(rawText, ['inbounds', tunIdx, 'interface_name'], dev);
   }
-  return patchJsonc(rawText, ['inbounds', inbounds.length], {
+  return insertJsoncArrayItem(rawText, ['inbounds'], inbounds.length, {
     type: 'tun',
     tag: 'tun-in',
     interface_name: dev,
@@ -198,9 +178,6 @@ export function syncBox4Inbound(rawText: string, box4: Box4ConfigInfo): string {
   });
 }
 
-/**
- * Convert a Windows Desktop TUN config to an Android box4magisk TPROXY config (or back).
- */
 export function switchPlatformInbounds(
   rawText: string,
   target: 'windows-tun' | 'box4-tproxy',
@@ -209,13 +186,12 @@ export function switchPlatformInbounds(
   const { data: cfg } = parseJsonc<any>(rawText);
   if (!cfg) return rawText;
   if (target === 'box4-tproxy') {
-    const nextInbounds = [
+    return patchJsonc(rawText, ['inbounds'], [
       { type: 'tproxy', tag: 'tproxy-in', listen: '::', listen_port: tproxyPort },
       { type: 'mixed', tag: 'mixed_in', listen: '127.0.0.1', listen_port: 7080 }
-    ];
-    return patchJsonc(rawText, ['inbounds'], nextInbounds);
+    ]);
   }
-  const nextInbounds = [
+  return patchJsonc(rawText, ['inbounds'], [
     {
       type: 'tun',
       tag: 'tun-in',
@@ -225,13 +201,9 @@ export function switchPlatformInbounds(
       strict_route: false
     },
     { type: 'mixed', tag: 'mixed_in', listen: '127.0.0.1', listen_port: 7080 }
-  ];
-  return patchJsonc(rawText, ['inbounds'], nextInbounds);
+  ]);
 }
 
-/**
- * Switch remote rule-set mirror prefixes cleanly.
- */
 export function switchRuleSetMirror(rawText: string, target: 'jsdelivr' | 'gh-proxy' | 'raw'): string {
   const { data: cfg } = parseJsonc<any>(rawText);
   if (!cfg || !Array.isArray(cfg.route?.rule_set)) return rawText;
@@ -239,40 +211,34 @@ export function switchRuleSetMirror(rawText: string, target: 'jsdelivr' | 'gh-pr
   cfg.route.rule_set.forEach((rs: any, idx: number) => {
     if (rs?.type !== 'remote' || typeof rs.url !== 'string') return;
     const u = rs.url;
-    // Extract owner/repo/ref/path from either jsdelivr or raw.githubusercontent.com
-    let owner = '';
-    let repo = '';
-    let ref = '';
-    let filePath = '';
-
+    let owner = '', repo = '', ref = '', filePath = '';
     const jsd = /^https:\/\/cdn\.jsdelivr\.net\/gh\/([^/]+)\/([^/@]+)@([^/]+)\/(.+)$/.exec(u);
     const raw = /^(?:https:\/\/gh-proxy\.com\/)?https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^/]+)\/(.+)$/.exec(u);
-    if (jsd) {
-      [, owner, repo, ref, filePath] = jsd;
-    } else if (raw) {
-      [, owner, repo, ref, filePath] = raw;
-    } else {
-      return;
-    }
+    if (jsd) [, owner, repo, ref, filePath] = jsd;
+    else if (raw) [, owner, repo, ref, filePath] = raw;
+    else return;
 
-    let newUrl = u;
-    if (target === 'jsdelivr') {
-      newUrl = `https://cdn.jsdelivr.net/gh/${owner}/${repo}@${ref}/${filePath}`;
-    } else if (target === 'gh-proxy') {
-      newUrl = `https://gh-proxy.com/https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${filePath}`;
-    } else {
-      newUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${filePath}`;
-    }
-    if (newUrl !== u) {
-      next = patchJsonc(next, ['route', 'rule_set', idx, 'url'], newUrl);
-    }
+    const newUrl = target === 'jsdelivr'
+      ? `https://cdn.jsdelivr.net/gh/${owner}/${repo}@${ref}/${filePath}`
+      : target === 'gh-proxy'
+        ? `https://gh-proxy.com/https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${filePath}`
+        : `https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${filePath}`;
+    if (newUrl !== u) next = patchJsonc(next, ['route', 'rule_set', idx, 'url'], newUrl);
   });
   return next;
 }
 
-/**
- * Parse hysteria2://, vless://, anytls://, trojan:// share URIs into a sing-box outbound object.
- */
+function applyUriTransport(ob: Record<string, any>, q: URLSearchParams) {
+  const t = (q.get('type') || '').toLowerCase();
+  if (t === 'ws' || t === 'httpupgrade') {
+    const tr: Record<string, any> = { type: t, path: q.get('path') || '/' };
+    if (q.get('host')) tr.headers = { Host: q.get('host') };
+    ob.transport = tr;
+  } else if (t === 'grpc') {
+    ob.transport = { type: 'grpc', service_name: q.get('serviceName') || q.get('service_name') || '' };
+  }
+}
+
 export function parseShareLink(uri: string): { outbound?: Record<string, any>; error?: string } {
   const trimmed = uri.trim();
   if (!trimmed) return { error: '链接为空' };
@@ -283,90 +249,55 @@ export function parseShareLink(uri: string): { outbound?: Record<string, any>; e
     const server = u.hostname.replace(/^\[|\]$/g, '');
     const port = Number(u.port) || 443;
     const q = u.searchParams;
+    const sni = q.get('sni') || q.get('peer') || server;
+    const insecure = q.get('insecure') === '1' || q.get('insecure') === 'true' || q.get('allowInsecure') === '1';
 
     if (proto === 'hysteria2' || proto === 'hy2') {
       const ob: Record<string, any> = {
-        type: 'hysteria2',
-        tag,
-        server,
-        server_port: port,
+        type: 'hysteria2', tag, server, server_port: port,
         password: decodeURIComponent(u.username || ''),
-        tls: {
-          enabled: true,
-          server_name: q.get('sni') || server,
-          alpn: ['h3'],
-          insecure: q.get('insecure') === '1' || q.get('insecure') === 'true'
-        }
+        tls: { enabled: true, server_name: sni, alpn: ['h3'], insecure }
       };
-      if (q.get('obfs')) {
-        ob.obfs = { type: q.get('obfs'), password: q.get('obfs-password') || '' };
-      }
+      if (q.get('obfs')) ob.obfs = { type: q.get('obfs'), password: q.get('obfs-password') || '' };
       return { outbound: ob };
     }
 
     if (proto === 'vless') {
-      const tls: Record<string, any> = {
-        enabled: q.get('security') !== 'none',
-        server_name: q.get('sni') || server
-      };
+      const tls: Record<string, any> = { enabled: q.get('security') !== 'none', server_name: sni };
+      if (insecure) tls.insecure = true;
       if (q.get('fp')) tls.utls = { enabled: true, fingerprint: q.get('fp') };
       if (q.get('security') === 'reality' || q.get('pbk')) {
-        tls.reality = {
-          enabled: true,
-          public_key: q.get('pbk') || '',
-          short_id: q.get('sid') || ''
-        };
+        tls.reality = { enabled: true, public_key: q.get('pbk') || '', short_id: q.get('sid') || '' };
       }
       const ob: Record<string, any> = {
-        type: 'vless',
-        tag,
-        server,
-        server_port: port,
-        uuid: decodeURIComponent(u.username || ''),
-        tls,
-        packet_encoding: 'xudp'
+        type: 'vless', tag, server, server_port: port,
+        uuid: decodeURIComponent(u.username || ''), tls, packet_encoding: 'xudp'
       };
       if (q.get('flow')) ob.flow = q.get('flow');
+      applyUriTransport(ob, q);
       return { outbound: ob };
     }
 
     if (proto === 'anytls') {
-      const tls: Record<string, any> = {
-        enabled: true,
-        server_name: q.get('sni') || server,
-        insecure: q.get('insecure') === '1'
-      };
+      const tls: Record<string, any> = { enabled: true, server_name: sni, insecure };
       if (q.get('fp')) tls.utls = { enabled: true, fingerprint: q.get('fp') };
       return {
-        outbound: {
-          type: 'anytls',
-          tag,
-          server,
-          server_port: port,
-          password: decodeURIComponent(u.username || ''),
-          tls
-        }
+        outbound: { type: 'anytls', tag, server, server_port: port, password: decodeURIComponent(u.username || ''), tls }
       };
     }
 
     if (proto === 'trojan') {
-      return {
-        outbound: {
-          type: 'trojan',
-          tag,
-          server,
-          server_port: port,
-          password: decodeURIComponent(u.username || ''),
-          tls: {
-            enabled: true,
-            server_name: q.get('sni') || server,
-            insecure: q.get('allowInsecure') === '1' || q.get('insecure') === '1'
-          }
-        }
+      const tls: Record<string, any> = { enabled: true, server_name: sni, insecure };
+      if (q.get('fp')) tls.utls = { enabled: true, fingerprint: q.get('fp') };
+      const ob: Record<string, any> = {
+        type: 'trojan', tag, server, server_port: port,
+        password: decodeURIComponent(u.username || ''), tls
       };
+      applyUriTransport(ob, q);
+      return { outbound: ob };
     }
 
-    return { error: `暂不支持的协议: ${proto}://（当前支持 hysteria2 / vless / anytls / trojan）` };
+    return { error: `暂不支持的协议: ${proto}://` };
   } catch (e: any) {
     return { error: `分享链接格式无效: ${e?.message || e}` };
   }

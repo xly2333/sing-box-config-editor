@@ -1,6 +1,6 @@
 id=sing_box_edit_webui
 name=sing-box 配置修改器 WebUI
-version=v1.2.0
-versionCode=120
+version=v1.2.1
+versionCode=121
 author=Custom
 description=sing-box (1.14/1.15-xireiki) 无损 JSONC 配置修改器，专为 KernelSU + box4magisk 设计（零后台进程）

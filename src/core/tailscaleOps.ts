@@ -1,4 +1,4 @@
-import { parseJsonc, patchJsonc } from './jsonc';
+import { insertJsoncArrayItem, parseJsonc, patchJsonc } from './jsonc';
 
 export interface TailscaleForm {
   tag: string;
@@ -37,14 +37,13 @@ export function upsertTailscaleInConfig(raw: string, opts: TailscaleForm): strin
   let next = idx >= 0
     ? patchJsonc(raw, ['endpoints', idx], epObj)
     : Array.isArray(cfg.endpoints)
-      ? patchJsonc(raw, ['endpoints', eps.length], epObj)
+      ? insertJsoncArrayItem(raw, ['endpoints'], eps.length, epObj)
       : patchJsonc(raw, ['endpoints'], [epObj]);
 
-  // Ensure ts-dns server exists when first enabling Tailscale
   const { data: c2 } = parseJsonc<any>(next);
   const dnsServers: any[] = Array.isArray(c2?.dns?.servers) ? c2.dns.servers : [];
   if (!dnsServers.some((s) => s?.type === 'tailscale')) {
-    next = patchJsonc(next, ['dns', 'servers', dnsServers.length], {
+    next = insertJsoncArrayItem(next, ['dns', 'servers'], dnsServers.length, {
       type: 'tailscale', tag: 'ts-dns', endpoint: tag,
       accept_default_resolvers: false, accept_search_domain: false
     });
@@ -53,19 +52,17 @@ export function upsertTailscaleInConfig(raw: string, opts: TailscaleForm): strin
   const { data: c3 } = parseJsonc<any>(next);
   const dnsRules: any[] = Array.isArray(c3?.dns?.rules) ? c3.dns.rules : [];
   if (domain && !dnsRules.some((r) => r?.server === 'ts-dns')) {
-    const newRules = [{ domain_suffix: [domain, 'ts.net'], server: 'ts-dns' }, ...dnsRules];
-    next = patchJsonc(next, ['dns', 'rules'], newRules);
+    next = insertJsoncArrayItem(next, ['dns', 'rules'], 0, { domain_suffix: [domain, 'ts.net'], server: 'ts-dns' });
   }
   const routeRules: any[] = Array.isArray(c3?.route?.rules) ? c3.route.rules : [];
   if (!routeRules.some((r) => r?.outbound === tag)) {
-    const insertAt = routeRules.findIndex((r) => r?.clash_mode === 'Direct');
-    const tsRules: any[] = [
-      ...(domain ? [{ domain_suffix: [domain], outbound: tag }] : []),
-      { ip_cidr: ['100.64.0.0/10', 'fd7a:115c:a1e0::/48'], outbound: tag }
-    ];
-    const nextRR = [...routeRules];
-    nextRR.splice(insertAt >= 0 ? insertAt : 1, 0, ...tsRules);
-    next = patchJsonc(next, ['route', 'rules'], nextRR);
+    const di = routeRules.findIndex((r) => r?.clash_mode === 'Direct');
+    let pos = di >= 0 ? di : Math.min(1, routeRules.length);
+    if (domain) {
+      next = insertJsoncArrayItem(next, ['route', 'rules'], pos, { domain_suffix: [domain], outbound: tag });
+      pos++;
+    }
+    next = insertJsoncArrayItem(next, ['route', 'rules'], pos, { ip_cidr: ['100.64.0.0/10', 'fd7a:115c:a1e0::/48'], outbound: tag });
   }
   return next;
 }

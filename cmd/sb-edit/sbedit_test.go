@@ -41,16 +41,22 @@ func TestAtomicWritePreservingMeta(t *testing.T) {
 	}
 }
 
-func TestConvertSubBodyMultiFormats(t *testing.T) {
+func TestConvertSubBodyMultiFormatsAndClashTransports(t *testing.T) {
 	clash := `
 proxies:
   - { name: "HK-HY2", type: hysteria2, server: hk.example.com, port: 443, password: secret, obfs: salamander, obfs-password: pw }
   - name: "HK-HY2"
     type: vless
     server: jp.example.com
-    port: 8443
+    port: 443
     uuid: 11111111-2222-3333-4444-555555555555
-    tls: true
+    network: grpc
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: pub123
+      short-id: ab12
+    grpc-opts:
+      grpc-service-name: gunSvc
 `
 	fm, obs := convertSubBody(clash)
 	if fm != "clash-yaml" || len(obs) != 2 {
@@ -59,10 +65,16 @@ proxies:
 	if obs[0]["tag"] != "HK-HY2" || obs[1]["tag"] != "HK-HY2 #2" {
 		t.Fatalf("dedup tags mismatch: %v vs %v", obs[0]["tag"], obs[1]["tag"])
 	}
+	tr, _ := obs[1]["transport"].(map[string]any)
+	tls, _ := obs[1]["tls"].(map[string]any)
+	rl, _ := tls["reality"].(map[string]any)
+	if tr["type"] != "grpc" || tr["service_name"] != "gunSvc" || rl["public_key"] != "pub123" {
+		t.Fatalf("clash transport/reality parse failed: tr=%v tls=%v", tr, tls)
+	}
 
 	links := strings.Join([]string{
 		"hysteria2://pw@hy.example.com:443/?sni=hy.example.com#HY",
-		"trojan://tpw@tr.example.com:443/?sni=tr.example.com#TR",
+		"trojan://tpw@tr.example.com:443/?type=grpc&serviceName=trGrpc#TR",
 		"anytls://apw@at.example.com:443/?fp=chrome#AT",
 	}, "\n")
 	b64 := base64.StdEncoding.EncodeToString([]byte(links))
@@ -70,30 +82,42 @@ proxies:
 	if fm2 != "base64-links" || len(obs2) != 3 {
 		t.Fatalf("expected base64-links with 3 nodes, got fm=%s len=%d", fm2, len(obs2))
 	}
+	tr2, _ := obs2[1]["transport"].(map[string]any)
+	if tr2["type"] != "grpc" || tr2["service_name"] != "trGrpc" {
+		t.Fatalf("trojan grpc URI parse failed: %v", tr2)
+	}
 }
 
-func TestProfilesAndBox4CgnatFixHandlers(t *testing.T) {
+func TestLoopbackCSRFAndBox4CgnatFixHandlers(t *testing.T) {
 	wd := t.TempDir()
 	boxRoot := t.TempDir()
 	scriptsDir := filepath.Join(boxRoot, "scripts")
 	_ = os.MkdirAll(scriptsDir, 0755)
 	_ = os.WriteFile(filepath.Join(wd, "config.json"), []byte(`{"log":{"level":"info"}}`), 0644)
 
-	// Classic box4magisk box.config with 100.0.0.0/8 CGNAT conflict
 	boxCfg := filepath.Join(scriptsDir, "box.config")
 	_ = os.WriteFile(boxCfg, []byte("intranet=(0.0.0.0/8 10.0.0.0/8 100.0.0.0/8 127.0.0.0/8)\n"), 0644)
 
 	app := &appState{workDir: wd, explicitBoxRoot: boxRoot}
 
-	// 1. Save & list profile
+	// Cross-origin POST must be blocked with 403
+	evilReq := httptest.NewRequest(http.MethodPost, "/api/profiles/save", bytes.NewBufferString(`{"name":"x","content":"{}"}`))
+	evilReq.Header.Set("Origin", "https://evil.example.com")
+	we := httptest.NewRecorder()
+	app.handleAPI(we, evilReq)
+	if we.Code != 403 {
+		t.Fatalf("expected 403 for cross-origin POST, got %d", we.Code)
+	}
+
+	// Loopback Origin POST succeeds
 	saveReq := httptest.NewRequest(http.MethodPost, "/api/profiles/save", bytes.NewBufferString(`{"name":"gaming","content":"{\"log\":{\"level\":\"warn\"}}"}`))
+	saveReq.Header.Set("Origin", "http://127.0.0.1:9099")
 	w1 := httptest.NewRecorder()
 	app.handleAPI(w1, saveReq)
 	if w1.Code != 200 {
 		t.Fatalf("profile save failed: %d %s", w1.Code, w1.Body.String())
 	}
 
-	// 2. Detect CGNAT issue in box.config
 	chkReq := httptest.NewRequest(http.MethodGet, "/api/box4/extra", nil)
 	w2 := httptest.NewRecorder()
 	app.handleAPI(w2, chkReq)
@@ -103,7 +127,6 @@ func TestProfilesAndBox4CgnatFixHandlers(t *testing.T) {
 		t.Fatalf("expected CGNAT issue detected in box.config, got %v", extra)
 	}
 
-	// 3. Fix CGNAT issue
 	fixReq := httptest.NewRequest(http.MethodPost, "/api/box4/fix-cgnat", nil)
 	w3 := httptest.NewRecorder()
 	app.handleAPI(w3, fixReq)

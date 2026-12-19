@@ -9,7 +9,7 @@ const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const DIST_DIR = path.join(PROJECT_ROOT, 'dist');
-const APP_VERSION = 'v1.2.0';
+const APP_VERSION = 'v1.2.1';
 
 function parseArgs(argv) {
   const out = { port: 9099, host: '127.0.0.1', dir: process.env.SINGBOX_DIR || '', boxRoot: process.env.BOX4_ROOT || '' };
@@ -528,6 +528,17 @@ function readTailLines(filePath, tailCount = 150) {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
   const pathname = url.pathname;
+  if (pathname.startsWith('/api/') && req.method !== 'GET' && req.method !== 'HEAD' && req.headers.origin) {
+    try {
+      const oh = new URL(req.headers.origin).hostname.toLowerCase();
+      const rh = String(req.headers.host || '').split(':')[0].toLowerCase();
+      if (oh !== '127.0.0.1' && oh !== 'localhost' && oh !== '[::1]' && oh !== '::1' && oh !== rh) {
+        return sendJson(res, 403, { error: 'Forbidden cross-origin request' });
+      }
+    } catch {
+      return sendJson(res, 403, { error: 'Forbidden cross-origin request' });
+    }
+  }
 
   try {
     if (pathname === '/api/env' && req.method === 'GET') {

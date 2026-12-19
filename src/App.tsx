@@ -243,7 +243,7 @@ export const App: React.FC = () => {
         <div className="topbar-brand">
           <span className="topbar-logo">SB</span>
           <span className="topbar-title">sing-box 配置修改器</span>
-          <span className="badge badge-muted mono">v1.2.0</span>
+          <span className="badge badge-muted mono">v1.2.1</span>
           <span className={`badge ${env?.adapter === 'ksu' ? 'badge-purple' : env?.adapter === 'http' ? 'badge-sky' : 'badge-amber'}`}>
             {envLabel}
           </span>

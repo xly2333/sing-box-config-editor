@@ -1,11 +1,11 @@
-import { parseJsonc, patchJsonc } from './jsonc';
+import { insertJsoncArrayItem, moveJsoncArrayItem, parseJsonc, patchJsonc } from './jsonc';
 
 export function addProviderToConfig(raw: string, prov: Record<string, any>, attachGroups: string[]): string {
   const { data: cfg } = parseJsonc<any>(raw);
   if (!cfg) return raw;
   const provs: any[] = Array.isArray(cfg.providers) ? cfg.providers : [];
   let next = Array.isArray(cfg.providers)
-    ? patchJsonc(raw, ['providers', provs.length], prov)
+    ? insertJsoncArrayItem(raw, ['providers'], provs.length, prov)
     : patchJsonc(raw, ['providers'], [prov]);
   if (attachGroups.length > 0) {
     const { data: c2 } = parseJsonc<any>(next);
@@ -13,8 +13,9 @@ export function addProviderToConfig(raw: string, prov: Record<string, any>, atta
       if (!ob?.tag || !attachGroups.includes(ob.tag) || ob.use_all_providers) return;
       const list: string[] = Array.isArray(ob.providers) ? [...ob.providers] : [];
       if (!list.includes(prov.tag)) {
-        list.push(prov.tag);
-        next = patchJsonc(next, ['outbounds', idx, 'providers'], list);
+        next = Array.isArray(ob.providers)
+          ? insertJsoncArrayItem(next, ['outbounds', idx, 'providers'], list.length, prov.tag)
+          : patchJsonc(next, ['outbounds', idx, 'providers'], [prov.tag]);
       }
     });
   }
@@ -38,7 +39,7 @@ export function removeProviderFromConfig(raw: string, idx: number, tag: string):
 export function addOutboundGroupToConfig(raw: string, group: Record<string, any>): string {
   const { data: cfg } = parseJsonc<any>(raw);
   const obs: any[] = Array.isArray(cfg?.outbounds) ? cfg.outbounds : [];
-  return patchJsonc(raw, ['outbounds', obs.length], group);
+  return insertJsoncArrayItem(raw, ['outbounds'], obs.length, group);
 }
 
 export function removeOutboundGroupFromConfig(raw: string, idx: number): string {
@@ -48,19 +49,13 @@ export function removeOutboundGroupFromConfig(raw: string, idx: number): string 
 export function addRouteRuleToConfig(raw: string, rule: Record<string, any>, insertIdx?: number): string {
   const { data: cfg } = parseJsonc<any>(raw);
   if (!cfg) return raw;
-  const rules: any[] = Array.isArray(cfg.route?.rules) ? [...cfg.route.rules] : [];
+  const rules: any[] = Array.isArray(cfg.route?.rules) ? cfg.route.rules : [];
   const pos = insertIdx !== undefined && insertIdx >= 0 && insertIdx <= rules.length ? insertIdx : rules.length;
-  rules.splice(pos, 0, rule);
-  return patchJsonc(raw, ['route', 'rules'], rules);
+  return insertJsoncArrayItem(raw, ['route', 'rules'], pos, rule);
 }
 
 export function moveRouteRuleInConfig(raw: string, fromIdx: number, toIdx: number): string {
-  const { data: cfg } = parseJsonc<any>(raw);
-  const rules: any[] = Array.isArray(cfg?.route?.rules) ? [...cfg.route.rules] : [];
-  if (fromIdx < 0 || toIdx < 0 || fromIdx >= rules.length || toIdx >= rules.length) return raw;
-  const [it] = rules.splice(fromIdx, 1);
-  rules.splice(toIdx, 0, it);
-  return patchJsonc(raw, ['route', 'rules'], rules);
+  return moveJsoncArrayItem(raw, ['route', 'rules'], fromIdx, toIdx);
 }
 
 export function removeRouteRuleFromConfig(raw: string, idx: number): string {

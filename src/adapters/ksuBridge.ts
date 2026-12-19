@@ -1,11 +1,13 @@
 import type {
   BackupEntry,
   Box4ConfigInfo,
+  Box4ExtraInfo,
   CheckResult,
   DirEntry,
   EnvInfo,
   LogResult,
   PlatformBridge,
+  ProfileEntry,
   ServiceResult,
   WriteResult
 } from '../core/types';
@@ -22,6 +24,7 @@ declare global {
 }
 
 let cbSeq = 0;
+const CGNAT8_RE = /(^|[\s"'=(])100\.0\.0\.0\/8($|[\s"')])/;
 
 function ksuExec(cmd: string, options: Record<string, any> = {}): Promise<{ errno: number; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
@@ -78,7 +81,6 @@ function parseShellKeyValues(text: string): Record<string, string> {
     const m = /^([A-Za-z0-9_]+)\s*=\s*(.*)$/.exec(line);
     if (!m) continue;
     let val = m[2].trim();
-    // Strip inline comment outside quotes
     if (val.startsWith('"') || val.startsWith("'")) {
       const q = val[0];
       const endIdx = val.indexOf(q, 1);
@@ -105,6 +107,10 @@ function parseBool(v?: string): boolean | null {
   if (low === 'true' || low === '1' || low === 'enable' || low === 'yes') return true;
   if (low === 'false' || low === '0' || low === 'disable' || low === 'no') return false;
   return null;
+}
+
+function cleanProfileName(s: string): string {
+  return String(s || '').trim().replace(/[/\\]/g, '_').replace(/\.\./g, '').replace(/\.json$/i, '').trim();
 }
 
 function timestamp(): string {
@@ -157,7 +163,6 @@ export class KsuBridge implements PlatformBridge {
     const init = await ksuExec(`mkdir -p ${sq(dir)} && : > ${sq(tmpB64)}`);
     if (init.errno !== 0) throw new Error(init.stderr || '创建临时文件失败');
 
-    // Write in 24KB chunks to stay well under Android shell ARG_MAX
     const CHUNK = 24000;
     try {
       for (let i = 0; i < b64.length; i += CHUNK) {
@@ -165,8 +170,9 @@ export class KsuBridge implements PlatformBridge {
         const w = await ksuExec(`printf '%s' ${sq(part)} >> ${sq(tmpB64)}`);
         if (w.errno !== 0) throw new Error(w.stderr || '写入分片失败');
       }
+      // Preserve owner/group/mode when target already exists (e.g. root:net_admin)
       const dec = await ksuExec(
-        `base64 -d ${sq(tmpB64)} > ${sq(tmpOut)} && chmod 0644 ${sq(tmpOut)} && mv -f ${sq(tmpOut)} ${sq(absPath)} && rm -f ${sq(tmpB64)}`
+        `base64 -d ${sq(tmpB64)} > ${sq(tmpOut)} && { if [ -f ${sq(absPath)} ]; then chown --reference=${sq(absPath)} ${sq(tmpOut)} 2>/dev/null || true; chmod --reference=${sq(absPath)} ${sq(tmpOut)} 2>/dev/null || chmod 0644 ${sq(tmpOut)}; else chmod 0644 ${sq(tmpOut)}; fi; } && mv -f ${sq(tmpOut)} ${sq(absPath)} && rm -f ${sq(tmpB64)}`
       );
       if (dec.errno !== 0) throw new Error(dec.stderr || 'Base64 解码或替换文件失败');
     } catch (e) {
@@ -176,7 +182,6 @@ export class KsuBridge implements PlatformBridge {
   }
 
   private async detectBox4(): Promise<Box4ConfigInfo | null> {
-    // Primary: box4magisk (/data/adb/box/scripts/box.config + optional tproxy.conf)
     const boxConfigPath = `${this.boxRoot}/scripts/box.config`;
     const tproxyConfPath = `${this.boxRoot}/scripts/tproxy.conf`;
     const settingsIniPath = `${this.boxRoot}/settings.ini`;
@@ -318,7 +323,7 @@ export class KsuBridge implements PlatformBridge {
       const safeBase = rel.replace(/[\\/]/g, '_');
       backupName = `${safeBase}.${timestamp()}.bak`;
       await ksuExec(
-        `if [ -f ${sq(abs)} ]; then mkdir -p ${sq(bdir)} && cp -f ${sq(abs)} ${sq(`${bdir}/${backupName}`)}; ls -1t ${sq(bdir)} | tail -n +26 | while read f; do rm -f ${sq(bdir)}/"$f"; done; fi`
+        `if [ -f ${sq(abs)} ]; then mkdir -p ${sq(bdir)} && cp -f ${sq(abs)} ${sq(`${bdir}/${backupName}`)}; ls -1t ${sq(bdir)} | tail -n +31 | while read f; do rm -f ${sq(bdir)}/"$f"; done; fi`
       );
     }
 
@@ -350,6 +355,98 @@ export class KsuBridge implements PlatformBridge {
     const content = await this.readAbsFile(`${this.workDir}/.editor-backups/${safe}`);
     if (content === null) throw new Error('备份文件不存在');
     return content;
+  }
+
+  async listProfiles(): Promise<ProfileEntry[]> {
+    const pdir = `${this.workDir}/.editor-profiles`;
+    const r = await ksuExec(
+      `if [ -d ${sq(pdir)} ]; then ls -1t ${sq(pdir)} | while read f; do case "$f" in *.json) [ -f ${sq(pdir)}/"$f" ] || continue; sz=$(wc -c < ${sq(pdir)}/"$f" 2>/dev/null || echo 0); echo "$sz|$f" ;; esac; done; fi`
+    );
+    if (r.errno !== 0 || !r.stdout.trim()) return [];
+    return r.stdout
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => {
+        const idx = line.indexOf('|');
+        const fn = line.slice(idx + 1);
+        return {
+          name: fn.replace(/\.json$/i, ''),
+          bytes: Number(line.slice(0, idx)) || 0,
+          mtime: 0
+        };
+      });
+  }
+
+  async saveProfile(name: string, content: string): Promise<{ ok: boolean; name: string }> {
+    const nm = cleanProfileName(name);
+    if (!nm) throw new Error('方案名称不能为空');
+    await this.writeAbsFileAtomic(`${this.workDir}/.editor-profiles/${nm}.json`, content);
+    return { ok: true, name: nm };
+  }
+
+  async activateProfile(name: string): Promise<{ ok: boolean; name?: string; content?: string; check?: CheckResult; error?: string }> {
+    const nm = cleanProfileName(name);
+    const content = nm ? await this.readAbsFile(`${this.workDir}/.editor-profiles/${nm}.json`) : null;
+    if (!nm || content === null) return { ok: false, error: '方案不存在' };
+    const w = await this.writeFile('config.json', content, { backup: true, checkBeforeWrite: true });
+    if (!w.ok) return { ok: false, error: w.error || '该方案未通过 sing-box check', check: w.check || undefined };
+    return { ok: true, name: nm, content, check: w.check || undefined };
+  }
+
+  async deleteProfile(name: string): Promise<{ ok: boolean }> {
+    const nm = cleanProfileName(name);
+    if (!nm) throw new Error('方案不存在');
+    const r = await ksuExec(`rm -f ${sq(`${this.workDir}/.editor-profiles/${nm}.json`)}`);
+    return { ok: r.errno === 0 };
+  }
+
+  async renameProfile(from: string, to: string): Promise<{ ok: boolean; name: string }> {
+    const f = cleanProfileName(from), t = cleanProfileName(to);
+    if (!f || !t) throw new Error('名称不能为空');
+    const r = await ksuExec(`mv -f ${sq(`${this.workDir}/.editor-profiles/${f}.json`)} ${sq(`${this.workDir}/.editor-profiles/${t}.json`)}`);
+    if (r.errno !== 0) throw new Error(r.stderr || '重命名失败');
+    return { ok: true, name: t };
+  }
+
+  private async locateBox4Cgnat(): Promise<{ fp: string; txt: string; v4: string } | null> {
+    for (const fn of ['tproxy.conf', 'box.config']) {
+      const fp = `${this.boxRoot}/scripts/${fn}`;
+      const txt = await this.readAbsFile(fp);
+      if (txt !== null) {
+        const kv = parseShellKeyValues(txt);
+        const mArr = /^\s*intranet=\(([^)]*)\)/m.exec(txt);
+        const v4 = kv['BYPASS_IPv4_LIST'] || kv['BYPASS_IPV4'] || (mArr ? mArr[1].trim().replace(/\s+/g, ' ') : '');
+        if (v4 || fn === 'tproxy.conf') return { fp, txt, v4 };
+      }
+    }
+    return null;
+  }
+
+  async getBox4Extra(): Promise<Box4ExtraInfo> {
+    const loc = await this.locateBox4Cgnat();
+    if (!loc) return { available: false };
+    const kv = parseShellKeyValues(loc.txt);
+    return {
+      available: true,
+      tproxyConf: loc.fp,
+      hasTailscaleCgnatIssue: CGNAT8_RE.test(loc.v4),
+      bypassIpv4: loc.v4,
+      blockQuic: kv['BLOCK_QUIC'] === '1',
+      perfMode: kv['PERFORMANCE_MODE'] === '1'
+    };
+  }
+
+  async fixBox4Cgnat(): Promise<{ ok: boolean; message?: string; error?: string }> {
+    const loc = await this.locateBox4Cgnat();
+    if (!loc) return { ok: false, error: '未找到 tproxy.conf 或 box.config' };
+    const baseName = loc.fp.split('/').pop() || 'tproxy.conf';
+    if (!CGNAT8_RE.test(loc.v4)) {
+      return { ok: true, message: `${baseName} 已放行 Tailscale 网段，无需修改` };
+    }
+    await ksuExec(`cp -f ${sq(loc.fp)} ${sq(`${loc.fp}.bak`)}`).catch(() => {});
+    const next = loc.txt.replace(CGNAT8_RE, '$1100.0.0.0/10 100.128.0.0/9$2');
+    await this.writeAbsFileAtomic(loc.fp, next);
+    return { ok: true, message: `已修复 ${baseName}（拆分 100.0.0.0/8 放行 Tailscale 100.64.0.0/10）` };
   }
 
   async controlService(action: 'start' | 'stop' | 'restart' | 'status' | 'recover'): Promise<ServiceResult> {
