@@ -1,5 +1,7 @@
 # sing-box 通用无损配置修改器（Windows + Android Root `box4` + 浏览器离线多端版）
 
+**[中文](README.md) | [English](README_EN.md)**
+
 专为 **`sing-box 1.11 – 1.15`（官方原版 + `reF1nd / xireiki` 扩展流派）** 打造的无损 JSONC 配置修改器与多格式转换引擎。内置 **`sb-edit` 单文件 Go 双架构服务（端口 `9099`）**，一套纯离线引擎同时覆盖 **Android Root 免模块伴生服务**、**Windows 单文件免 Node 桌面版**、**KernelSU WebUI 模块** 以及 **纯浏览器离线工作区**。
 
 ## 三端口布局（仅本机回环，零鉴权弹窗）
