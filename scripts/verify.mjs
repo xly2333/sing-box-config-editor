@@ -159,10 +159,11 @@ try {
         "export * from './src/core/presets.ts';",
         "export * from './src/core/jsonc.ts';",
         "export * from './src/core/diff.ts';",
-        "export * from './src/core/guiHelpers.ts';",
         "export * from './src/core/configOps.ts';",
         "export * from './src/core/tailscaleOps.ts';",
-        "export * from './src/core/subConvert.ts';"
+        "export * from './src/core/subConvert.ts';",
+        "export * from './src/core/nodeOps.ts';",
+        "export * from './src/core/ruleImport.ts';"
       ].join(' '),
       resolveDir: ROOT,
       loader: 'ts'
@@ -187,6 +188,8 @@ try {
   patched = mod.addUrltestExclude(patched);
   patched = mod.lockApiToLoopback(patched);
   patched = mod.preferAlidnsForCn(patched);
+  patched = mod.fixDnsProxyFrontOrder(patched);
+  patched = mod.removeDeadRouteOptions(patched);
   patched = mod.switchRuleSetDownloadChannel(patched, 'proxy');
   patched = mod.applyIpv6Mode(patched, 'disabled');
   for (const marker of ['【1.15 新特性】', '【开启 IPv6】', '【保留DNS内行注释】', '【保留路由内行注释】', '【修正】']) {
@@ -201,7 +204,95 @@ try {
   if (parsedDisabled.dns.servers.find((s) => s.type === 'fakeip')?.inet6_range) {
     throw new Error('applyIpv6Mode(disabled) failed to clean fakeip.inet6_range');
   }
-  console.log(`[1] v1.3.0 10-rule deep analyzer, lossless JSONC quick-fixes & IPv6 FakeIP cleanup: PASS`);
+  console.log('[1] v1.4.0 12-rule deep analyzer, lossless JSONC quick-fixes & IPv6 FakeIP cleanup: PASS');
+
+  // [1b] v1.4.0 Raw-slice comment-preserving moveJsoncArrayItem & removeJsoncArrayItem
+  const commentDoc = `{
+  "route": {
+    "rules": [
+      { "action": "sniff" }, // 【注释A-跟随sniff移动】
+      { "protocol": "dns", "action": "hijack-dns" }, // 【注释B-保持在dns】
+      { "protocol": "quic", "action": "reject" } // 【注释C-随删除一并清理】
+    ]
+  }
+}`;
+  const movedDown = mod.moveRouteRuleInConfig(commentDoc, 0, 2);
+  const movedLines = movedDown.split('\n');
+  const sniffLineAfterMove = movedLines.find((l) => l.includes('"sniff"')) || '';
+  if (!sniffLineAfterMove.includes('【注释A-跟随sniff移动】')) {
+    throw new Error('moveJsoncArrayItem lost or misaligned same-line trailing comment: ' + movedDown);
+  }
+  const movedBack = mod.moveRouteRuleInConfig(movedDown, 2, 0);
+  if (mod.parseJsonc(movedBack).errors.length > 0 || movedBack.trim() !== commentDoc.trim()) {
+    throw new Error('moveJsoncArrayItem round-trip mismatch:\n' + movedBack);
+  }
+  const afterDelComment = mod.removeRouteRuleFromConfig(commentDoc, 2);
+  if (afterDelComment.includes('【注释C-随删除一并清理】') || !afterDelComment.includes('【注释B-保持在dns】') || mod.parseJsonc(afterDelComment).errors.length > 0) {
+    throw new Error('removeJsoncArrayItem failed clean comment deletion:\n' + afterDelComment);
+  }
+  console.log('[1b] v1.4.0 Raw-slice comment-preserving move & delete round-trip: PASS');
+
+  // [1c] v1.4.0 Group type-switch (urltest <-> selector), global rename propagation, reference-safe group delete & DNS rules CRUD
+  let grpCfg = mod.convertRegionalGroupsToManualInConfig(patched);
+  const hkAfterManual = mod.parseJsonc(grpCfg).data.outbounds.find((o) => o.tag === 'HongKong');
+  if (!hkAfterManual || hkAfterManual.type !== 'selector' || hkAfterManual.interval !== undefined) {
+    throw new Error('convertRegionalGroupsToManualInConfig failed');
+  }
+  const hkIdx = mod.parseJsonc(grpCfg).data.outbounds.findIndex((o) => o.tag === 'HongKong');
+  grpCfg = mod.renameOutboundGroupInConfig(grpCfg, hkIdx, 'HK-Manual');
+  if (!mod.parseJsonc(grpCfg).data.outbounds.find((o) => o.tag === '📦 sing-box').outbounds.includes('HK-Manual')) {
+    throw new Error('renameOutboundGroupInConfig failed to update parent selector outbounds');
+  }
+  grpCfg = mod.removeOutboundGroupFromConfig(grpCfg, hkIdx);
+  if (mod.analyzeConfig(grpCfg, null).issues.some((i) => i.severity === 'error')) {
+    throw new Error('removeOutboundGroupFromConfig left dangling reference error');
+  }
+  grpCfg = mod.addDnsRuleToConfig(grpCfg, { domain_suffix: ['googleapis.cn'], server: 'fakeip' }, 1);
+  grpCfg = mod.moveDnsRuleInConfig(grpCfg, 1, 2);
+  grpCfg = mod.removeDnsRuleFromConfig(grpCfg, 2);
+  if (mod.parseJsonc(grpCfg).errors.length > 0) {
+    throw new Error('DNS rules CRUD produced JSONC syntax error');
+  }
+  console.log('[1c] v1.4.0 Strategy group type-switch/rename/safe-delete & DNS rules CRUD: PASS');
+
+  // [1d] v1.5.0 Bidirectional provider-group binding & automatic use_all_providers splitting
+  const splitSeed = JSON.stringify({
+    outbounds: [
+      { type: 'selector', tag: 'Main', outbounds: ['direct'], use_all_providers: true },
+      { type: 'selector', tag: 'AI-Group', outbounds: ['direct'], use_all_providers: true },
+      { type: 'direct', tag: 'direct' }
+    ],
+    providers: [
+      { type: 'remote', tag: 'SubA', url: 'https://a.example.com', path: './source/SubA.json' }
+    ]
+  }, null, 2);
+  // Adding SubB while ONLY selecting 'Main' must automatically split AI-Group's use_all_providers into ['SubA']!
+  let afterAddSubB = mod.addProviderToConfig(
+    splitSeed,
+    { type: 'remote', tag: 'SubB', url: 'https://b.example.com', path: './source/SubB.json' },
+    ['Main'],
+    true
+  );
+  const parsedSplit = mod.parseJsonc(afterAddSubB).data;
+  const aiAfterAdd = parsedSplit.outbounds.find((o) => o.tag === 'AI-Group');
+  const mainAfterAdd = parsedSplit.outbounds.find((o) => o.tag === 'Main');
+  if (aiAfterAdd.use_all_providers || JSON.stringify(aiAfterAdd.providers) !== '["SubA"]') {
+    throw new Error('Expected AI-Group use_all_providers auto-split to ["SubA"], got: ' + JSON.stringify(aiAfterAdd));
+  }
+  if (!mod.isGroupUsingProvider(mainAfterAdd, 'SubB') || mod.isGroupUsingProvider(aiAfterAdd, 'SubB')) {
+    throw new Error('isGroupUsingProvider mismatch after addProviderToConfig');
+  }
+  // Toggle SubB ON for AI-Group, and SubA OFF for Main (splitting Main's use_all_providers to ['SubB'])
+  afterAddSubB = mod.setProviderGroupBinding(afterAddSubB, 'SubB', 'AI-Group', true);
+  afterAddSubB = mod.setProviderGroupBinding(afterAddSubB, 'SubA', 'Main', false);
+  const parsedToggled = mod.parseJsonc(afterAddSubB).data;
+  if (
+    JSON.stringify(parsedToggled.outbounds.find((o) => o.tag === 'AI-Group').providers) !== '["SubA","SubB"]' ||
+    JSON.stringify(parsedToggled.outbounds.find((o) => o.tag === 'Main').providers) !== '["SubB"]'
+  ) {
+    throw new Error('setProviderGroupBinding bidirectional toggle failed: ' + JSON.stringify(parsedToggled.outbounds));
+  }
+  console.log('[1d] v1.5.0 Bidirectional provider-group binding & use_all_providers auto-split: PASS');
 
   // [2] box4 PROXY_MODE=0 vs ebpf-in conflict & PROXY_MODE=3 Core mode
   const ebpfCfg = mod.switchPlatformInbounds(patched, 'android-ebpf');
@@ -274,6 +365,53 @@ proxies:
   }
   console.log('[3] Clash/Xray/URI converter & inline outbounds lossless CRUD: PASS');
 
+  // [3b] v1.6.0 Borrowed ecosystem features: Sub-Store node operators, reverse URI export, SIP008, Classical rule parser & Policy Matrix
+  const sip008 = JSON.stringify({
+    version: 1,
+    servers: [{ server: 'hk.ss.example.com', server_port: 8388, password: 'pw', method: '2022-blake3-aes-128-gcm', remarks: '香港 SS01' }]
+  });
+  const sipConv = mod.convertAnyInputToNodes(sip008);
+  if (sipConv.format !== 'sip008-json' || sipConv.outbounds.length !== 1) {
+    throw new Error('SIP008 parser failed: ' + JSON.stringify(sipConv));
+  }
+  let opNodes = [
+    { ...sipConv.outbounds[0], tls: { enabled: true, ech: { enabled: true } } },
+    mod.NODE_PROTOCOL_TEMPLATES[0].create()
+  ];
+  const flagged = mod.applyBatchNodeOperator(opNodes, { kind: 'add-flag' });
+  if (!flagged.nodes[0].tag.startsWith('🇭🇰 ')) throw new Error('Sub-Store flag operator failed: ' + flagged.nodes[0].tag);
+  const noEch = mod.applyBatchNodeOperator(flagged.nodes, { kind: 'strip-ech' });
+  if (noEch.nodes[0].tls?.ech) throw new Error('strip-ech operator failed');
+  const expLinks = mod.exportNodesToSubscription(noEch.nodes, false);
+  if (expLinks.count !== 2 || !expLinks.text.includes('ss://') || !expLinks.text.includes('vless://')) {
+    throw new Error('Reverse share-URI exporter failed: ' + expLinks.text);
+  }
+  const classical = [
+    'payload:',
+    '  - DOMAIN-SUFFIX,openai.com,Proxy',
+    '  - DOMAIN-KEYWORD,anthropic',
+    '  - IP-CIDR,91.108.4.0/22,Telegram,no-resolve',
+    '  - DST-PORT,41641,DIRECT',
+    '  - PROCESS-NAME,com.miHoYo.Yuanshen,DIRECT',
+    '  - ||doubleclick.net^',
+    '  - +.claude.ai'
+  ].join('\n');
+  const clsParsed = mod.parseClassicalRulesText(classical, 'domain_suffix');
+  if (
+    clsParsed.count !== 7 ||
+    !clsParsed.buckets.domain_suffix.includes('openai.com') ||
+    !clsParsed.buckets.domain_suffix.includes('claude.ai') ||
+    !clsParsed.buckets.domain_suffix.includes('doubleclick.net') ||
+    !clsParsed.buckets.ip_cidr.includes('91.108.4.0/22') ||
+    !clsParsed.buckets.port.includes('41641') ||
+    !clsParsed.buckets.package_name.includes('com.miHoYo.Yuanshen')
+  ) {
+    throw new Error('Classical Surge/Clash/AdGuard rule parser failed: ' + JSON.stringify(clsParsed));
+  }
+  const matrix = mod.evaluatePolicyMatrix(mod.parseJsonc(patched).data, {});
+  if (matrix.length !== 5) throw new Error('Policy matrix evaluation failed');
+  console.log('[3b] v1.6.0 Sub-Store operators, SIP008, reverse URI export, Surge/Clash rule converter & 5-scenario matrix: PASS');
+
   // [4] Full-stack simulator (TCP/UDP, IPv6 CIDR, port, Android package_name)
   const simPkg = mod.simulateDomainMatch(
     { route: { rules: [{ package_name: ['com.miHoYo.Yuanshen'], outbound: 'direct' }, { network: ['udp'], port: [41641], outbound: 'ts-ep' }], final: 'FINAL' } },
@@ -305,7 +443,19 @@ proxies:
     if (!upd.ok || envAfter.box4?.proxyMethod !== 'CORE') {
       throw new Error(`server.mjs /api/box4/update CORE mode failed: ${JSON.stringify(envAfter.box4)}`);
     }
-    console.log('[5] server.mjs v1.3.0 API parity (/api/fs/configs & /api/box4/update CORE): PASS');
+    const wRes = await (await fetch('http://127.0.0.1:19098/api/fs/write', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rel: 'source/block.json', content: '\uFEFF{\r\n  "version": 1,\r\n  "rules": []\r\n}\r\n', backup: false })
+    })).json();
+    const diskBytes = fs.readFileSync(path.join(tmpDir, 'source', 'block.json'));
+    if (!wRes.ok || diskBytes.includes(0x0d) || (diskBytes[0] === 0xef && diskBytes[1] === 0xbb)) {
+      throw new Error('server.mjs /api/fs/write did not strip BOM/CRLF');
+    }
+    const travRes = await fetch('http://127.0.0.1:19098/..%2fpackage.json');
+    if (travRes.status !== 403) {
+      throw new Error('Expected 403 on encoded static path traversal, got ' + travRes.status);
+    }
+    console.log('[5] server.mjs v1.4.0 API parity, BOM/CRLF strip & static path traversal 403 guard: PASS');
   } finally {
     srv.kill();
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -353,6 +503,8 @@ proxies:
     let phFixed = mod.fixFakeipRouteOrder(phRaw);
     phFixed = mod.hoistAdsRejectRule(phFixed);
     phFixed = mod.preferAlidnsForCn(phFixed);
+    phFixed = mod.fixDnsProxyFrontOrder(phFixed);
+    phFixed = mod.removeDeadRouteOptions(phFixed);
     phFixed = mod.addUrltestExclude(phFixed);
     phFixed = mod.lockApiToLoopback(phFixed);
     phFixed = mod.switchRuleSetDownloadChannel(phFixed, 'proxy');
@@ -382,7 +534,7 @@ proxies:
     }
   }
 
-  console.log('\nALL v1.3.0 VERIFICATIONS PASSED!');
+  console.log('\nALL v1.7.0 VERIFICATIONS PASSED!');
 } finally {
   if (fs.existsSync(TMP_MOD)) fs.unlinkSync(TMP_MOD);
 }

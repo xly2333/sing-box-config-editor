@@ -23,7 +23,7 @@ func runShellScript(sp, arg string) (string, error) {
 	return runCmdTimeout(30*time.Second, filepath.Dir(sp), sh, sp, arg)
 }
 
-func controlService(wd, br, act string) serviceResult {
+func controlService(wd, br, act, cfgFile string) serviceResult {
 	b4 := detectBox4(wd, br)
 	bn := "sing-box"
 	if b4 != nil && b4.BinName != "" { bn = b4.BinName }
@@ -34,30 +34,39 @@ func controlService(wd, br, act string) serviceResult {
 		return serviceResult{OK: true, Running: &r, Message: m}
 	}
 	if act == "emergency-recover" { act = "recover" }
-	if runtime.GOOS == "windows" { return controlWinSvc(wd, br, act) }
-	return controlUnixSvc(wd, br, bn, act)
+	if runtime.GOOS == "windows" { return controlWinSvc(wd, br, act, cfgFile) }
+	return controlUnixSvc(wd, br, bn, act, cfgFile)
 }
 
-func controlWinSvc(wd, br, act string) serviceResult {
+func controlWinSvc(wd, br, act, cfgFile string) serviceResult {
 	sv, pv := filepath.Join(wd, "sing-box.start.vbs"), filepath.Join(wd, "sing-box.stop.vbs")
 	bin := findSingBoxBin(wd, br)
 	if act == "start" || act == "restart" {
-		if chk := checkDiskConfigBeforeStart(wd, br); chk != nil && !chk.OK {
+		if chk := checkDiskConfigBeforeStart(wd, br, cfgFile); chk != nil && !chk.OK {
 			return serviceResult{OK: false, Message: "sing-box check 未通过，已中止：\n" + chk.Output}
 		}
 	}
+	targetRel := strings.TrimSpace(cfgFile)
+	if targetRel == "" {
+		targetRel = "config.json"
+	}
+	targetFull, pathErr := resolveSafePath(wd, targetRel)
+	if pathErr != nil {
+		targetFull = filepath.Join(wd, "config.json")
+	}
+
 	switch act {
 	case "start":
-		if _, err := os.Stat(sv); err == nil {
+		if _, err := os.Stat(sv); err == nil && targetRel == "config.json" {
 			c := exec.Command("wscript.exe", sv); c.Dir = wd; hideWindow(c)
 			if err := c.Start(); err != nil { return serviceResult{OK: false, Message: err.Error()} }
 			return serviceResult{OK: true, Message: "已调用 sing-box.start.vbs（含 NRPT 防泄漏）启动"}
 		}
 		if bin == "" { return serviceResult{OK: false, Message: "未找到 sing-box.exe"} }
-		c := exec.Command(bin, "run", "-D", wd, "-c", filepath.Join(wd, "config.json"))
+		c := exec.Command(bin, "run", "-D", wd, "-c", targetFull)
 		c.Dir = wd; hideWindow(c)
 		if err := c.Start(); err != nil { return serviceResult{OK: false, Message: err.Error()} }
-		return serviceResult{OK: true, Message: "已直接启动 sing-box.exe"}
+		return serviceResult{OK: true, Message: "已启动 sing-box.exe (" + targetRel + ")"}
 	case "stop":
 		if _, err := os.Stat(pv); err == nil {
 			_, _ = runCmdTimeout(15*time.Second, wd, "wscript.exe", pv)
@@ -71,7 +80,7 @@ func controlWinSvc(wd, br, act string) serviceResult {
 		} else {
 			killExactCoreProcess("sing-box.exe"); time.Sleep(800 * time.Millisecond)
 		}
-		return controlWinSvc(wd, br, "start")
+		return controlWinSvc(wd, br, "start", cfgFile)
 	case "recover":
 		logs := []string{}
 		if _, err := os.Stat(pv); err == nil {

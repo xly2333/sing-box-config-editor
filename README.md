@@ -10,13 +10,24 @@
 - `http://127.0.0.1:9999` — sing-box 原生 API 面板
 - `http://127.0.0.1:9099` — **`sb-edit` 配置修改器**（支持 PWA「添加到主屏幕」作为独立全屏 App）
 
-## 核心特性（`v1.3.0`）
+## 核心特性（`v1.7.0`）
+
+- **模块化 UI 重构与按需分包（v1.7.0）**：顶栏新增 **`↶ / ↷` 撤销重做栈**（`Ctrl+Z / Ctrl+Y`）、**全局窗口拖拽文件直导遮罩**与未保存离开提醒；「分流 / 节点与订阅 / 特性」三页引入**二级胶囊筛选栏**告别长滚屏；主题化 `DialogProvider` 模态框全面替代原生 `confirm/prompt`（规避 Android WebView 静默拦截）；`React.lazy` 按需拆包并完善深浅双主题终端/Diff 对比度。
+
+- **生态高阶算子与规则转换（v1.7.0）**：内置节点协议模板新建、智能加/去国旗 Emoji、一键剥离 `tls.ech`、正则批量重命名/剔除、链式代理 `detour` 批处理、节点反向导出标准分享链接 / Base64、SIP008 订阅解析、一键扫描自动生成国家分组；本地规则集直接支持粘贴转换 **Surge / Clash / QX `.list` / `payload:` / AdGuard `||domain^`** 经典规则，内置常用远程 `.srs` 规则集一键预设库、5 类场景分流矩阵全景表、总览拓扑流向图及顶栏中英双语切换。
+
+- **订阅-策略组双向勾选挂载（v1.7.0）**：新增订阅支持「远程 Provider / 远程拉取直写官方内联 `outbounds` / 本地文件」三模式并自由多选目标策略组（未勾选的 `use_all_providers` 组自动拆分为显式 `providers` 排除新订阅）；存量订阅卡片与策略组卡片支持双向勾选/解绑。
+- **全配置特性可视化编辑（v1.7.0）**：覆盖 `dns.servers` 增删改与 FakeIP v4/v6 网段、全局 `dns / route` 参数、`route.rule_set` 增删改、`inbounds` 全类型（`tun / ebpf / tproxy / redirect / mixed` 等）深层参数、`log / ntp / http_clients / experimental / services[api]` 面板密钥，以及**任意字段 JSONC 可视化树编辑器**（支持直接开关/新增任意冷门或新版本特性且保留注释）。
+
+- **策略组类型无损互转 & 省流控制（v1.7.0）**：支持 `urltest`（自动测速）与 `selector`（手动选择）一键互转、地区组一键批量转手动省流、策略组重命名全局引用同步、安全删除自动清理父组引用，以及订阅 `health_check` 后台定时测速开关与本地代理回退拉取（Go / Node / KernelSU 三端对齐）。
+- **DNS 规则编排、静态 Hosts 与跨层折返体检（v1.7.0）**：新增 `dns.rules` 可视化排序/增删与 `hosts` 静态域名映射管理；新增「国内 `cn` DNS 早于代理规则集引发跨国折返死锁」与末尾死规则一键诊断修复；数组上下移动与删除完整保留元素自身行尾 `//` 注释。
+- **带行号源码编辑器（v1.7.0）**：支持同步滚动行号栏、关键词搜索跳转、指定行号定位、`Tab / Shift+Tab` 缩进及语法错误点击直达，优化手机竖屏自适应顶栏，所有落盘自动剥离 BOM 并统一为纯 UNIX LF。
 
 - **无损 JSONC 编辑 + 多配置文件切换**：基于 `jsonc-parser` AST 局部补丁，完整保留中文 `//` 注释与原缩进；顶栏支持直接切换工作目录下多个配置文件（如 `config.json`、`config.json23`、`configs/*.json`）或另存新配置。
-- **全格式一键导入 & 浏览器直解 `box.zip`（v1.3.0）**：支持直接导入原生 `sing-box` JSONC、**Clash / Mihomo `.yaml`**、**Xray `.json`**、Base64 订阅、多行分享链接，或整包导入手机 **`box.zip`**（纯前端零依赖解包主配置、`source/*.json` 规则集/订阅快照与虚拟 `box4` 体检上下文）。
-- **官方内联节点（`outbounds`）+ `providers` 双流派通吃（v1.3.0）**：既支持 `reF1nd / xireiki` 的 `providers` / `outbound_providers` 订阅管理，也支持官方原版 `outbounds` 内联代理节点可视化搜索、参数编辑（Reality / uTLS / Hysteria2 端口跳跃与混淆 / AnyTLS / WireGuard）及引用自动清理。
-- **10 项深度体检与一键无损修复（v1.3.0）**：自动识别并一键修复 FakeIP 路由顺序抢跑、广告规则置后失效、国内 `cn` 走 `doh.pub` 429 限流、全局测速组漏配官网/流量提示节点 `exclude`、免密 API 全网卡暴露、1.11–1.14 废弃字段迁移，以及 **`ebpf-in` 与 `box.tproxy` (`PROXY_MODE=0`) 双重劫持冲突**。
-- **Android `box4` (`tproxy.conf`) 底层模式面板（v1.3.0）**：可视化切换 `PROXY_MODE`（`0/1` TPROXY、`2` REDIRECT、`3` Core 核心接管——切 `3` 前自动执行 `box.tproxy stop` 清空残余 iptables 链）、`PROXY_IPV6`、`BLOCK_QUIC` 与分应用代理黑白名单。
+- **全格式一键导入 & 浏览器直解 `box.zip`（v1.7.0）**：支持直接导入原生 `sing-box` JSONC、**Clash / Mihomo `.yaml`**、**Xray `.json`**、Base64 订阅、多行分享链接，或整包导入手机 **`box.zip`**（纯前端零依赖解包主配置、`source/*.json` 规则集/订阅快照与虚拟 `box4` 体检上下文）。
+- **官方内联节点（`outbounds`）+ `providers` 双流派通吃（v1.7.0）**：既支持 `reF1nd / xireiki` 的 `providers` / `outbound_providers` 订阅管理，也支持官方原版 `outbounds` 内联代理节点可视化搜索、参数编辑（Reality / uTLS / Hysteria2 端口跳跃与混淆 / AnyTLS / WireGuard）及引用自动清理。
+- **10 项深度体检与一键无损修复（v1.7.0）**：自动识别并一键修复 FakeIP 路由顺序抢跑、广告规则置后失效、国内 `cn` 走 `doh.pub` 429 限流、全局测速组漏配官网/流量提示节点 `exclude`、免密 API 全网卡暴露、1.11–1.14 废弃字段迁移，以及 **`ebpf-in` 与 `box.tproxy` (`PROXY_MODE=0`) 双重劫持冲突**。
+- **Android `box4` (`tproxy.conf`) 底层模式面板（v1.7.0）**：可视化切换 `PROXY_MODE`（`0/1` TPROXY、`2` REDIRECT、`3` Core 核心接管——切 `3` 前自动执行 `box.tproxy stop` 清空残余 iptables 链）、`PROXY_IPV6`、`BLOCK_QUIC` 与分应用代理黑白名单。
 - **本地规则集无损热生效（v1/v2/v3）**：可视化编辑 `domain_suffix / domain / domain_keyword / domain_regex / ip_cidr / port / package_name / process_name`，自动按维度分离规则项避免误触发 `AND` 组合，无损保留复合逻辑规则；支持一键批量切换远程规则集镜像与 `http_client` / `download_detour` 下载通道。
 - **全栈 DNS & 路由模拟器**：支持 TCP/UDP 协议栈、IPv4/IPv6 CIDR、端口与 Android 应用包名完整分流轨迹推演。
 - **真内核预检 + 生死隔离救网**：保存前自动执行 `sing-box check` 并备份至 `.editor-backups/`；内置 **「紧急恢复网络」** 一键撤回透明代理 / Windows NRPT 恢复直连。
@@ -27,14 +38,14 @@
 
 | 发行包 | 适用平台 | 说明 |
 | :--- | :--- | :--- |
-| `sb-edit-android-arm64-v1.3.0.zip` | **Android Root（box4 / KernelSU / Magisk / APatch）** | **推荐**：单文件 Go 二进制（免刷模块、免重启），含 `ctl.sh` 与 `install.sh` 一键安装并配置开机自启 |
-| `sing-box-edit-windows-amd64-v1.3.0.exe` | **Windows 桌面端（64 位）** | **推荐**：单文件零依赖（无需 Node.js），双击无黑窗自动打开 `http://127.0.0.1:9099` |
-| `sing-box-edit-ksu-v1.3.0.zip` | Android KernelSU / APatch / Magisk (WebUI-X) | 纯静态 WebUI 模块，零后台进程 |
-| `sing-box-edit-portable-v1.3.0.zip` | Linux / macOS / Node.js 桌面 | 便携版（需 Node.js 18+） |
-| `sing-box-edit-web-static-v1.3.0.zip` | 任意浏览器 / 静态托管 | 纯离线静态页面，支持导入/转换各类配置与 `box.zip` |
+| `sb-edit-android-arm64-v1.7.0.zip` | **Android Root（box4 / KernelSU / Magisk / APatch）** | **推荐**：单文件 Go 二进制（免刷模块、免重启），含 `ctl.sh` 与 `install.sh` 一键安装并配置开机自启 |
+| `sing-box-edit-windows-amd64-v1.7.0.exe` | **Windows 桌面端（64 位）** | **推荐**：单文件零依赖（无需 Node.js），双击无黑窗自动打开 `http://127.0.0.1:9099` |
+| `sing-box-edit-ksu-v1.7.0.zip` | Android KernelSU / APatch / Magisk (WebUI-X) | 纯静态 WebUI 模块，零后台进程 |
+| `sing-box-edit-portable-v1.7.0.zip` | Linux / macOS / Node.js 桌面 | 便携版（需 Node.js 18+） |
+| `sing-box-edit-web-static-v1.7.0.zip` | 任意浏览器 / 静态托管 | 纯离线静态页面，支持导入/转换各类配置与 `box.zip` |
 
 ### Android Root 免模块一键安装
-1. 解压 `sb-edit-android-arm64-v1.3.0.zip` 到手机任意目录（如 `/sdcard/Download/sb-edit`）；
+1. 解压 `sb-edit-android-arm64-v1.7.0.zip` 到手机任意目录（如 `/sdcard/Download/sb-edit`）；
 2. 在 Root 终端执行：
    ```sh
    su -c 'sh /sdcard/Download/sb-edit/install.sh'
@@ -42,7 +53,7 @@
 3. 手机浏览器直接打开 **`http://127.0.0.1:9099`**。
 
 ### Windows 桌面使用
-- 将 `sing-box-edit-windows-amd64-v1.3.0.exe` 放进你的 `sing-box` 目录，双击即可无黑窗启动并打开 `http://127.0.0.1:9099`。
+- 将 `sing-box-edit-windows-amd64-v1.7.0.exe` 放进你的 `sing-box` 目录，双击即可无黑窗启动并打开 `http://127.0.0.1:9099`。
 
 ---
 

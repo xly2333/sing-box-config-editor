@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func controlUnixSvc(workDir, explicitBoxRoot, binName, action string) serviceResult {
+func controlUnixSvc(workDir, explicitBoxRoot, binName, action, cfgFile string) serviceResult {
 	br := detectBoxRoot(workDir, explicitBoxRoot)
 	svcScript := filepath.Join(br, "scripts", "box.service")
 	_, hasSvc := os.Stat(svcScript)
@@ -24,7 +24,7 @@ func controlUnixSvc(workDir, explicitBoxRoot, binName, action string) serviceRes
 	}
 
 	if action == "start" || action == "restart" {
-		if chk := checkDiskConfigBeforeStart(workDir, explicitBoxRoot); chk != nil && !chk.OK {
+		if chk := checkDiskConfigBeforeStart(workDir, explicitBoxRoot, cfgFile); chk != nil && !chk.OK {
 			return serviceResult{OK: false, Message: "sing-box check 未通过，已中止操作以防断网：\n" + chk.Output}
 		}
 	}

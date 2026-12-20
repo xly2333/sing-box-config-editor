@@ -1,16 +1,18 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPlatformBridge } from './adapters/bridge';
 import { analyzeConfig, parseProviderFile } from './core/analyzer';
 import { parseJsonc } from './core/jsonc';
 import {
   addUrltestExclude,
   applyAntiCheatShield,
+  fixDnsProxyFrontOrder,
   fixFakeipRouteOrder,
   fixShadowedRouteFinal,
   hoistAdsRejectRule,
   lockApiToLoopback,
   modernizeConfig114,
   preferAlidnsForCn,
+  removeDeadRouteOptions,
   syncBox4Inbound
 } from './core/presets';
 import { convertExternalConfigToSingBox, extractZipWorkspace } from './core/subConvert';
@@ -23,33 +25,42 @@ import type {
   ParsedProviderFile,
   PlatformBridge
 } from './core/types';
+import { useDialog } from './components/DialogProvider';
 import { OverviewTab } from './components/OverviewTab';
-import { RulesTab } from './components/RulesTab';
-import { ProvidersTab } from './components/ProvidersTab';
-import { FeaturesTab } from './components/FeaturesTab';
-import { CodeTab } from './components/CodeTab';
+
+const RulesTab = lazy(() => import('./components/RulesTab').then((m) => ({ default: m.RulesTab })));
+const ProvidersTab = lazy(() => import('./components/ProvidersTab').then((m) => ({ default: m.ProvidersTab })));
+const FeaturesTab = lazy(() => import('./components/FeaturesTab').then((m) => ({ default: m.FeaturesTab })));
+const CodeTab = lazy(() => import('./components/CodeTab').then((m) => ({ default: m.CodeTab })));
 
 type TabId = 'overview' | 'rules' | 'providers' | 'features' | 'code';
 
-const TABS: Array<{ id: TabId; label: string; icon: string }> = [
-  { id: 'overview', label: '总览', icon: '⚡' },
-  { id: 'rules', label: '分流', icon: '🔀' },
-  { id: 'providers', label: '节点/订阅', icon: '🌐' },
-  { id: 'features', label: '特性', icon: '🛡️' },
-  { id: 'code', label: '源码', icon: '{}' }
+const TABS: Array<{ id: TabId; label: string; labelEn: string; icon: string }> = [
+  { id: 'overview', label: '总览', labelEn: 'Overview', icon: '⚡' },
+  { id: 'rules', label: '分流', labelEn: 'Routing', icon: '🔀' },
+  { id: 'providers', label: '节点/订阅', labelEn: 'Proxies', icon: '🌐' },
+  { id: 'features', label: '特性', labelEn: 'Features', icon: '🛡️' },
+  { id: 'code', label: '源码', labelEn: 'Code', icon: '{}' }
 ];
 
+const MAX_HISTORY = 35;
+
 export const App: React.FC = () => {
+  const { confirm, prompt } = useDialog();
   const [bridge, setBridge] = useState<PlatformBridge | null>(null);
   const [env, setEnv] = useState<EnvInfo | null>(null);
   const [importedBox4, setImportedBox4] = useState<Box4ConfigInfo | null>(null);
   const [tab, setTab] = useState<TabId>('overview');
   const [theme, setTheme] = useState<'dark' | 'light'>(() => (localStorage.getItem('sb_theme') === 'light' ? 'light' : 'dark'));
+  const [lang, setLang] = useState<'zh' | 'en'>(() => (localStorage.getItem('sb_lang') === 'en' ? 'en' : 'zh'));
 
   const [activeConfigFile, setActiveConfigFile] = useState('config.json');
   const [configFiles, setConfigFiles] = useState<string[]>(['config.json']);
   const [savedConfig, setSavedConfig] = useState('');
-  const [rawConfig, setRawConfig] = useState('');
+  const [rawConfig, setRawConfigState] = useState('');
+  const [undoStack, setUndoStack] = useState<string[]>([]);
+  const [redoStack, setRedoStack] = useState<string[]>([]);
+
   const [localRuleSets, setLocalRuleSets] = useState<Record<string, any>>({});
   const [providerFiles, setProviderFiles] = useState<Record<string, ParsedProviderFile>>({});
   const [backups, setBackups] = useState<BackupEntry[]>([]);
@@ -57,6 +68,7 @@ export const App: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [draggingFile, setDraggingFile] = useState(false);
   const [checkResult, setCheckResult] = useState<CheckResult | null>(null);
   const [toast, setToast] = useState<{ msg: string; ok: boolean } | null>(null);
 
@@ -64,6 +76,41 @@ export const App: React.FC = () => {
   const activeConfigRef = useRef(activeConfigFile);
   activeConfigRef.current = activeConfigFile;
   const topImportRef = useRef<HTMLInputElement | null>(null);
+  const dragDepthRef = useRef(0);
+
+  const updateConfig = useCallback((updater: string | ((prev: string) => string)) => {
+    setRawConfigState((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      if (next === prev) return prev;
+      setUndoStack((u) => [...u.slice(-(MAX_HISTORY - 1)), prev]);
+      setRedoStack([]);
+      return next;
+    });
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    setUndoStack((u) => {
+      if (u.length === 0) return u;
+      const prevVal = u[u.length - 1];
+      setRawConfigState((cur) => {
+        setRedoStack((r) => [...r.slice(-(MAX_HISTORY - 1)), cur]);
+        return prevVal;
+      });
+      return u.slice(0, -1);
+    });
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    setRedoStack((r) => {
+      if (r.length === 0) return r;
+      const nextVal = r[r.length - 1];
+      setRawConfigState((cur) => {
+        setUndoStack((u) => [...u.slice(-(MAX_HISTORY - 1)), cur]);
+        return nextVal;
+      });
+      return r.slice(0, -1);
+    });
+  }, []);
 
   const notify = useCallback((msg: string, ok = true) => {
     setToast({ msg, ok });
@@ -156,7 +203,9 @@ export const App: React.FC = () => {
         notify(`未读取到 ${chosen}：${e?.message || e}`, false);
       }
       setSavedConfig(cfgText);
-      setRawConfig(cfgText);
+      setRawConfigState(cfgText);
+      setUndoStack([]);
+      setRedoStack([]);
       setCheckResult(null);
 
       await loadCompanionFiles(b, cfgText, envInfo.box4);
@@ -174,7 +223,7 @@ export const App: React.FC = () => {
       if (!alive) return;
       bridgeRef.current = b;
       setBridge(b);
-      loadWorkspace(b, false, 'config.json');
+      void loadWorkspace(b, false, 'config.json');
     });
     return () => { alive = false; };
   }, [loadWorkspace]);
@@ -183,6 +232,16 @@ export const App: React.FC = () => {
   const analysis = useMemo(() => analyzeConfig(rawConfig, activeBox4), [rawConfig, activeBox4]);
   const isDirty = savedConfig !== rawConfig;
   const errCount = analysis.issues.filter((i) => i.severity === 'error').length;
+
+  useEffect(() => {
+    if (!isDirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isDirty]);
 
   const handleRunCheck = useCallback(async () => {
     if (!bridge) return;
@@ -228,18 +287,30 @@ export const App: React.FC = () => {
     }
   }, [bridge, analysis.syntaxErrors.length, activeConfigFile, rawConfig, configFiles, notify]);
 
-  const saveKeyRef = useRef<() => void>(() => {});
-  saveKeyRef.current = () => {
-    if (isDirty && !saving && !loading) {
-      void handleSaveConfig();
-    }
+  const keyActionsRef = useRef({
+    save: () => {},
+    undo: () => {},
+    redo: () => {}
+  });
+  keyActionsRef.current = {
+    save: () => { if (isDirty && !saving && !loading) void handleSaveConfig(); },
+    undo: handleUndo,
+    redo: handleRedo
   };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      const inInput = tag === 'INPUT' || tag === 'TEXTAREA';
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        saveKeyRef.current();
+        keyActionsRef.current.save();
+      } else if (!inInput && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        keyActionsRef.current.undo();
+      } else if (!inInput && (e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) {
+        e.preventDefault();
+        keyActionsRef.current.redo();
       }
     };
     window.addEventListener('keydown', onKey);
@@ -248,8 +319,14 @@ export const App: React.FC = () => {
 
   const handleSwitchConfigFile = async (nextFile: string) => {
     if (!bridge || nextFile === activeConfigFile) return;
-    if (isDirty && !window.confirm(`当前 ${activeConfigFile} 有未保存修改，确定切换至 ${nextFile} 并放弃未保存草稿？`)) {
-      return;
+    if (isDirty) {
+      const ok = await confirm({
+        title: '放弃未保存草稿',
+        message: `当前 ${activeConfigFile} 有未保存修改，确定切换至 ${nextFile} 并放弃未保存草稿？`,
+        danger: true,
+        confirmLabel: '确认切换'
+      });
+      if (!ok) return;
     }
     await loadWorkspace(bridge, false, nextFile);
     notify(`已切换当前配置文件为 ${nextFile}`);
@@ -257,7 +334,11 @@ export const App: React.FC = () => {
 
   const handleSaveAsNewConfig = async () => {
     if (!bridge) return;
-    const input = window.prompt('另存为新配置文件名（位于当前工作目录）：', 'config.custom.json');
+    const input = await prompt({
+      title: '另存为新配置文件',
+      message: '请输入新配置文件名（保存在当前工作目录）：',
+      defaultValue: 'config.custom.json'
+    });
     if (!input || !input.trim()) return;
     let clean = input.trim().replace(/[/\\]/g, '_').replace(/\.\./g, '');
     if (!/\.(json|jsonc)$/i.test(clean) && !/^config\.json/i.test(clean)) {
@@ -302,7 +383,7 @@ export const App: React.FC = () => {
           const conv = convertExternalConfigToSingBox(rawPrimary, bundle.primaryConfig);
           const nextContent = conv.kind === 'invalid' ? rawPrimary : conv.content;
           setImportedBox4(bundle.box4);
-          setRawConfig(nextContent);
+          updateConfig(nextContent);
           await loadCompanionFiles(bridge, nextContent, bundle.box4, bundle.files);
           notify(`已从 ${file.name} 提取 ${bundle.primaryConfig} 到草稿区（含伴生规则集/订阅快照预览，确认无误再点保存）`);
         }
@@ -315,7 +396,7 @@ export const App: React.FC = () => {
         notify(conv.error || `无法识别 ${file.name} 的配置格式`, false);
         return;
       }
-      setRawConfig(conv.content);
+      updateConfig(conv.content);
       if (conv.kind === 'converted') {
         notify(`已将 ${file.name}（${conv.format}，共 ${conv.nodeCount} 个节点）自动转换为 sing-box 标准配置草稿`);
       } else {
@@ -324,7 +405,7 @@ export const App: React.FC = () => {
     } catch (e: any) {
       notify(`导入失败: ${e?.message || e}`, false);
     }
-  }, [bridge, loadCompanionFiles, loadWorkspace, notify]);
+  }, [bridge, loadCompanionFiles, loadWorkspace, notify, updateConfig]);
 
   const handleSaveLocalRuleSet = async (tag: string, data: any) => {
     if (!bridge) return;
@@ -358,42 +439,50 @@ export const App: React.FC = () => {
   const handleQuickFix = async (fix: NonNullable<LintIssue['fixable']>) => {
     switch (fix) {
       case 'remove-shadow-route':
-        setRawConfig((prev) => fixShadowedRouteFinal(prev));
+        updateConfig((prev) => fixShadowedRouteFinal(prev));
         notify('已移除遮蔽 route.final 的无条件规则（请检查 Diff 后保存）');
         break;
       case 'enable-anticheat':
-        setRawConfig((prev) => applyAntiCheatShield(prev));
+        updateConfig((prev) => applyAntiCheatShield(prev));
         notify('已关闭 strict_route 与 find_process 开启反作弊护盾');
         break;
       case 'sync-box4-inbound':
         if (activeBox4) {
-          setRawConfig((prev) => syncBox4Inbound(prev, activeBox4));
+          updateConfig((prev) => syncBox4Inbound(prev, activeBox4));
           notify('已按 box4 配置对齐入站与端口');
         }
         break;
       case 'fix-fakeip-order':
-        setRawConfig((prev) => fixFakeipRouteOrder(prev));
+        updateConfig((prev) => fixFakeipRouteOrder(prev));
         notify('已将 FakeIP 路由规则下移至国内直连规则之后，避免抢跑截胡国内嗅探流量');
         break;
       case 'hoist-ads-reject':
-        setRawConfig((prev) => hoistAdsRejectRule(prev));
+        updateConfig((prev) => hoistAdsRejectRule(prev));
         notify('已将广告拦截规则上移至主分流规则前方');
         break;
       case 'add-urltest-exclude':
-        setRawConfig((prev) => addUrltestExclude(prev));
+        updateConfig((prev) => addUrltestExclude(prev));
         notify('已为全局自动测速组补齐官网/到期/剩余流量节点排除正则');
         break;
       case 'lock-api-loopback':
-        setRawConfig((prev) => lockApiToLoopback(prev));
+        updateConfig((prev) => lockApiToLoopback(prev));
         notify('已将免密 Clash API / 原生控制面板收敛绑定至本机 127.0.0.1');
         break;
       case 'prefer-alidns-cn':
-        setRawConfig((prev) => preferAlidnsForCn(prev));
+        updateConfig((prev) => preferAlidnsForCn(prev));
         notify('已将国内 cn 规则集 DNS 切换至 alidns-quic 规避 doh.pub 429 限流');
         break;
       case 'modernize-114':
-        setRawConfig((prev) => modernizeConfig114(prev));
-        notify('已自动迁移 1.12–1.14 废弃字段（sniff action / store_dns 等）');
+        updateConfig((prev) => modernizeConfig114(prev));
+        notify('已自动迁移 1.11–1.14 废弃字段（sniff action / store_dns 等）');
+        break;
+      case 'fix-dns-proxy-front':
+        updateConfig((prev) => fixDnsProxyFrontOrder(prev));
+        notify('已在国内 cn DNS 规则前前置代理规则集 FakeIP/远端解析，消除双栖域名跨国折返死锁');
+        break;
+      case 'remove-dead-route-options':
+        updateConfig((prev) => removeDeadRouteOptions(prev));
+        notify('已移除路由表末尾无效的 route-options 规则');
         break;
       case 'set-box4-core-mode':
         if (env?.box4 && bridge?.updateBox4Settings) {
@@ -421,7 +510,7 @@ export const App: React.FC = () => {
     if (!bridge) return;
     try {
       const content = await bridge.readBackup(name);
-      setRawConfig(content);
+      updateConfig(content);
       notify(`已将备份 ${name} 载入草稿，可先查看 Diff 再点保存`);
     } catch (e: any) {
       notify(`读取备份失败: ${e?.message || e}`, false);
@@ -435,20 +524,51 @@ export const App: React.FC = () => {
       : '浏览器离线模式';
 
   return (
-    <div className="app-shell">
+    <div
+      className="app-shell"
+      onDragEnter={(e) => {
+        if (e.dataTransfer.types.includes('Files')) {
+          e.preventDefault();
+          dragDepthRef.current++;
+          setDraggingFile(true);
+        }
+      }}
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes('Files')) e.preventDefault();
+      }}
+      onDragLeave={(e) => {
+        if (e.dataTransfer.types.includes('Files')) {
+          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+          if (dragDepthRef.current === 0) setDraggingFile(false);
+        }
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        dragDepthRef.current = 0;
+        setDraggingFile(false);
+        const f = e.dataTransfer.files?.[0];
+        if (f) void handleUniversalImport(f);
+      }}
+    >
+      {draggingFile && (
+        <div className="dropzone-overlay">
+          <div>📂 松开鼠标即可导入配置或压缩包</div>
+          <div className="muted">支持 sing-box JSONC / Clash·Mihomo YAML / Xray / SIP008 / Base64 / 分享链接 / box.zip</div>
+        </div>
+      )}
+
       <header className="topbar">
         <div className="topbar-brand">
           <span className="topbar-logo">SB</span>
-          <span className="topbar-title">sing-box 配置修改器</span>
-          <span className="badge badge-muted mono">v1.3.0</span>
+          <span className="topbar-title">{lang === 'en' ? 'sing-box Config Editor' : 'sing-box 配置修改器'}</span>
+          <span className="badge badge-muted mono">v1.7.0</span>
           <span className={`badge ${env?.adapter === 'ksu' ? 'badge-purple' : env?.adapter === 'http' ? 'badge-sky' : 'badge-amber'}`}>
             {envLabel}
           </span>
         </div>
         <div className="topbar-actions">
           <select
-            className="select mono"
-            style={{ width: 'auto', maxWidth: 190, padding: '4px 8px', fontSize: 12.5 }}
+            className="select mono topbar-select"
             title="切换当前工作目录下的配置文件"
             value={activeConfigFile}
             disabled={loading}
@@ -458,11 +578,17 @@ export const App: React.FC = () => {
               <option key={cf} value={cf}>{cf}</option>
             ))}
           </select>
-          <button className="btn btn-sm" title="将当前草稿另存为新配置文件" disabled={loading || saving} onClick={() => void handleSaveAsNewConfig()}>
-            另存
+          <button className="btn btn-sm" title="Undo (Ctrl+Z)" disabled={undoStack.length === 0} onClick={handleUndo}>
+            ↶
           </button>
-          <button className="btn btn-sm" title="导入 sing-box JSONC / Clash YAML / Xray JSON / Base64 / 分享链接 / box.zip" disabled={loading} onClick={() => topImportRef.current?.click()}>
-            导入
+          <button className="btn btn-sm" title="Redo (Ctrl+Y)" disabled={redoStack.length === 0} onClick={handleRedo}>
+            ↷
+          </button>
+          <button className="btn btn-sm" title="Save As" disabled={loading || saving} onClick={() => void handleSaveAsNewConfig()}>
+            {lang === 'en' ? 'Save As' : '另存'}
+          </button>
+          <button className="btn btn-sm" title="Import JSONC / Clash / Xray / SIP008 / Base64 / URI / box.zip" disabled={loading} onClick={() => topImportRef.current?.click()}>
+            {lang === 'en' ? 'Import' : '导入'}
           </button>
           <input
             ref={topImportRef}
@@ -475,15 +601,22 @@ export const App: React.FC = () => {
               e.target.value = '';
             }}
           />
+          <button
+            className="btn btn-sm mono"
+            title="切换中英导航 / Switch Language"
+            onClick={() => setLang((l) => { const nx = l === 'zh' ? 'en' : 'zh'; localStorage.setItem('sb_lang', nx); return nx; })}
+          >
+            {lang === 'zh' ? 'EN' : '中'}
+          </button>
           <button className="btn btn-sm" title="切换深浅主题" onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}>
             {theme === 'dark' ? '☀️' : '🌙'}
           </button>
-          {isDirty && <span className="badge badge-amber">未保存</span>}
+          {isDirty && <span className="badge badge-amber">{lang === 'en' ? 'Unsaved' : '未保存'}</span>}
           <button className="btn btn-sm" disabled={checking || loading} onClick={() => void handleRunCheck()}>
-            {checking ? '预检…' : '预检'}
+            {checking ? (lang === 'en' ? 'Checking…' : '预检…') : (lang === 'en' ? 'Check' : '预检')}
           </button>
           <button className="btn btn-sm btn-primary" disabled={saving || loading || !isDirty} onClick={() => void handleSaveConfig()}>
-            {saving ? '保存…' : '保存'}
+            {saving ? (lang === 'en' ? 'Saving…' : '保存…') : (lang === 'en' ? 'Save' : '保存')}
           </button>
         </div>
       </header>
@@ -498,8 +631,8 @@ export const App: React.FC = () => {
         <aside className="sidebar">
           {TABS.map((t) => (
             <button key={t.id} className={`nav-btn ${tab === t.id ? 'active' : ''}`} onClick={() => setTab(t.id)}>
-              <span>{t.icon}</span>
-              <span>{t.label}</span>
+              <span className="nav-icon">{t.icon}</span>
+              <span>{lang === 'en' ? t.labelEn : t.label}</span>
               {t.id === 'overview' && errCount > 0 && <span className="nav-badge">{errCount}</span>}
             </button>
           ))}
@@ -511,7 +644,7 @@ export const App: React.FC = () => {
               <div className="muted">正在探测运行环境并读取 sing-box 配置…</div>
             </div>
           ) : (
-            <>
+            <Suspense fallback={<div className="card"><div className="muted">正在加载模块视图…</div></div>}>
               {tab === 'overview' && (
                 <OverviewTab
                   bridge={bridge}
@@ -521,9 +654,16 @@ export const App: React.FC = () => {
                   rawConfig={rawConfig}
                   analysis={analysis}
                   onRefreshEnv={() => loadWorkspace(bridge, true)}
-                  onProfileActivated={(content) => { setSavedConfig(content); setRawConfig(content); void loadWorkspace(bridge, true); }}
+                  onProfileActivated={(content) => {
+                    setSavedConfig(content);
+                    setRawConfigState(content);
+                    setUndoStack([]);
+                    setRedoStack([]);
+                    void loadWorkspace(bridge, true);
+                  }}
                   onQuickFix={(f) => void handleQuickFix(f)}
                   onImportFile={handleUniversalImport}
+                  onNavigateTab={setTab}
                   onNotify={notify}
                 />
               )}
@@ -533,7 +673,7 @@ export const App: React.FC = () => {
                   analysis={analysis}
                   localRuleSets={localRuleSets}
                   onSaveLocalRuleSet={handleSaveLocalRuleSet}
-                  onUpdateConfig={setRawConfig}
+                  onUpdateConfig={updateConfig}
                   onNotify={notify}
                 />
               )}
@@ -544,7 +684,7 @@ export const App: React.FC = () => {
                   onProviderFetched={(tag, parsed) => setProviderFiles((prev) => ({ ...prev, [tag]: parsed }))}
                   analysis={analysis}
                   providerFiles={providerFiles}
-                  onUpdateConfig={setRawConfig}
+                  onUpdateConfig={updateConfig}
                   onSaveLocalProvider={handleSaveLocalProvider}
                   onNotify={notify}
                 />
@@ -557,7 +697,7 @@ export const App: React.FC = () => {
                   activeBox4={activeBox4}
                   analysis={analysis}
                   onRefreshEnv={() => loadWorkspace(bridge, true)}
-                  onUpdateConfig={setRawConfig}
+                  onUpdateConfig={updateConfig}
                   onNotify={notify}
                 />
               )}
@@ -570,8 +710,8 @@ export const App: React.FC = () => {
                   checkResult={checkResult}
                   checking={checking}
                   backups={backups}
-                  onUpdateConfig={setRawConfig}
-                  onResetDraft={() => { setRawConfig(savedConfig); notify('已恢复到磁盘已保存版本'); }}
+                  onUpdateConfig={updateConfig}
+                  onResetDraft={() => { updateConfig(savedConfig); notify('已恢复到磁盘已保存版本'); }}
                   onRunCheck={handleRunCheck}
                   onImportFile={handleUniversalImport}
                   onLoadBackups={async () => setBackups(await bridge.listBackups())}
@@ -579,7 +719,7 @@ export const App: React.FC = () => {
                   onNotify={notify}
                 />
               )}
-            </>
+            </Suspense>
           )}
         </main>
       </div>
@@ -587,8 +727,8 @@ export const App: React.FC = () => {
       <nav className="bottom-nav">
         {TABS.map((t) => (
           <button key={t.id} className={`nav-btn ${tab === t.id ? 'active' : ''}`} onClick={() => setTab(t.id)}>
-            <span style={{ fontSize: 17 }}>{t.icon}</span>
-            <span>{t.label}</span>
+            <span className="nav-icon">{t.icon}</span>
+            <span>{lang === 'en' ? t.labelEn : t.label}</span>
             {t.id === 'overview' && errCount > 0 && <span className="nav-badge">{errCount}</span>}
           </button>
         ))}

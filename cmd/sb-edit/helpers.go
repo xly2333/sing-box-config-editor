@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-var appVersion = "v1.3.0"
+var appVersion = "v1.7.0"
 
 type appState struct {
 	mu              sync.RWMutex
@@ -118,6 +118,9 @@ func sendJSON(w http.ResponseWriter, status int, v any) {
 	b, _ := json.Marshal(v)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.WriteHeader(status)
 	_, _ = w.Write(b)
 }
@@ -185,7 +188,15 @@ func readTailLines(filePath string, tailCount int) string {
 	return strings.Join(lines, "\n")
 }
 
+func normalizeLFBytes(data []byte) []byte {
+	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
+	data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+	data = bytes.ReplaceAll(data, []byte("\r"), []byte("\n"))
+	return data
+}
+
 func atomicWritePreservingMeta(targetPath string, data []byte) error {
+	data = normalizeLFBytes(data)
 	own := captureFileOwnership(targetPath)
 	if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
 		return err

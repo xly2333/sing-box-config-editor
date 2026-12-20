@@ -19,6 +19,8 @@ interface Props {
   onNotify: (msg: string, ok?: boolean) => void;
 }
 
+const LINE_HEIGHT_PX = 19;
+
 export const CodeTab: React.FC<Props> = ({
   activeConfigFile,
   savedConfig,
@@ -36,11 +38,93 @@ export const CodeTab: React.FC<Props> = ({
   onNotify
 }) => {
   const [view, setView] = useState<'edit' | 'diff'>('edit');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [matchCursor, setMatchCursor] = useState(0);
+  const [jumpLineInput, setJumpLineInput] = useState('');
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const editorRef = useRef<HTMLTextAreaElement | null>(null);
+  const gutterRef = useRef<HTMLDivElement | null>(null);
 
   const isDirty = savedConfig !== rawConfig;
   const diffLines = useMemo(() => (view === 'diff' ? computeLineDiff(savedConfig, rawConfig, 3) : []), [view, savedConfig, rawConfig]);
   const lineCount = useMemo(() => rawConfig.split('\n').length, [rawConfig]);
+  const gutterText = useMemo(() => Array.from({ length: lineCount }, (_, i) => i + 1).join('\n'), [lineCount]);
+
+  const searchMatches = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [] as number[];
+    const low = rawConfig.toLowerCase();
+    const out: number[] = [];
+    let pos = 0;
+    while (pos < low.length) {
+      const hit = low.indexOf(q, pos);
+      if (hit === -1) break;
+      out.push(hit);
+      pos = hit + Math.max(1, q.length);
+      if (out.length >= 500) break;
+    }
+    return out;
+  }, [rawConfig, searchQuery]);
+
+  const focusOffsetRange = (startOffset: number, endOffset: number) => {
+    const lineNum = rawConfig.slice(0, startOffset).split('\n').length;
+    setView('edit');
+    requestAnimationFrame(() => {
+      const el = editorRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(startOffset, endOffset);
+      const nextTop = Math.max(0, (lineNum - 5) * LINE_HEIGHT_PX);
+      el.scrollTop = nextTop;
+      if (gutterRef.current) gutterRef.current.scrollTop = nextTop;
+    });
+  };
+
+  const jumpToLine = (targetLine: number) => {
+    const lines = rawConfig.split('\n');
+    const clamped = Math.max(1, Math.min(targetLine, lines.length));
+    let offset = 0;
+    for (let i = 0; i < clamped - 1; i++) {
+      offset += lines[i].length + 1;
+    }
+    focusOffsetRange(offset, offset + lines[clamped - 1].length);
+  };
+
+  const stepSearch = (delta: number) => {
+    if (searchMatches.length === 0) return;
+    const nextIdx = (matchCursor + delta + searchMatches.length) % searchMatches.length;
+    setMatchCursor(nextIdx);
+    const start = searchMatches[nextIdx];
+    focusOffsetRange(start, start + searchQuery.trim().length);
+  };
+
+  const handleEditorKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const el = e.currentTarget;
+      const start = el.selectionStart;
+      const end = el.selectionEnd;
+      if (e.shiftKey) {
+        const lineStart = rawConfig.lastIndexOf('\n', start - 1) + 1;
+        if (rawConfig.slice(lineStart, lineStart + 2) === '  ') {
+          const next = rawConfig.slice(0, lineStart) + rawConfig.slice(lineStart + 2);
+          onUpdateConfig(next);
+          requestAnimationFrame(() => {
+            el.selectionStart = Math.max(lineStart, start - 2);
+            el.selectionEnd = Math.max(lineStart, end - 2);
+          });
+        }
+      } else {
+        const next = rawConfig.slice(0, start) + '  ' + rawConfig.slice(end);
+        onUpdateConfig(next);
+        requestAnimationFrame(() => {
+          el.selectionStart = start + 2;
+          el.selectionEnd = start + 2;
+        });
+      }
+    }
+  };
 
   const handleExport = () => {
     const blob = new Blob([rawConfig], { type: 'application/json;charset=utf-8' });
@@ -78,28 +162,73 @@ export const CodeTab: React.FC<Props> = ({
           </div>
         </div>
 
-        <div className="row">
-          <button className="btn btn-sm btn-primary" disabled={checking} onClick={() => void onRunCheck()}>
-            {checking ? '预检中…' : '运行 sing-box check'}
-          </button>
-          <button className="btn btn-sm" disabled={!isDirty} onClick={onResetDraft}>撤销未保存改动</button>
-          <button className="btn btn-sm" onClick={() => fileInputRef.current?.click()}>
-            导入配置 / Clash / Xray / box.zip
-          </button>
-          <button className="btn btn-sm" onClick={handleExport}>导出 {activeConfigFile}</button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".json,.jsonc,.yaml,.yml,.txt,.conf,.zip"
-            style={{ display: 'none' }}
-            onChange={handleImportChange}
-          />
+        <div className="row-between">
+          <div className="row">
+            <button className="btn btn-sm btn-primary" disabled={checking} onClick={() => void onRunCheck()}>
+              {checking ? '预检中…' : '运行 sing-box check'}
+            </button>
+            <button className="btn btn-sm" disabled={!isDirty} onClick={onResetDraft}>撤销未保存改动</button>
+            <button className="btn btn-sm" onClick={() => fileInputRef.current?.click()}>
+              导入配置 / Clash / Xray / box.zip
+            </button>
+            <button className="btn btn-sm" onClick={handleExport}>导出 {activeConfigFile}</button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,.jsonc,.yaml,.yml,.txt,.conf,.zip"
+              style={{ display: 'none' }}
+              onChange={handleImportChange}
+            />
+          </div>
+
+          {view === 'edit' && (
+            <div className="row">
+              <input
+                className="input mono"
+                style={{ width: 165, padding: '4px 9px' }}
+                placeholder="搜索源码关键词…"
+                value={searchQuery}
+                onChange={(e) => { setSearchQuery(e.target.value); setMatchCursor(0); }}
+                onKeyDown={(e) => { if (e.key === 'Enter') stepSearch(e.shiftKey ? -1 : 1); }}
+              />
+              {searchQuery.trim() && (
+                <>
+                  <span className="badge badge-muted mono">
+                    {searchMatches.length ? `${Math.min(matchCursor + 1, searchMatches.length)}/${searchMatches.length}` : '0'}
+                  </span>
+                  <button className="btn btn-xs" disabled={!searchMatches.length} onClick={() => stepSearch(-1)}>↑</button>
+                  <button className="btn btn-xs" disabled={!searchMatches.length} onClick={() => stepSearch(1)}>↓</button>
+                </>
+              )}
+              <input
+                type="number"
+                className="input mono"
+                style={{ width: 84, padding: '4px 8px' }}
+                placeholder="行号"
+                value={jumpLineInput}
+                onChange={(e) => setJumpLineInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && Number(jumpLineInput) > 0) jumpToLine(Number(jumpLineInput));
+                }}
+              />
+              <button
+                className="btn btn-xs"
+                disabled={!(Number(jumpLineInput) > 0)}
+                onClick={() => jumpToLine(Number(jumpLineInput))}
+              >
+                跳行
+              </button>
+            </div>
+          )}
         </div>
 
         {analysis.syntaxErrors.length > 0 && (
           <div className="issue-item issue-error">
             {analysis.syntaxErrors.map((e, i) => (
-              <div key={i} className="mono">第 {e.line} 行 第 {e.col} 列：{e.message}</div>
+              <div key={i} className="row-between">
+                <span className="mono">第 {e.line} 行 第 {e.col} 列：{e.message}</span>
+                <button className="btn btn-xs btn-amber" onClick={() => jumpToLine(e.line)}>点击定位</button>
+              </div>
             ))}
           </div>
         )}
@@ -112,12 +241,22 @@ export const CodeTab: React.FC<Props> = ({
         )}
 
         {view === 'edit' ? (
-          <textarea
-            className="textarea code-editor"
-            spellCheck={false}
-            value={rawConfig}
-            onChange={(e) => onUpdateConfig(e.target.value)}
-          />
+          <div className="code-editor-wrap">
+            <div ref={gutterRef} className="code-gutter" aria-hidden="true">
+              {gutterText}
+            </div>
+            <textarea
+              ref={editorRef}
+              className="code-editor-area"
+              spellCheck={false}
+              value={rawConfig}
+              onKeyDown={handleEditorKeyDown}
+              onScroll={(e) => {
+                if (gutterRef.current) gutterRef.current.scrollTop = e.currentTarget.scrollTop;
+              }}
+              onChange={(e) => onUpdateConfig(e.target.value)}
+            />
+          </div>
         ) : (
           <div className="diff-view">
             {diffLines.length === 0 ? (

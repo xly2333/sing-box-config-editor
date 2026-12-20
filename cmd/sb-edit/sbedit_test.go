@@ -26,18 +26,30 @@ func TestResolveSafePathRejectsTraversal(t *testing.T) {
 	}
 }
 
-func TestAtomicWritePreservingMeta(t *testing.T) {
+func TestAtomicWritePreservingMetaStripsBOMAndCRLF(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "sub", "config.json")
-	if err := atomicWritePreservingMeta(target, []byte(`{"ok":true}`)); err != nil {
+	if err := atomicWritePreservingMeta(target, []byte("\xef\xbb\xbf{\r\n  \"ok\": true\r\n}\r\n")); err != nil {
 		t.Fatalf("first write failed: %v", err)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil || bytes.Contains(got, []byte("\r")) || bytes.HasPrefix(got, []byte{0xEF, 0xBB, 0xBF}) {
+		t.Fatalf("expected BOM-free pure LF output, got %q err=%v", string(got), err)
 	}
 	if err := atomicWritePreservingMeta(target, []byte(`{"ok":2}`)); err != nil {
 		t.Fatalf("overwrite failed: %v", err)
 	}
-	got, err := os.ReadFile(target)
-	if err != nil || string(got) != `{"ok":2}` {
-		t.Fatalf("unexpected content %q err=%v", string(got), err)
+	got2, _ := os.ReadFile(target)
+	if string(got2) != `{"ok":2}` {
+		t.Fatalf("unexpected content %q", string(got2))
+	}
+}
+
+func TestDetectLocalInboundProxy(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"inbounds":[{"type":"tun","tag":"tun-in"},{"type":"mixed","tag":"mixed-in","listen":"127.0.0.1","listen_port":7080}]}`), 0644)
+	if got := detectLocalInboundProxy(dir); got != "http://127.0.0.1:7080" {
+		t.Fatalf("expected http://127.0.0.1:7080, got %q", got)
 	}
 }
 
@@ -76,13 +88,11 @@ proxies:
 		t.Fatalf("clash transport/reality parse failed: tr=%v tls=%v", tr, tls)
 	}
 
-	// Base64 Clash YAML
 	fmCy, obsCy := convertSubBody(base64.StdEncoding.EncodeToString([]byte(clash)))
 	if fmCy != "base64-clash-yaml" || len(obsCy) != 2 {
 		t.Fatalf("expected base64-clash-yaml with 2 nodes, got %s %d", fmCy, len(obsCy))
 	}
 
-	// Xray JSON
 	xrayJSON := `{"outbounds":[{"tag":"xr-vless","protocol":"vless","settings":{"vnext":[{"address":"xr.example.com","port":443,"users":[{"id":"00000000-0000-0000-0000-000000000099","flow":"xtls-rprx-vision"}]}]},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"serverName":"www.apple.com","publicKey":"pk1","shortId":"01"}}},{"tag":"direct","protocol":"freedom"}]}`
 	fmXr, obsXr := convertSubBody(xrayJSON)
 	if fmXr != "xray-json" || len(obsXr) != 1 || obsXr[0]["tag"] != "xr-vless" {
@@ -115,7 +125,6 @@ func TestConfigsDiscoveryBox4CoreModeAndUpdateHandlers(t *testing.T) {
 
 	app := &appState{workDir: wd, explicitBoxRoot: boxRoot}
 
-	// Cross-origin POST must be blocked with 403
 	evilReq := httptest.NewRequest(http.MethodPost, "/api/profiles/save", bytes.NewBufferString(`{"name":"x","content":"{}"}`))
 	evilReq.Header.Set("Origin", "https://evil.example.com")
 	we := httptest.NewRecorder()
@@ -124,7 +133,6 @@ func TestConfigsDiscoveryBox4CoreModeAndUpdateHandlers(t *testing.T) {
 		t.Fatalf("expected 403 for cross-origin POST, got %d", we.Code)
 	}
 
-	// Config files discovery includes config.json & config.json23, skips .bak-*
 	cfReq := httptest.NewRequest(http.MethodGet, "/api/fs/configs", nil)
 	wCf := httptest.NewRecorder()
 	app.handleAPI(wCf, cfReq)
@@ -134,7 +142,6 @@ func TestConfigsDiscoveryBox4CoreModeAndUpdateHandlers(t *testing.T) {
 		t.Fatalf("unexpected discovered config files: %v", cfRes.Files)
 	}
 
-	// Update PROXY_MODE=3 via /api/box4/update and verify /api/env detects CORE method
 	updReq := httptest.NewRequest(http.MethodPost, "/api/box4/update", bytes.NewBufferString(`{"PROXY_MODE":3,"BLOCK_QUIC":true}`))
 	wUpd := httptest.NewRecorder()
 	app.handleAPI(wUpd, updReq)
@@ -152,7 +159,6 @@ func TestConfigsDiscoveryBox4CoreModeAndUpdateHandlers(t *testing.T) {
 		t.Fatalf("expected CORE mode after PROXY_MODE=3 update, got %v", b4Map)
 	}
 
-	// CGNAT split fix
 	fixReq := httptest.NewRequest(http.MethodPost, "/api/box4/fix-cgnat", nil)
 	w3 := httptest.NewRecorder()
 	app.handleAPI(w3, fixReq)

@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useDialog } from './DialogProvider';
 import { ProfilesCard } from './ProfilesCard';
+import { TopologyCard } from './TopologyCard';
 import type { Box4ConfigInfo, ConfigAnalysis, EnvInfo, LintIssue, LogResult, PlatformBridge } from '../core/types';
 
 interface Props {
@@ -13,6 +15,7 @@ interface Props {
   onRefreshEnv: () => Promise<void>;
   onQuickFix: (fix: NonNullable<LintIssue['fixable']>) => void;
   onImportFile: (file: File) => Promise<void>;
+  onNavigateTab?: (tab: 'overview' | 'rules' | 'providers' | 'features' | 'code') => void;
   onNotify: (msg: string, ok?: boolean) => void;
 }
 
@@ -27,8 +30,10 @@ export const OverviewTab: React.FC<Props> = ({
   onProfileActivated,
   onQuickFix,
   onImportFile,
+  onNavigateTab,
   onNotify
 }) => {
+  const { confirm } = useDialog();
   const [workDirInput, setWorkDirInput] = useState(env?.workDir || '');
   const [svcBusy, setSvcBusy] = useState(false);
   const [svcMsg, setSvcMsg] = useState('');
@@ -56,10 +61,18 @@ export const OverviewTab: React.FC<Props> = ({
   };
 
   const runService = async (action: 'start' | 'stop' | 'restart' | 'status' | 'recover') => {
-    if (action === 'recover' && !window.confirm('确认执行「紧急恢复网络」？\n将立即撤回透明代理规则（或清理 Windows NRPT）并停止 sing-box 内核以恢复直连。')) return;
+    if (action === 'recover') {
+      const ok = await confirm({
+        title: '紧急恢复直连网络',
+        message: '确认执行「紧急恢复网络」？\n将立即撤回透明代理规则（或清理 Windows NRPT）并停止 sing-box 内核以恢复直连。',
+        danger: true,
+        confirmLabel: '立即恢复直连'
+      });
+      if (!ok) return;
+    }
     setSvcBusy(true);
     try {
-      const r = await bridge.controlService(action);
+      const r = await bridge.controlService(action, activeConfigFile);
       setSvcMsg(r.message);
       onNotify(r.message, r.ok);
       await onRefreshEnv();
@@ -127,7 +140,7 @@ export const OverviewTab: React.FC<Props> = ({
         <div className="grid-3">
           <div className="stat-box">
             <span className="stat-label">当前编辑文件 / 平台</span>
-            <span className="stat-value" style={{ fontSize: 13 }}>
+            <span className="stat-value">
               <span className="mono">{activeConfigFile}</span> ·{' '}
               {env?.adapter === 'ksu'
                 ? 'KernelSU WebUI'
@@ -138,20 +151,20 @@ export const OverviewTab: React.FC<Props> = ({
           </div>
           <div className="stat-box">
             <span className="stat-label">内核版本</span>
-            <span className="stat-value mono" style={{ fontSize: 13 }}>
+            <span className="stat-value mono">
               {env?.coreVersion || '未检测到 sing-box'}
             </span>
           </div>
           <div className="stat-box">
             <span className="stat-label">配置摘要</span>
-            <span className="stat-value" style={{ fontSize: 13 }}>
-              {analysis.outboundTags.length} 出站（{analysis.inlineNodes.length} 内联节点）· {analysis.expandedRuleSets.length} 规则集 · {analysis.providerTags.length} 订阅
+            <span className="stat-value">
+              {analysis.outboundTags.length} 出站（{analysis.inlineNodes.length} 内联）· {analysis.expandedRuleSets.length} 规则集 · {analysis.providerTags.length} 订阅
             </span>
           </div>
         </div>
 
         {activeBox4 && (
-          <div className="stat-box" style={{ borderColor: 'rgba(167,139,250,0.4)' }}>
+          <div className="stat-box">
             <div className="row-between">
               <span className="badge badge-purple">
                 已检测到 {activeBox4.variant === 'box4magisk' ? 'box4magisk' : 'Box for Root'}
@@ -159,8 +172,11 @@ export const OverviewTab: React.FC<Props> = ({
               </span>
               <span className="muted mono">{activeBox4.configFile}</span>
             </div>
-            <div className="row" style={{ marginTop: 6 }}>
-              <span className="badge badge-sky">方式: {activeBox4.proxyMethod}{activeBox4.rawProxyModeNum !== undefined && activeBox4.rawProxyModeNum !== null ? ` (MODE=${activeBox4.rawProxyModeNum})` : ''}</span>
+            <div className="row">
+              <span className="badge badge-sky">
+                方式: {activeBox4.proxyMethod}
+                {activeBox4.rawProxyModeNum !== undefined && activeBox4.rawProxyModeNum !== null ? ` (MODE=${activeBox4.rawProxyModeNum})` : ''}
+              </span>
               <span className="badge badge-muted">分应用: {activeBox4.proxyMode}</span>
               {activeBox4.tproxyPort && <span className="badge badge-emerald">TPROXY: {activeBox4.tproxyPort}</span>}
               {activeBox4.redirPort && <span className="badge badge-muted">REDIR: {activeBox4.redirPort}</span>}
@@ -196,8 +212,7 @@ export const OverviewTab: React.FC<Props> = ({
             <label>sing-box 工作目录（包含 config.json 与 source/）</label>
             <div className="row">
               <input
-                className="input mono"
-                style={{ flex: 1, minWidth: 200 }}
+                className="input mono flex-1"
                 value={workDirInput}
                 onChange={(e) => setWorkDirInput(e.target.value)}
               />
@@ -206,6 +221,8 @@ export const OverviewTab: React.FC<Props> = ({
           </div>
         )}
       </div>
+
+      {onNavigateTab && <TopologyCard analysis={analysis} onNavigate={onNavigateTab} />}
 
       <ProfilesCard
         bridge={bridge}
@@ -217,7 +234,7 @@ export const OverviewTab: React.FC<Props> = ({
 
       <div className="card">
         <div className="card-header">
-          <h2 className="card-title">配置深度体检（通用 1.11–1.15 / xireiki / Box4）</h2>
+          <h2 className="card-title">配置深度体检（通用 1.11–1.15 / xireiki / Box4 · 12 项规则）</h2>
           <div className="row">
             <span className={`badge ${errCount ? 'badge-rose' : 'badge-emerald'}`}>{errCount} 错误</span>
             <span className={`badge ${warnCount ? 'badge-amber' : 'badge-muted'}`}>{warnCount} 警告</span>
@@ -225,15 +242,15 @@ export const OverviewTab: React.FC<Props> = ({
         </div>
 
         {analysis.issues.length === 0 ? (
-          <div className="stat-box" style={{ borderColor: 'rgba(52,211,153,0.4)' }}>
-            <span style={{ color: 'var(--emerald)', fontWeight: 600 }}>全部体检项通过</span>
-            <span className="muted">引用完整性、路由顺序、DNS 限流防护、面板暴露面、反作弊与入站对齐均无异常。</span>
+          <div className="issue-item issue-info">
+            <strong>✅ 全部体检项通过</strong>
+            <span className="muted">引用完整性、路由顺序、DNS 跨层防折返、限流防护、面板暴露面、反作弊与入站对齐均无异常。</span>
           </div>
         ) : (
           analysis.issues.map((issue) => (
             <div key={issue.id} className={`issue-item issue-${issue.severity}`}>
               <div className="row-between">
-                <strong style={{ fontSize: 13.5 }}>
+                <strong>
                   {issue.severity === 'error' ? '❌ ' : issue.severity === 'warning' ? '⚠️ ' : 'ℹ️ '}
                   {issue.title}
                 </strong>
@@ -255,8 +272,7 @@ export const OverviewTab: React.FC<Props> = ({
           <div className="row">
             {logs?.available && logs.available.length > 1 && (
               <select
-                className="select"
-                style={{ width: 'auto' }}
+                className="select w-auto input-compact"
                 value={logFile}
                 onChange={(e) => { setLogFile(e.target.value); void fetchLogs(e.target.value); }}
               >

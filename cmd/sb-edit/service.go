@@ -93,7 +93,7 @@ func runSingBoxCheck(workDir, explicitBoxRoot, content string) checkResult {
 		return checkResult{OK: false, Skipped: true, Output: "未找到 sing-box 可执行文件，跳过内核预检。"}
 	}
 	tmpPath := filepath.Join(workDir, fmt.Sprintf(".config.check.%d.tmp.json", time.Now().UnixNano()))
-	if err := os.WriteFile(tmpPath, []byte(content), 0644); err != nil {
+	if err := os.WriteFile(tmpPath, normalizeLFBytes([]byte(content)), 0644); err != nil {
 		return checkResult{OK: false, Output: "写入临时预检文件失败: " + err.Error()}
 	}
 	defer os.Remove(tmpPath)
@@ -111,8 +111,15 @@ func runSingBoxCheck(workDir, explicitBoxRoot, content string) checkResult {
 	return checkResult{OK: true, Output: out}
 }
 
-func checkDiskConfigBeforeStart(workDir, explicitBoxRoot string) *checkResult {
-	cfgPath := filepath.Join(workDir, "config.json")
+func checkDiskConfigBeforeStart(workDir, explicitBoxRoot, configFile string) *checkResult {
+	rel := strings.TrimSpace(configFile)
+	if rel == "" {
+		rel = "config.json"
+	}
+	cfgPath, err := resolveSafePath(workDir, rel)
+	if err != nil {
+		return &checkResult{OK: false, Output: err.Error()}
+	}
 	b, err := os.ReadFile(cfgPath)
 	if err != nil {
 		return nil

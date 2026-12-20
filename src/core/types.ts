@@ -111,7 +111,7 @@ export interface PlatformBridge {
   checkConfig(content: string): Promise<CheckResult>;
   listBackups(): Promise<BackupEntry[]>;
   readBackup(name: string): Promise<string>;
-  controlService(action: ServiceAction): Promise<ServiceResult>;
+  controlService(action: ServiceAction, configFile?: string): Promise<ServiceResult>;
   readLogs(rel?: string, tail?: number): Promise<LogResult>;
   fetchSubscription?(opts: { url: string; savePath?: string; tag?: string; proxyUrl?: string }): Promise<SubFetchResult>;
   listProfiles?(): Promise<ProfileEntry[]>;
@@ -138,7 +138,9 @@ export type LintFixAction =
   | 'lock-api-loopback'
   | 'prefer-alidns-cn'
   | 'modernize-114'
-  | 'set-box4-core-mode';
+  | 'set-box4-core-mode'
+  | 'fix-dns-proxy-front'
+  | 'remove-dead-route-options';
 
 export interface LintIssue {
   id: string;
@@ -193,11 +195,12 @@ export interface TraceStep {
 
 export interface ConfigAnalysis {
   parsed: Record<string, any> | null;
-  syntaxErrors: Array<{ line: number; col: number; message: string }>;
+  syntaxErrors: Array<{ line: number; col: number; offset?: number; message: string }>;
   expandedRuleSets: ExpandedRuleSet[];
   outboundTags: string[];
   inlineNodes: ProviderNode[];
   primaryProxyTag: string | null;
+  localProxyUrl: string | null;
   directTags: string[];
   dnsServerTags: string[];
   providerTags: string[];

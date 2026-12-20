@@ -1,3 +1,4 @@
+import { normalizeUtf8Lf } from '../core/jsonc';
 import type {
   BackupEntry,
   Box4ExtraInfo,
@@ -61,14 +62,14 @@ export class HttpBridge implements PlatformBridge {
   ): Promise<WriteResult> {
     return reqJson<WriteResult>('/api/fs/write', {
       method: 'POST',
-      body: JSON.stringify({ rel, content, ...opts })
+      body: JSON.stringify({ rel, content: normalizeUtf8Lf(content), ...opts })
     });
   }
 
   async checkConfig(content: string): Promise<CheckResult> {
     return reqJson<CheckResult>('/api/core/check', {
       method: 'POST',
-      body: JSON.stringify({ content })
+      body: JSON.stringify({ content: normalizeUtf8Lf(content) })
     });
   }
 
@@ -82,10 +83,10 @@ export class HttpBridge implements PlatformBridge {
     return data.content;
   }
 
-  async controlService(action: ServiceAction): Promise<ServiceResult> {
+  async controlService(action: ServiceAction, configFile?: string): Promise<ServiceResult> {
     return reqJson<ServiceResult>('/api/service', {
       method: 'POST',
-      body: JSON.stringify({ action })
+      body: JSON.stringify({ action, configFile })
     });
   }
 
@@ -105,7 +106,7 @@ export class HttpBridge implements PlatformBridge {
   }
 
   async saveProfile(name: string, content: string): Promise<{ ok: boolean; name: string }> {
-    return reqJson('/api/profiles/save', { method: 'POST', body: JSON.stringify({ name, content }) });
+    return reqJson('/api/profiles/save', { method: 'POST', body: JSON.stringify({ name, content: normalizeUtf8Lf(content) }) });
   }
 
   async activateProfile(name: string, targetConfig = 'config.json'): Promise<{ ok: boolean; name?: string; content?: string; check?: CheckResult; error?: string }> {

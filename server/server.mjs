@@ -1,3 +1,6 @@
+import net from 'node:net';
+import tls from 'node:tls';
+import https from 'node:https';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,7 +12,7 @@ const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const DIST_DIR = path.join(PROJECT_ROOT, 'dist');
-const APP_VERSION = 'v1.3.0';
+const APP_VERSION = 'v1.7.0';
 
 function parseArgs(argv) {
   const out = { port: 9099, host: '127.0.0.1', dir: process.env.SINGBOX_DIR || '', boxRoot: process.env.BOX4_ROOT || process.env.BOX_ROOT || '' };
@@ -183,14 +186,27 @@ function resolveSafePath(rel) {
   return full;
 }
 
+function normalizeLF(text) {
+  return String(text ?? '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+}
+
 function atomicWrite(targetPath, content) {
+  const clean = normalizeLF(content);
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-  let mode = 0o644;
+  let mode = 0o644, uid = null, gid = null;
   try {
-    if (fs.existsSync(targetPath)) mode = fs.statSync(targetPath).mode;
+    if (fs.existsSync(targetPath)) {
+      const st = fs.statSync(targetPath);
+      mode = st.mode;
+      uid = st.uid;
+      gid = st.gid;
+    }
   } catch { /* ignore */ }
   const tmp = `${targetPath}.write.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, content, { encoding: 'utf8', mode });
+  fs.writeFileSync(tmp, clean, { encoding: 'utf8', mode });
+  if (!isWindows() && uid !== null && gid !== null) {
+    try { fs.chownSync(tmp, uid, gid); } catch { /* ignore */ }
+  }
   try {
     fs.renameSync(tmp, targetPath);
   } catch {
@@ -277,19 +293,22 @@ async function isSingBoxRunning() {
   }
 }
 
-async function controlService(rawAction) {
+async function controlService(rawAction, configFile = 'config.json') {
   const action = rawAction === 'emergency-recover' ? 'recover' : rawAction;
   const startVbs = path.join(currentWorkDir, 'sing-box.start.vbs');
   const stopVbs = path.join(currentWorkDir, 'sing-box.stop.vbs');
   const bin = findSingBoxBin(currentWorkDir);
+  const targetRel = String(configFile || 'config.json').trim() || 'config.json';
+  let targetFull = path.join(currentWorkDir, 'config.json');
+  try { targetFull = resolveSafePath(targetRel); } catch { /* fallback */ }
 
   if (action === 'status') {
     const running = await isSingBoxRunning();
     return { ok: true, running, message: running ? 'sing-box 运行中' : 'sing-box 未运行' };
   }
 
-  if ((action === 'start' || action === 'restart') && fs.existsSync(path.join(currentWorkDir, 'config.json'))) {
-    const chk = await runSingBoxCheck(fs.readFileSync(path.join(currentWorkDir, 'config.json'), 'utf8'));
+  if ((action === 'start' || action === 'restart') && fs.existsSync(targetFull)) {
+    const chk = await runSingBoxCheck(fs.readFileSync(targetFull, 'utf8'));
     if (!chk.ok && !chk.skipped) {
       return { ok: false, message: `sing-box check 未通过，已中止：\n${chk.output}` };
     }
@@ -297,13 +316,13 @@ async function controlService(rawAction) {
 
   if (isWindows()) {
     if (action === 'start') {
-      if (fs.existsSync(startVbs)) {
+      if (fs.existsSync(startVbs) && targetRel === 'config.json') {
         const child = spawn('wscript.exe', [startVbs], { cwd: currentWorkDir, detached: true, stdio: 'ignore', windowsHide: true });
         child.unref();
         return { ok: true, message: '已调用 sing-box.start.vbs（含 NRPT 防泄漏规则）启动' };
       }
       if (!bin) return { ok: false, message: '未找到 sing-box.exe' };
-      const child = spawn(bin, ['run', '-D', currentWorkDir, '-c', path.join(currentWorkDir, 'config.json')], {
+      const child = spawn(bin, ['run', '-D', currentWorkDir, '-c', targetFull], {
         cwd: currentWorkDir, detached: true, stdio: 'ignore', windowsHide: true
       });
       child.unref();
@@ -326,10 +345,45 @@ async function controlService(rawAction) {
         });
         await new Promise((r) => setTimeout(r, 2500));
       }
-      return controlService('start');
+      return controlService('start', targetRel);
     }
   }
 
+  const boxRoot = resolveBoxRoot(currentWorkDir);
+  const svcScript = boxRoot ? path.join(boxRoot, 'scripts', 'box.service') : '';
+  if (!isWindows() && svcScript && fs.existsSync(svcScript)) {
+    const shBin = fs.existsSync('/system/bin/sh') ? '/system/bin/sh' : 'sh';
+    const tpScript = path.join(boxRoot, 'scripts', 'box.tproxy');
+    const iptScript = path.join(boxRoot, 'scripts', 'box.iptables');
+    const runSh = async (script, arg) => {
+      try {
+        const { stdout, stderr } = await execFileAsync(shBin, [script, arg], { cwd: path.dirname(script), timeout: 30000 });
+        return [stdout, stderr].filter(Boolean).join('\n').trim();
+      } catch (e) {
+        return [e.stdout, e.stderr, e.message].filter(Boolean).join('\n').trim();
+      }
+    };
+    const logs = [];
+    if (action === 'start') {
+      logs.push(await runSh(svcScript, 'start'));
+      if (fs.existsSync(tpScript)) logs.push(await runSh(tpScript, 'start'));
+      else if (fs.existsSync(iptScript)) logs.push(await runSh(iptScript, 'enable'));
+    } else if (action === 'stop' || action === 'recover') {
+      if (fs.existsSync(tpScript)) logs.push(await runSh(tpScript, 'stop'));
+      if (fs.existsSync(iptScript)) logs.push(await runSh(iptScript, 'disable'));
+      logs.push(await runSh(svcScript, 'stop'));
+    } else if (action === 'restart') {
+      if (fs.existsSync(tpScript)) logs.push(await runSh(tpScript, 'stop'));
+      else if (fs.existsSync(iptScript)) logs.push(await runSh(iptScript, 'disable'));
+      logs.push(await runSh(svcScript, 'stop'));
+      await new Promise((r) => setTimeout(r, 1000));
+      logs.push(await runSh(svcScript, 'start'));
+      if (fs.existsSync(tpScript)) logs.push(await runSh(tpScript, 'start'));
+      else if (fs.existsSync(iptScript)) logs.push(await runSh(iptScript, 'enable'));
+    }
+    const running = await isSingBoxRunning();
+    return { ok: true, running, message: logs.filter(Boolean).join('\n') || `box4 ${action} 完成` };
+  }
   return { ok: false, message: `当前平台暂未配置自动 ${action}，请在终端或服务管理器操作。` };
 }
 
@@ -647,6 +701,100 @@ function parseXrayJSON(obj) {
   return out;
 }
 
+function detectLocalInboundProxy(workDir) {
+  try {
+    const raw = fs.readFileSync(path.join(workDir, 'config.json'), 'utf8');
+    const re = /"type"\s*:\s*"(mixed|http)"[^}]*?"listen_port"\s*:\s*(\d+)/gs;
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+      return `http://127.0.0.1:${m[2]}`;
+    }
+  } catch { /* ignore */ }
+  return '';
+}
+
+function fetchViaHttpProxy(targetUrl, proxyUrl, timeoutMs = 25000) {
+  return new Promise((resolve, reject) => {
+    const tu = new URL(targetUrl);
+    const pu = new URL(proxyUrl);
+    const proxyPort = Number(pu.port) || 8080;
+    const proxyHost = pu.hostname || '127.0.0.1';
+
+    if (tu.protocol === 'http:') {
+      const req = http.request({
+        host: proxyHost,
+        port: proxyPort,
+        method: 'GET',
+        path: targetUrl,
+        headers: { Host: tu.host, 'User-Agent': 'sing-box/1.15.0 (sb-edit)' },
+        timeout: timeoutMs
+      }, (resp) => {
+        const chunks = [];
+        resp.on('data', (c) => chunks.push(c));
+        resp.on('end', () => resolve({ status: resp.statusCode || 502, headers: resp.headers, text: Buffer.concat(chunks).toString('utf8') }));
+      });
+      req.on('timeout', () => { req.destroy(new Error('Proxy request timeout')); });
+      req.on('error', reject);
+      req.end();
+      return;
+    }
+
+    const connectReq = http.request({
+      host: proxyHost,
+      port: proxyPort,
+      method: 'CONNECT',
+      path: `${tu.hostname}:${tu.port || 443}`,
+      timeout: timeoutMs
+    });
+    connectReq.on('connect', (res, socket) => {
+      if (res.statusCode !== 200) {
+        socket.destroy();
+        reject(new Error(`Proxy CONNECT HTTP ${res.statusCode}`));
+        return;
+      }
+      const tlsSock = tls.connect({ socket, servername: tu.hostname });
+      const req = https.request({
+        hostname: tu.hostname,
+        port: tu.port || 443,
+        path: tu.pathname + tu.search,
+        method: 'GET',
+        headers: { Host: tu.host, 'User-Agent': 'sing-box/1.15.0 (sb-edit)' },
+        createConnection: () => tlsSock,
+        timeout: timeoutMs
+      }, (resp) => {
+        const chunks = [];
+        resp.on('data', (c) => chunks.push(c));
+        resp.on('end', () => resolve({ status: resp.statusCode || 502, headers: resp.headers, text: Buffer.concat(chunks).toString('utf8') }));
+      });
+      req.on('timeout', () => { req.destroy(new Error('HTTPS proxy timeout')); });
+      req.on('error', reject);
+      req.end();
+    });
+    connectReq.on('timeout', () => { connectReq.destroy(new Error('Proxy CONNECT timeout')); });
+    connectReq.on('error', reject);
+    connectReq.end();
+  });
+}
+
+async function fetchSubWithFallback(targetUrl, rawProxyUrl) {
+  let ps = String(rawProxyUrl || '').trim();
+  const autoProxy = detectLocalInboundProxy(currentWorkDir);
+  if (ps.toLowerCase() === 'auto') ps = autoProxy;
+
+  if (ps && ps.startsWith('http://')) {
+    return fetchViaHttpProxy(targetUrl, ps, 25000);
+  }
+  try {
+    const resp = await fetch(targetUrl, { headers: { 'User-Agent': 'sing-box/1.15.0 (sb-edit)' }, signal: AbortSignal.timeout(25000) });
+    return { status: resp.status, headers: { 'subscription-userinfo': resp.headers.get('subscription-userinfo') || '' }, text: await resp.text() };
+  } catch (err) {
+    if (!ps && autoProxy && (await isSingBoxRunning())) {
+      return fetchViaHttpProxy(targetUrl, autoProxy, 25000);
+    }
+    throw err;
+  }
+}
+
 function convertSubBody(rawText) {
   const tr = String(rawText || '').trim();
   const lines = tr.replace(/\r\n/g, '\n').split('\n');
@@ -656,6 +804,14 @@ function convertSubBody(rawText) {
   if (nc.startsWith('{')) {
     try {
       const o = JSON.parse(nc);
+      if (Array.isArray(o?.servers)) {
+        const sip = o.servers.filter((x) => x?.server && Number(x?.server_port) > 0 && x?.method).map((x) => ({
+          type: 'shadowsocks', tag: String(x.remarks || `ss-${x.server}`), server: String(x.server),
+          server_port: Number(x.server_port), method: String(x.method), password: String(x.password || ''),
+          ...(x.plugin ? { plugin: x.plugin === 'simple-obfs' ? 'obfs-local' : String(x.plugin), ...(x.plugin_opts ? { plugin_opts: String(x.plugin_opts) } : {}) } : {})
+        }));
+        if (sip.length) return { format: 'sip008-json', obs: dedupOutboundTags(sip) };
+      }
       const xr = parseXrayJSON(o);
       if (xr.length) return { format: 'xray-json', obs: dedupOutboundTags(xr) };
       if (Array.isArray(o?.outbounds)) {
@@ -737,7 +893,10 @@ function sendJson(res, status, data) {
   const body = JSON.stringify(data);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store'
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer'
   });
   res.end(body);
 }
@@ -755,11 +914,29 @@ const MIME = {
 };
 
 function serveStatic(req, res, pathname) {
-  let rel = pathname === '/' ? '/index.html' : pathname;
-  rel = decodeURIComponent(rel).replace(/\.\./g, '');
-  let filePath = path.join(DIST_DIR, rel);
+  let decoded = '/';
+  try {
+    decoded = decodeURIComponent(pathname || '/');
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Bad Request');
+    return;
+  }
+  if (decoded.includes('\0') || /(?:^|[/\\])\.\.(?:[/\\]|$)/.test(decoded)) {
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Forbidden');
+    return;
+  }
+  const distRoot = path.resolve(DIST_DIR);
+  const rel = (decoded === '/' ? '/index.html' : decoded).replace(/^[/\\]+/, '');
+  let filePath = path.resolve(distRoot, rel);
+  if (filePath !== distRoot && !filePath.startsWith(distRoot + path.sep)) {
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Forbidden');
+    return;
+  }
   if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-    filePath = path.join(DIST_DIR, 'index.html');
+    filePath = path.join(distRoot, 'index.html');
   }
   if (!fs.existsSync(filePath)) {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -767,7 +944,14 @@ function serveStatic(req, res, pathname) {
     return;
   }
   const ext = path.extname(filePath).toLowerCase();
-  res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
+  const isAsset = filePath.startsWith(path.join(distRoot, 'assets') + path.sep);
+  res.writeHead(200, {
+    'Content-Type': MIME[ext] || 'application/octet-stream',
+    'Cache-Control': isAsset ? 'public, max-age=31536000, immutable' : 'no-cache',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer'
+  });
   fs.createReadStream(filePath).pipe(res);
 }
 
@@ -921,7 +1105,7 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/service' && req.method === 'POST') {
       const body = await readBody(req);
-      const result = await controlService(String(body.action || 'status'));
+      const result = await controlService(String(body.action || 'status'), String(body.configFile || 'config.json'));
       return sendJson(res, 200, result);
     }
 
@@ -931,10 +1115,17 @@ const server = http.createServer(async (req, res) => {
       if (!u.startsWith('http://') && !u.startsWith('https://')) {
         return sendJson(res, 400, { ok: false, error: '订阅链接须以 http:// 或 https:// 开头' });
       }
-      const resp = await fetch(u, { headers: { 'User-Agent': 'sing-box/1.15.0 (sb-edit)' }, signal: AbortSignal.timeout(25000) });
-      if (!resp.ok) return sendJson(res, 502, { ok: false, error: `订阅服务器返回 HTTP ${resp.status}` });
-      const rawText = await resp.text();
-      const ui = resp.headers.get('subscription-userinfo') || '';
+      let subResp;
+      try {
+        subResp = await fetchSubWithFallback(u, body.proxyUrl || body.ProxyURL || '');
+      } catch (e) {
+        return sendJson(res, 502, { ok: false, error: `拉取失败: ${e?.message || e}` });
+      }
+      if (subResp.status < 200 || subResp.status >= 300) {
+        return sendJson(res, 502, { ok: false, error: `订阅服务器返回 HTTP ${subResp.status}` });
+      }
+      const rawText = subResp.text;
+      const ui = String(subResp.headers['subscription-userinfo'] || '');
       const { format, obs } = convertSubBody(rawText);
       if (!obs.length) return sendJson(res, 422, { ok: false, error: '未解析出有效节点（支持 sing-box / Xray / Clash YAML / Base64 / 分享链接）' });
       const out = (ui.trim() ? `# ${ui.trim()}\n` : '') + JSON.stringify({ outbounds: obs }, null, 2) + '\n';

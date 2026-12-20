@@ -1,0 +1,308 @@
+import React, { useState } from 'react';
+import { insertJsoncArrayItem, patchJsonc, removeJsoncArrayItem } from '../core/jsonc';
+import type { ConfigAnalysis } from '../core/types';
+
+interface Props {
+  rawConfig: string;
+  analysis: ConfigAnalysis;
+  onUpdateConfig: (nextRaw: string) => void;
+  onNotify: (msg: string, ok?: boolean) => void;
+}
+
+export const SystemServicesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateConfig, onNotify }) => {
+  const cfg = analysis.parsed || {};
+  const services: any[] = Array.isArray(cfg.services) ? cfg.services : [];
+  const nativeApiIdx = services.findIndex((s) => s?.type === 'api');
+  const httpClients: any[] = Array.isArray(cfg.http_clients) ? cfg.http_clients : [];
+
+  const [newHcTag, setNewHcTag] = useState('');
+  const [newHcDetour, setNewHcDetour] = useState(analysis.primaryProxyTag || 'direct');
+
+  const setPath = (path: (string | number)[], val: unknown) => {
+    onUpdateConfig(patchJsonc(rawConfig, path, val));
+  };
+
+  const handleToggleNativeApi = (enable: boolean) => {
+    if (enable && nativeApiIdx === -1) {
+      const apiObj = {
+        type: 'api',
+        listen: '127.0.0.1',
+        listen_port: 9999,
+        secret: '',
+        dashboard: { enabled: true }
+      };
+      const next = Array.isArray(cfg.services)
+        ? insertJsoncArrayItem(rawConfig, ['services'], services.length, apiObj)
+        : patchJsonc(rawConfig, ['services'], [apiObj]);
+      onUpdateConfig(next);
+      onNotify('已启用 1.14+ 原生 API 面板服务 (:9999)');
+    } else if (!enable && nativeApiIdx !== -1) {
+      onUpdateConfig(removeJsoncArrayItem(rawConfig, ['services'], nativeApiIdx));
+      onNotify('已移除原生 API 面板服务');
+    }
+  };
+
+  const handleToggleNtp = (enable: boolean) => {
+    if (enable && !cfg.ntp) {
+      setPath(['ntp'], {
+        enabled: true,
+        server: 'ntp.aliyun.com',
+        server_port: 123,
+        interval: '30m0s',
+        detour: 'direct'
+      });
+      onNotify('已启用内置 NTP 时间同步');
+    } else {
+      setPath(['ntp', 'enabled'], enable);
+    }
+  };
+
+  const handleAddHttpClient = () => {
+    const tag = newHcTag.trim();
+    if (!tag) {
+      onNotify('请填写 http_client 标识名称', false);
+      return;
+    }
+    if (httpClients.some((h) => h?.tag === tag)) {
+      onNotify('该 http_client tag 已存在', false);
+      return;
+    }
+    const obj: Record<string, any> = { tag, version: 2, detour: newHcDetour || 'direct' };
+    if (analysis.dnsServerTags[0]) {
+      obj.domain_resolver = { server: analysis.dnsServerTags[0], strategy: 'prefer_ipv4' };
+    }
+    const next = Array.isArray(cfg.http_clients)
+      ? insertJsoncArrayItem(rawConfig, ['http_clients'], httpClients.length, obj)
+      : patchJsonc(rawConfig, ['http_clients'], [obj]);
+    onUpdateConfig(next);
+    setNewHcTag('');
+    onNotify(`已新增 http_client「${tag}」`);
+  };
+
+  return (
+    <>
+      <div className="card">
+        <div className="card-header">
+          <h2 className="card-title">核心实验特性、缓存、面板密钥 & 日志系统</h2>
+        </div>
+
+        <div className="grid-2">
+          <div className="switch-row">
+            <div>
+              <strong>urltest_unified_delay</strong>
+              <div className="muted">xireiki 统一测速延迟算法</div>
+            </div>
+            <label className="toggle">
+              <input type="checkbox" checked={Boolean(cfg.experimental?.urltest_unified_delay)} onChange={(e) => setPath(['experimental', 'urltest_unified_delay'], e.target.checked)} />
+              <span className="toggle-slider" />
+            </label>
+          </div>
+          <div className="switch-row">
+            <div>
+              <strong>DNS 乐观缓存 (dns.optimistic)</strong>
+              <div className="muted">命中过期记录立即返回并后台刷新</div>
+            </div>
+            <label className="toggle">
+              <input type="checkbox" checked={Boolean(cfg.dns?.optimistic?.enabled)} onChange={(e) => setPath(['dns', 'optimistic', 'enabled'], e.target.checked)} />
+              <span className="toggle-slider" />
+            </label>
+          </div>
+          <div className="switch-row">
+            <div>
+              <strong>cache_file.enabled</strong>
+              <div className="muted">启用 cache.db 记忆策略组选择与缓存</div>
+            </div>
+            <label className="toggle">
+              <input type="checkbox" checked={cfg.experimental?.cache_file?.enabled !== false} onChange={(e) => setPath(['experimental', 'cache_file', 'enabled'], e.target.checked)} />
+              <span className="toggle-slider" />
+            </label>
+          </div>
+          <div className="switch-row">
+            <div>
+              <strong>store_dns & store_fakeip</strong>
+              <div className="muted">持久化 DNS 与 FakeIP 映射表至磁盘</div>
+            </div>
+            <div className="row">
+              <label className="check-pill">
+                <input type="checkbox" checked={Boolean(cfg.experimental?.cache_file?.store_dns)} onChange={(e) => setPath(['experimental', 'cache_file', 'store_dns'], e.target.checked)} />
+                DNS
+              </label>
+              <label className="check-pill">
+                <input type="checkbox" checked={Boolean(cfg.experimental?.cache_file?.store_fakeip)} onChange={(e) => setPath(['experimental', 'cache_file', 'store_fakeip'], e.target.checked)} />
+                FakeIP
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div className="sub-card">
+          <strong>日志系统 (log) & 内存管理 (experimental.debug)</strong>
+          <div className="grid-3">
+            <div className="field">
+              <label>日志级别 (log.level)</label>
+              <select className="select" value={cfg.log?.level || 'error'} onChange={(e) => setPath(['log', 'level'], e.target.value)}>
+                {['trace', 'debug', 'info', 'warn', 'error', 'fatal'].map((l) => <option key={l} value={l}>{l}</option>)}
+              </select>
+            </div>
+            <div className="field">
+              <label>输出日志文件 (log.output，留空输出到终端)</label>
+              <input className="input mono" placeholder="sing-box.log" value={cfg.log?.output || ''} onChange={(e) => setPath(['log', 'output'], e.target.value.trim() || undefined)} />
+            </div>
+            <div className="field">
+              <label>内存上限 (debug.memory_limit) & DNS 缓存容量</label>
+              <div className="row">
+                <input className="input mono" style={{ flex: 1 }} placeholder="400MB" value={cfg.experimental?.debug?.memory_limit || ''} onChange={(e) => setPath(['experimental', 'debug', 'memory_limit'], e.target.value.trim() || undefined)} />
+                <input type="number" className="input mono" style={{ width: 92 }} value={cfg.dns?.cache_capacity ?? 16384} onChange={(e) => setPath(['dns', 'cache_capacity'], Number(e.target.value) || undefined)} />
+              </div>
+            </div>
+          </div>
+          <div className="row">
+            <label className="check-pill">
+              <input type="checkbox" checked={!cfg.log?.disabled} onChange={(e) => setPath(['log', 'disabled'], !e.target.checked)} />
+              启用日志输出
+            </label>
+            <label className="check-pill">
+              <input type="checkbox" checked={cfg.log?.timestamp !== false} onChange={(e) => setPath(['log', 'timestamp'], e.target.checked)} />
+              包含时间戳 (log.timestamp)
+            </label>
+            <label className="check-pill">
+              <input type="checkbox" checked={Boolean(cfg.experimental?.debug?.oom_killer)} onChange={(e) => setPath(['experimental', 'debug', 'oom_killer'], e.target.checked || undefined)} />
+              超内存保护断连 (oom_killer)
+            </label>
+          </div>
+        </div>
+
+        <div className="sub-card">
+          <div className="row-between">
+            <strong>Clash API 面板 (Zashboard) & 1.14+ 原生 API 服务</strong>
+            <label className="check-pill">
+              <input type="checkbox" checked={nativeApiIdx !== -1} onChange={(e) => handleToggleNativeApi(e.target.checked)} />
+              启用 1.14 原生 API 服务 (services[api])
+            </label>
+          </div>
+          <div className="grid-3">
+            <div className="field">
+              <label>Clash API 监听地址</label>
+              <input className="input mono" placeholder="127.0.0.1:9090" value={cfg.experimental?.clash_api?.external_controller || ''} onChange={(e) => setPath(['experimental', 'clash_api', 'external_controller'], e.target.value)} />
+            </div>
+            <div className="field">
+              <label>Clash API 密钥 (secret，本机回环可留空)</label>
+              <input className="input mono" placeholder="留空免密" value={cfg.experimental?.clash_api?.secret || ''} onChange={(e) => setPath(['experimental', 'clash_api', 'secret'], e.target.value)} />
+            </div>
+            <div className="field">
+              <label>默认模式 (default_mode)</label>
+              <select className="select" value={cfg.experimental?.clash_api?.default_mode || 'Rule'} onChange={(e) => setPath(['experimental', 'clash_api', 'default_mode'], e.target.value)}>
+                {analysis.clashModes.map((m) => <option key={m} value={m}>{m}</option>)}
+              </select>
+            </div>
+            <div className="field">
+              <label>面板目录 (external_ui)</label>
+              <input className="input mono" placeholder="zashboard" value={cfg.experimental?.clash_api?.external_ui || ''} onChange={(e) => setPath(['experimental', 'clash_api', 'external_ui'], e.target.value || undefined)} />
+            </div>
+            <div className="field">
+              <label>面板下载 URL (external_ui_download_url)</label>
+              <input className="input mono" placeholder="https://..." value={cfg.experimental?.clash_api?.external_ui_download_url || ''} onChange={(e) => setPath(['experimental', 'clash_api', 'external_ui_download_url'], e.target.value || undefined)} />
+            </div>
+            <div className="field">
+              <label>缓存文件路径 (cache_file.path)</label>
+              <input className="input mono" placeholder="cache.db" value={cfg.experimental?.cache_file?.path || 'cache.db'} onChange={(e) => setPath(['experimental', 'cache_file', 'path'], e.target.value || 'cache.db')} />
+            </div>
+          </div>
+          {nativeApiIdx !== -1 && (
+            <div className="grid-3">
+              <div className="field">
+                <label>原生 API 监听地址 (services.listen)</label>
+                <input className="input mono" value={services[nativeApiIdx]?.listen || '127.0.0.1'} onChange={(e) => setPath(['services', nativeApiIdx, 'listen'], e.target.value)} />
+              </div>
+              <div className="field">
+                <label>原生 API 端口 (listen_port)</label>
+                <input type="number" className="input mono" value={services[nativeApiIdx]?.listen_port ?? 9999} onChange={(e) => setPath(['services', nativeApiIdx, 'listen_port'], Number(e.target.value) || 9999)} />
+              </div>
+              <div className="field">
+                <label>原生 API 密钥 (secret)</label>
+                <input className="input mono" placeholder="留空免密" value={services[nativeApiIdx]?.secret || ''} onChange={(e) => setPath(['services', nativeApiIdx, 'secret'], e.target.value)} />
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-header">
+          <h2 className="card-title">NTP 时间同步 & HTTP 下载客户端池（ntp / http_clients）</h2>
+          <label className="check-pill">
+            <input type="checkbox" checked={Boolean(cfg.ntp?.enabled)} onChange={(e) => handleToggleNtp(e.target.checked)} />
+            启用内置 NTP 校时
+          </label>
+        </div>
+
+        {cfg.ntp && (
+          <div className="grid-3">
+            <div className="field">
+              <label>NTP 服务器 (ntp.server)</label>
+              <input className="input mono" value={cfg.ntp.server || 'ntp.aliyun.com'} onChange={(e) => setPath(['ntp', 'server'], e.target.value)} />
+            </div>
+            <div className="field">
+              <label>同步间隔 (ntp.interval) & 端口</label>
+              <div className="row">
+                <input className="input mono" style={{ flex: 1 }} value={cfg.ntp.interval || '30m0s'} onChange={(e) => setPath(['ntp', 'interval'], e.target.value)} />
+                <input type="number" className="input mono" style={{ width: 84 }} value={cfg.ntp.server_port ?? 123} onChange={(e) => setPath(['ntp', 'server_port'], Number(e.target.value) || 123)} />
+              </div>
+            </div>
+            <div className="field">
+              <label>出站通道 (ntp.detour)</label>
+              <select className="select mono" value={cfg.ntp.detour || 'direct'} onChange={(e) => setPath(['ntp', 'detour'], e.target.value || undefined)}>
+                {analysis.outboundTags.map((t) => <option key={t} value={t}>{t}</option>)}
+              </select>
+            </div>
+          </div>
+        )}
+
+        <div className="sub-card">
+          <div className="row-between">
+            <strong>HTTP 下载客户端池（http_clients，用于订阅与规则集更新）</strong>
+            <div className="row">
+              <input className="input mono" style={{ width: 135, padding: '4px 8px' }} placeholder="新 tag (如 proxy)" value={newHcTag} onChange={(e) => setNewHcTag(e.target.value)} />
+              <select className="select mono" style={{ width: 140, padding: '4px 8px' }} value={newHcDetour} onChange={(e) => setNewHcDetour(e.target.value)}>
+                {analysis.outboundTags.map((t) => <option key={t} value={t}>→ {t}</option>)}
+              </select>
+              <button className="btn btn-xs btn-primary" onClick={handleAddHttpClient}>+ 新增客户端</button>
+            </div>
+          </div>
+
+          {httpClients.length === 0 ? (
+            <div className="muted">当前未定义 http_clients（官方内核使用 download_detour；reF1nd/xireiki 内核可在此添加独立下载通道）。</div>
+          ) : (
+            <div className="grid-2">
+              {httpClients.map((hc, idx) => (
+                <div key={`${hc?.tag || idx}-${idx}`} className="stat-box">
+                  <div className="row-between">
+                    <strong className="mono">{hc?.tag}</strong>
+                    <button
+                      className="btn btn-xs btn-rose"
+                      onClick={() => {
+                        onUpdateConfig(removeJsoncArrayItem(rawConfig, ['http_clients'], idx));
+                        onNotify(`已移除 http_client「${hc?.tag}」`);
+                      }}
+                    >
+                      删除
+                    </button>
+                  </div>
+                  <div className="grid-2">
+                    <select className="select mono" value={hc?.detour || 'direct'} onChange={(e) => setPath(['http_clients', idx, 'detour'], e.target.value)}>
+                      {analysis.outboundTags.map((t) => <option key={t} value={t}>detour → {t}</option>)}
+                    </select>
+                    <select className="select mono" value={hc?.version ?? 2} onChange={(e) => setPath(['http_clients', idx, 'version'], Number(e.target.value))}>
+                      <option value={1}>HTTP/1.1</option>
+                      <option value={2}>HTTP/2</option>
+                    </select>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </>
+  );
+};

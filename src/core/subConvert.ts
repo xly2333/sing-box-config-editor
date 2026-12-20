@@ -735,6 +735,26 @@ export function convertAnyInputToNodes(raw: string): { format: string; outbounds
   if (body.startsWith('{') || body.startsWith('[')) {
     const parsed = parseJsonc<any>(body);
     if (parsed.data) {
+      if (Array.isArray(parsed.data?.servers) && parsed.data.servers.some((x: any) => x?.server && x?.method && x?.password)) {
+        const sipNodes = parsed.data.servers
+          .filter((x: any) => x?.server && Number(x?.server_port) > 0 && x?.method)
+          .map((x: any) => {
+            const ob: Record<string, any> = {
+              type: 'shadowsocks',
+              tag: String(x.remarks || `ss-${x.server}`),
+              server: String(x.server),
+              server_port: Number(x.server_port),
+              method: String(x.method),
+              password: String(x.password || '')
+            };
+            if (x.plugin) {
+              ob.plugin = x.plugin === 'simple-obfs' ? 'obfs-local' : String(x.plugin);
+              if (x.plugin_opts) ob.plugin_opts = String(x.plugin_opts);
+            }
+            return ob;
+          });
+        if (sipNodes.length > 0) return { format: 'sip008-json', outbounds: dedupOutbounds(sipNodes), failed: 0 };
+      }
       if (isXrayConfigObject(parsed.data)) {
         const xr = parseXrayOutbounds(parsed.data);
         if (xr.length > 0) return { format: 'xray-json', outbounds: xr, failed: 0 };

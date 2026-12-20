@@ -1,0 +1,332 @@
+import React, { useMemo, useState } from 'react';
+import { addInlineNodesToConfig, removeInlineNodeFromConfig, updateInlineNodeInConfig } from '../core/configOps';
+import { parseJsonc, patchJsonc } from '../core/jsonc';
+import { convertAnyInputToNodes, PROXY_OUTBOUND_TYPES } from '../core/subConvert';
+import type { ConfigAnalysis, ParsedProviderFile } from '../core/types';
+import { useDialog } from './DialogProvider';
+import { EditNodeModal } from './EditNodeModal';
+import { NodeToolkitBar } from './NodeToolkitBar';
+
+interface Props {
+  rawConfig: string;
+  analysis: ConfigAnalysis;
+  providerFiles: Record<string, ParsedProviderFile>;
+  fetchingInline: boolean;
+  onOpenAddProv: () => void;
+  onSaveLocalProvider: (relPath: string, outbounds: Record<string, any>[]) => Promise<void>;
+  onUpdateConfig: (nextRaw: string) => void;
+  onNotify: (msg: string, ok?: boolean) => void;
+}
+
+export const NodesWorkspaceCard: React.FC<Props> = ({
+  rawConfig,
+  analysis,
+  providerFiles,
+  fetchingInline,
+  onOpenAddProv,
+  onSaveLocalProvider,
+  onUpdateConfig,
+  onNotify
+}) => {
+  const { confirm } = useDialog();
+  const pKey = analysis.providerFieldKey;
+  const providers: any[] = Array.isArray(analysis.parsed?.[pKey]) ? analysis.parsed[pKey] : [];
+  const outbounds: any[] = Array.isArray(analysis.parsed?.outbounds) ? analysis.parsed.outbounds : [];
+  const inlineNodes = analysis.inlineNodes;
+  const groupOutbounds = useMemo(
+    () => outbounds.filter((o) => o?.type === 'urltest' || o?.type === 'selector'),
+    [outbounds]
+  );
+
+  const localProviders = providers.filter((p) => p?.type === 'local');
+  const [localChoice, setLocalChoice] = useState('');
+  const localProvider = localProviders.find((p) => p.tag === localChoice) || localProviders[0];
+  const localProvTag = localProvider?.tag || 'R2';
+  const localProvPath = (localProvider?.path || './source/R2.json').replace(/^\.\//, '');
+  const localNodes = providerFiles[localProvTag]?.nodes || [];
+
+  const [shareText, setShareText] = useState('');
+  const [importTarget, setImportTarget] = useState<'inline' | 'local-provider'>(() =>
+    localProviders.length > 0 ? 'local-provider' : 'inline'
+  );
+  const [attachGroupTags, setAttachGroupTags] = useState<string[]>(() =>
+    analysis.primaryProxyTag ? [analysis.primaryProxyTag] : groupOutbounds.slice(0, 1).map((o) => o.tag)
+  );
+  const [inlineFilter, setInlineFilter] = useState('');
+
+  const [editLocalIdx, setEditLocalIdx] = useState<number | null>(null);
+  const [editInlineTag, setEditInlineTag] = useState<string | null>(null);
+  const [creatingInlineNode, setCreatingInlineNode] = useState<Record<string, any> | null>(null);
+  const [creatingLocalNode, setCreatingLocalNode] = useState<Record<string, any> | null>(null);
+
+  const candidateOutbounds = useMemo(
+    () => Array.from(new Set(outbounds.map((o) => o?.tag).filter((t): t is string => Boolean(t)))),
+    [outbounds]
+  );
+
+  const filteredInlineNodes = useMemo(() => {
+    const kw = inlineFilter.trim().toLowerCase();
+    if (!kw) return inlineNodes;
+    return inlineNodes.filter(
+      (n) =>
+        n.tag.toLowerCase().includes(kw) ||
+        n.type.toLowerCase().includes(kw) ||
+        String(n.server || '').toLowerCase().includes(kw)
+    );
+  }, [inlineNodes, inlineFilter]);
+
+  const editingInlineNode = useMemo(
+    () => (editInlineTag ? inlineNodes.find((n) => n.tag === editInlineTag) || null : null),
+    [editInlineTag, inlineNodes]
+  );
+
+  const toggleAttachGroup = (g: string) =>
+    setAttachGroupTags((prev) => (prev.includes(g) ? prev.filter((x) => x !== g) : [...prev, g]));
+
+  const handleBulkImport = async () => {
+    const res = convertAnyInputToNodes(shareText);
+    if (res.outbounds.length === 0) {
+      onNotify('未解析出有效节点（支持分享链接 / Base64 / Clash YAML / Xray JSON / SIP008 / sing-box JSON）', false);
+      return;
+    }
+    if (importTarget === 'inline') {
+      const targetGroups = attachGroupTags.length > 0
+        ? attachGroupTags
+        : analysis.primaryProxyTag
+          ? [analysis.primaryProxyTag]
+          : [];
+      onUpdateConfig(addInlineNodesToConfig(rawConfig, res.outbounds, targetGroups));
+      setShareText('');
+      onNotify(`已向 outbounds 导入 ${res.outbounds.length} 个内联节点 (${res.format})${targetGroups.length ? `，并挂载到 ${targetGroups.join(', ')}` : ''}（记得点右上角保存）`);
+    } else {
+      await onSaveLocalProvider(localProvPath, [...localNodes.map((n) => n.raw), ...res.outbounds]);
+      setShareText('');
+      onNotify(`已向 ${localProvPath} 导入并保存 ${res.outbounds.length} 个节点 (${res.format})`);
+    }
+  };
+
+  const handleReplaceAllInlineNodes = (nextProxyNodes: Record<string, any>[]) => {
+    const { data: cfg } = parseJsonc<any>(rawConfig);
+    if (!cfg || !Array.isArray(cfg.outbounds)) return;
+    const oldProxyTags = new Set(inlineNodes.map((n) => n.tag));
+    const newProxyTagSet = new Set(nextProxyNodes.map((n) => String(n.tag)));
+    const nonProxyObs = cfg.outbounds
+      .filter((o: any) => !PROXY_OUTBOUND_TYPES.has(String(o?.type || '').toLowerCase()))
+      .map((o: any) => {
+        if ((o?.type === 'selector' || o?.type === 'urltest') && Array.isArray(o.outbounds)) {
+          const cleaned = o.outbounds.filter((t: string) => !oldProxyTags.has(t) || newProxyTagSet.has(t));
+          return { ...o, outbounds: cleaned.length ? cleaned : ['direct'] };
+        }
+        return o;
+      });
+    onUpdateConfig(patchJsonc(rawConfig, ['outbounds'], [...nonProxyObs, ...nextProxyNodes]));
+  };
+
+  const handleDeleteInlineNode = async (tag: string) => {
+    const ok = await confirm({
+      title: '删除内联节点',
+      message: `确定删除内联节点「${tag}」？\n将自动清理所有策略组中的引用。`,
+      danger: true,
+      confirmLabel: '确认删除'
+    });
+    if (!ok) return;
+    onUpdateConfig(removeInlineNodeFromConfig(rawConfig, tag));
+    onNotify(`已移除内联节点「${tag}」`);
+  };
+
+  return (
+    <>
+      <div className="card">
+        <div className="card-header">
+          <h2 className="card-title">多格式节点批量导入（URI / Base64 / Clash YAML / Xray / SIP008）</h2>
+          <div className="segmented">
+            <button className={importTarget === 'inline' ? 'active' : ''} onClick={() => setImportTarget('inline')}>
+              写入内联 outbounds（官方通用）
+            </button>
+            <button className={importTarget === 'local-provider' ? 'active' : ''} onClick={() => setImportTarget('local-provider')}>
+              写入本地 Provider ({localProvPath})
+            </button>
+          </div>
+        </div>
+
+        <div className="field">
+          <label>粘贴节点分享链接（hy2 / vless / vmess / ss / trojan / anytls / tuic / wg / socks）、Base64、Clash YAML、SIP008 或 Xray outbounds</label>
+          <textarea
+            className="textarea mono"
+            placeholder="每行一条分享链接，或直接粘贴整段 Base64 / Clash proxies YAML…"
+            value={shareText}
+            onChange={(e) => setShareText(e.target.value)}
+          />
+        </div>
+
+        {importTarget === 'inline' && groupOutbounds.length > 0 && (
+          <div className="row">
+            <span className="muted">自动加入策略组：</span>
+            {groupOutbounds.map((o) => (
+              <label key={o.tag} className="check-pill">
+                <input type="checkbox" checked={attachGroupTags.includes(o.tag)} onChange={() => toggleAttachGroup(o.tag)} />
+                {o.tag}
+              </label>
+            ))}
+          </div>
+        )}
+
+        <div className="row">
+          <button className="btn btn-primary btn-sm" disabled={!shareText.trim()} onClick={() => void handleBulkImport()}>
+            解析并导入节点
+          </button>
+        </div>
+      </div>
+
+      {(inlineNodes.length > 0 || providers.length === 0) && (
+        <div className="card">
+          <div className="card-header">
+            <h2 className="card-title">
+              内联出站节点（outbounds 直写节点）
+              <span className="badge badge-sky">{inlineNodes.length} 个</span>
+            </h2>
+            <div className="row">
+              {inlineNodes.length > 4 && (
+                <input
+                  className="input mono w-auto input-compact"
+                  placeholder="搜索节点名 / 协议 / 服务器…"
+                  value={inlineFilter}
+                  onChange={(e) => setInlineFilter(e.target.value)}
+                />
+              )}
+              <button className="btn btn-primary btn-sm" disabled={fetchingInline} onClick={onOpenAddProv}>
+                {fetchingInline ? '拉取中…' : '+ 从远程订阅拉取'}
+              </button>
+            </div>
+          </div>
+
+          <NodeToolkitBar
+            title="内联节点工具箱"
+            nodes={inlineNodes.map((n) => n.raw as Record<string, any>)}
+            detourCandidates={candidateOutbounds}
+            onReplaceAllNodes={handleReplaceAllInlineNodes}
+            onCreateTemplateNode={(tpl) => setCreatingInlineNode(tpl)}
+            onNotify={onNotify}
+          />
+
+          {filteredInlineNodes.length === 0 ? (
+            <div className="muted">当前配置暂无内联代理节点（可通过上方粘贴导入、按协议模板新建，或从远程 URL 拉取转换）。</div>
+          ) : (
+            <div className="grid-2">
+              {filteredInlineNodes.slice(0, 80).map((n) => (
+                <div key={n.tag} className="sub-card">
+                  <div className="row-between">
+                    <div className="row">
+                      <strong>{n.tag}</strong>
+                      <span className="badge badge-muted mono">{n.type}</span>
+                    </div>
+                    <div className="row">
+                      <button className="btn btn-xs" onClick={() => setEditInlineTag(n.tag)}>编辑</button>
+                      <button className="btn btn-xs btn-rose" onClick={() => void handleDeleteInlineNode(n.tag)}>删除</button>
+                    </div>
+                  </div>
+                  <div className="muted mono">{n.server || '-'}{n.server_port ? `:${n.server_port}` : ''}</div>
+                </div>
+              ))}
+              {filteredInlineNodes.length > 80 && (
+                <div className="muted">已展示前 80 / {filteredInlineNodes.length} 个匹配节点，请输入关键词筛选。</div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {localProviders.length > 0 && (
+        <div className="card">
+          <div className="card-header">
+            <h2 className="card-title">
+              本地 Provider 自建节点 ({localProvPath})
+              <span className="badge badge-emerald">{localNodes.length} 个</span>
+            </h2>
+            {localProviders.length > 1 && (
+              <select className="select w-auto input-compact" value={localProvTag} onChange={(e) => setLocalChoice(e.target.value)}>
+                {localProviders.map((lp) => <option key={lp.tag} value={lp.tag}>{lp.tag}</option>)}
+              </select>
+            )}
+          </div>
+
+          <NodeToolkitBar
+            title={`本地节点工具箱 (${localProvTag})`}
+            nodes={localNodes.map((n) => n.raw as Record<string, any>)}
+            detourCandidates={candidateOutbounds}
+            onReplaceAllNodes={(next) => void onSaveLocalProvider(localProvPath, next)}
+            onCreateTemplateNode={(tpl) => setCreatingLocalNode(tpl)}
+            onNotify={onNotify}
+          />
+
+          <div className="grid-2">
+            {localNodes.map((n, idx) => (
+              <div key={`${n.tag}-${idx}`} className="sub-card">
+                <div className="row-between">
+                  <strong>{n.tag}</strong>
+                  <div className="row">
+                    <button className="btn btn-xs" onClick={() => setEditLocalIdx(idx)}>编辑</button>
+                    <button
+                      className="btn btn-xs btn-rose"
+                      onClick={() => void onSaveLocalProvider(localProvPath, localNodes.filter((_, i) => i !== idx).map((x) => x.raw))}
+                    >
+                      删除
+                    </button>
+                  </div>
+                </div>
+                <div className="muted mono">{n.type} · {n.server}:{n.server_port}</div>
+              </div>
+            ))}
+            {localNodes.length === 0 && <div className="muted">暂无本地自建节点</div>}
+          </div>
+        </div>
+      )}
+
+      {editLocalIdx !== null && localNodes[editLocalIdx] && (
+        <EditNodeModal
+          node={localNodes[editLocalIdx].raw}
+          onClose={() => setEditLocalIdx(null)}
+          onSave={(updated) => {
+            const next = localNodes.map((n, i) => (i === editLocalIdx ? updated : n.raw));
+            setEditLocalIdx(null);
+            void onSaveLocalProvider(localProvPath, next);
+          }}
+        />
+      )}
+      {editingInlineNode && (
+        <EditNodeModal
+          node={editingInlineNode.raw}
+          onClose={() => setEditInlineTag(null)}
+          onSave={(updated) => {
+            if (!editInlineTag) return;
+            onUpdateConfig(updateInlineNodeInConfig(rawConfig, editInlineTag, updated));
+            setEditInlineTag(null);
+            onNotify(`已更新内联节点「${updated.tag}」（记得点右上角保存）`);
+          }}
+        />
+      )}
+      {creatingInlineNode && (
+        <EditNodeModal
+          node={creatingInlineNode}
+          onClose={() => setCreatingInlineNode(null)}
+          onSave={(created) => {
+            setCreatingInlineNode(null);
+            const attach = analysis.primaryProxyTag ? [analysis.primaryProxyTag] : [];
+            onUpdateConfig(addInlineNodesToConfig(rawConfig, [created], attach));
+            onNotify(`已新建内联节点「${created.tag}」${attach.length ? `并挂载到 ${attach.join(', ')}` : ''}`);
+          }}
+        />
+      )}
+      {creatingLocalNode && (
+        <EditNodeModal
+          node={creatingLocalNode}
+          onClose={() => setCreatingLocalNode(null)}
+          onSave={(created) => {
+            setCreatingLocalNode(null);
+            void onSaveLocalProvider(localProvPath, [...localNodes.map((n) => n.raw as Record<string, any>), created]);
+          }}
+        />
+      )}
+    </>
+  );
+};

@@ -9,7 +9,23 @@ export default defineConfig({
     emptyOutDir: true,
     sourcemap: false,
     assetsInlineLimit: 8192,
-    target: 'es2020'
+    target: 'es2020',
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/react') || id.includes('node_modules/scheduler')) {
+            return 'vendor-react';
+          }
+          if (id.includes('node_modules/jsonc-parser')) {
+            return 'vendor-jsonc';
+          }
+          if (id.includes('/src/core/')) {
+            return 'core-engine';
+          }
+          return undefined;
+        }
+      }
+    }
   },
   server: {
     port: 5173,

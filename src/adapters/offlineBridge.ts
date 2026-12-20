@@ -1,3 +1,4 @@
+import { normalizeUtf8Lf } from '../core/jsonc';
 import type {
   BackupEntry,
   Box4ConfigInfo,
@@ -159,7 +160,7 @@ export class OfflineBridge implements PlatformBridge {
       this.backups.unshift({ name: backupName, content: this.files.get(key)!, mtime: Date.now() });
       this.backups = this.backups.slice(0, 20);
     }
-    this.files.set(key, content);
+    this.files.set(key, normalizeUtf8Lf(content));
     return { ok: true, rel: key, backupName };
   }
 
@@ -183,7 +184,7 @@ export class OfflineBridge implements PlatformBridge {
 
   async saveProfile(name: string, content: string) {
     const nm = name.trim().replace(/\.json$/i, '');
-    this.profiles.set(nm, { content, mtime: Date.now() });
+    this.profiles.set(nm, { content: normalizeUtf8Lf(content), mtime: Date.now() });
     return { ok: true, name: nm };
   }
 

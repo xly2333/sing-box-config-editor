@@ -105,7 +105,8 @@ func (a *appState) handleAPI(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, 200, runSingBoxCheck(wd, a.explicitBoxRoot, body.Content))
 	case p == "/api/service" && r.Method == http.MethodPost:
 		var body struct {
-			Action string `json:"action"`
+			Action     string `json:"action"`
+			ConfigFile string `json:"configFile"`
 		}
 		if err := readJSONBody(r, &body); err != nil {
 			sendJSON(w, 400, map[string]any{"error": err.Error()})
@@ -114,7 +115,7 @@ func (a *appState) handleAPI(w http.ResponseWriter, r *http.Request) {
 		if body.Action == "" {
 			body.Action = "status"
 		}
-		sendJSON(w, 200, controlService(wd, a.explicitBoxRoot, body.Action))
+		sendJSON(w, 200, controlService(wd, a.explicitBoxRoot, body.Action, body.ConfigFile))
 	case p == "/api/logs" && r.Method == http.MethodGet:
 		a.handleLogs(w, r, wd)
 	case p == "/api/sub/fetch" && r.Method == http.MethodPost:

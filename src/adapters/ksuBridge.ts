@@ -1,3 +1,5 @@
+import { normalizeUtf8Lf } from '../core/jsonc';
+import { convertAnyInputToNodes } from '../core/subConvert';
 import type {
   BackupEntry,
   Box4ConfigInfo,
@@ -9,6 +11,8 @@ import type {
   PlatformBridge,
   ProfileEntry,
   ServiceResult,
+  SubFetchResult,
+  SubscriptionMeta,
   WriteResult
 } from '../core/types';
 
@@ -153,7 +157,7 @@ export class KsuBridge implements PlatformBridge {
 
   private async writeAbsFileAtomic(absPath: string, content: string): Promise<void> {
     const dir = absPath.slice(0, absPath.lastIndexOf('/')) || '/';
-    const b64 = utf8ToBase64(content);
+    const b64 = utf8ToBase64(normalizeUtf8Lf(content));
     const tmpB64 = `${absPath}.sbe.${Date.now()}.b64`;
     const tmpOut = `${absPath}.sbe.${Date.now()}.tmp`;
 
@@ -366,6 +370,56 @@ export class KsuBridge implements PlatformBridge {
     return content;
   }
 
+
+  async fetchSubscription(opts: { url: string; savePath?: string; tag?: string; proxyUrl?: string }): Promise<SubFetchResult> {
+    const u = String(opts.url || '').trim();
+    if (!u.startsWith('http://') && !u.startsWith('https://')) {
+      return { ok: false, error: '订阅链接须以 http:// 或 https:// 开头' };
+    }
+    const stamp = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    const tmpHdr = `/data/local/tmp/.sbe_hdr_${stamp}`;
+    const tmpBody = `/data/local/tmp/.sbe_body_${stamp}`;
+    const proxyArg = opts.proxyUrl && opts.proxyUrl !== 'auto' ? `-x ${sq(opts.proxyUrl)} ` : '';
+    const curlFind = `if [ -x ${sq(this.boxRoot + '/bin/curl')} ]; then CURL=${sq(this.boxRoot + '/bin/curl')}; elif command -v curl >/dev/null 2>&1; then CURL=curl; else CURL=""; fi`;
+    try {
+      const cmd = `${curlFind}; if [ -z "$CURL" ]; then echo "NO_CURL" >&2; exit 45; fi; "$CURL" -fsSL -m 25 -A 'sing-box/1.15.0 (sb-edit)' ${proxyArg}-D ${sq(tmpHdr)} -o ${sq(tmpBody)} ${sq(u)} && base64 ${sq(tmpBody)}`;
+      const r = await ksuExec(cmd);
+      if (r.errno !== 0) {
+        return { ok: false, error: `拉取失败: ${r.stderr.trim() || ('curl exit ' + r.errno)}` };
+      }
+      const rawBody = base64ToUtf8(r.stdout);
+      const hdrTxt = (await this.readAbsFile(tmpHdr)) || '';
+      let uiLine = '';
+      for (const ln of hdrTxt.split(/\r?\n/)) {
+        if (/^subscription-userinfo\s*:/i.test(ln)) {
+          uiLine = ln.slice(ln.indexOf(':') + 1).trim();
+        }
+      }
+      const conv = convertAnyInputToNodes(rawBody);
+      if (conv.outbounds.length === 0) {
+        return { ok: false, error: '未解析出有效节点（支持 sing-box / Xray / Clash YAML / Base64 / 分享链接）' };
+      }
+      let meta: SubscriptionMeta | null = null;
+      if (uiLine) {
+        const m: SubscriptionMeta = {};
+        for (const k of ['upload', 'download', 'total', 'expire'] as const) {
+          const hit = new RegExp(`${k}\\s*=\\s*(\\d+)`, 'i').exec(uiLine);
+          if (hit) m[k] = Number(hit[1]);
+        }
+        if (Object.keys(m).length > 0) meta = m;
+      }
+      const out = (uiLine ? `# ${uiLine}\n` : '') + JSON.stringify({ outbounds: conv.outbounds }, null, 2) + '\n';
+      let rel = String(opts.savePath || '').trim().replace(/^\.\//, '');
+      if (!rel && opts.tag) rel = `source/${opts.tag.replace(/[/\\]/g, '_')}.json`;
+      if (rel) {
+        await this.writeAbsFileAtomic(this.safeJoin(rel), out);
+      }
+      return { ok: true, format: conv.format, nodeCount: conv.outbounds.length, meta, savedPath: rel, content: out };
+    } finally {
+      await ksuExec(`rm -f ${sq(tmpHdr)} ${sq(tmpBody)}`).catch(() => {});
+    }
+  }
+
   async listProfiles(): Promise<ProfileEntry[]> {
     const pdir = `${this.workDir}/.editor-profiles`;
     const r = await ksuExec(
@@ -475,7 +529,7 @@ export class KsuBridge implements PlatformBridge {
     return { ok: true, message: `已更新 ${loc.fp.split('/').pop()} 设置` };
   }
 
-  async controlService(action: 'start' | 'stop' | 'restart' | 'status' | 'recover'): Promise<ServiceResult> {
+  async controlService(action: 'start' | 'stop' | 'restart' | 'status' | 'recover', configFile = 'config.json'): Promise<ServiceResult> {
     if (action === 'status') {
       const r = await ksuExec(`pidof sing-box >/dev/null 2>&1 && echo 1 || echo 0`);
       const running = r.stdout.trim() === '1';
@@ -485,7 +539,8 @@ export class KsuBridge implements PlatformBridge {
     const tproxy = `${this.boxRoot}/scripts/box.tproxy`;
     const ipt = `${this.boxRoot}/scripts/box.iptables`;
     const netScript = `if [ -f ${sq(tproxy)} ]; then NET=${sq(tproxy)}; EN=start; DIS=stop; elif [ -f ${sq(ipt)} ]; then NET=${sq(ipt)}; EN=enable; DIS=disable; else NET=""; fi`;
-    const precheck = `[ ! -x ${sq(this.binPath)} ] || ${sq(this.binPath)} check -D ${sq(this.workDir)} -c ${sq(this.workDir + '/config.json')} --disable-color 2>&1`;
+    const targetCfg = this.safeJoin(configFile || 'config.json');
+    const precheck = `[ ! -x ${sq(this.binPath)} ] || ${sq(this.binPath)} check -D ${sq(this.workDir)} -c ${sq(targetCfg)} --disable-color 2>&1`;
 
     let cmd = '';
     if (action === 'start') {

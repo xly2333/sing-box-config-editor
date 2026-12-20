@@ -53,6 +53,18 @@ export function isAdsRouteRule(r: any): boolean {
   });
 }
 
+export function detectLocalProxyUrl(cfg: Record<string, any> | null): string | null {
+  if (!cfg || !Array.isArray(cfg.inbounds)) return null;
+  for (const kind of ['mixed', 'http', 'socks'] as const) {
+    const inb = cfg.inbounds.find((i: any) => String(i?.type || '').toLowerCase() === kind && Number(i?.listen_port) > 0);
+    if (inb) {
+      const scheme = kind === 'socks' ? 'socks5' : 'http';
+      return `${scheme}://127.0.0.1:${Number(inb.listen_port)}`;
+    }
+  }
+  return null;
+}
+
 export function detectPrimaryProxyTag(cfg: Record<string, any> | null): string | null {
   if (!cfg) return null;
   const outbounds: any[] = Array.isArray(cfg.outbounds) ? cfg.outbounds : [];
@@ -247,6 +259,7 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
       outboundTags: [],
       inlineNodes: [],
       primaryProxyTag: null,
+      localProxyUrl: null,
       directTags: [],
       dnsServerTags: [],
       providerTags: [],
@@ -274,6 +287,7 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
   const outboundSet = new Set(outboundTags);
   const directTags = outbounds.filter((o: any) => o?.type === 'direct' && typeof o?.tag === 'string').map((o: any) => String(o.tag));
   const primaryProxyTag = detectPrimaryProxyTag(cfg);
+  const localProxyUrl = detectLocalProxyUrl(cfg);
 
   const inlineNodes: ProviderNode[] = outbounds
     .filter((o: any) => o && typeof o === 'object' && typeof o.tag === 'string' && PROXY_OUTBOUND_TYPES.has(String(o.type || '').toLowerCase()))
@@ -646,6 +660,49 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
     }
   }
 
+  // 3b. Cross-layer DNS vs Route boomerang mismatch (e.g. Google Play xn--ngstr-lra8j.com / gvt1.com in both cn.srs & gfw.srs)
+  {
+    const proxyRuleSetsInRoute = ['proxy', 'gfw', 'domain-ai', 'geosite-geolocation-!cn'].filter((tag) =>
+      allRouteConds.some((r: any) => toStringArray(r?.rule_set).includes(tag) && r?.outbound && !directTags.includes(r.outbound))
+    );
+    if (proxyRuleSetsInRoute.length > 0 && dnsRules.length > 0) {
+      const cnDnsIdx = dnsRules.findIndex((r: any) => {
+        const rs = collectNestedRuleArray(r, 'rule_set').map((x) => x.toLowerCase());
+        const sfx = collectNestedRuleArray(r, 'domain_suffix').map((x) => x.toLowerCase());
+        return (rs.includes('cn') || rs.includes('geosite-cn') || sfx.includes('.cn')) && typeof r?.server === 'string';
+      });
+      if (cnDnsIdx !== -1) {
+        const coveredBeforeCn = dnsRules.slice(0, cnDnsIdx).some((r: any) => {
+          const rs = collectNestedRuleArray(r, 'rule_set');
+          return rs.some((t) => proxyRuleSetsInRoute.includes(t));
+        });
+        const hasProxyOrFakeDns = dnsServers.some((srv: any) => srv?.type === 'fakeip' || (srv?.detour && !directTags.includes(srv.detour)));
+        if (!coveredBeforeCn && hasProxyOrFakeDns) {
+          issues.push({
+            id: 'dns-cn-proxy-mismatch',
+            severity: 'warning',
+            category: 'dns',
+            title: `DNS 规则中的国内 cn 分流 (#${cnDnsIdx + 1}) 早于代理规则集 (${proxyRuleSetsInRoute.join('/')})，易引发跨国折返死锁`,
+            detail: '部分双栖域名（如 Google Play 下载域名 xn--ngstr-lra8j.com、gvt1.com）同时存在于 cn 与 gfw 规则集中，会先拿到失效国内 IP 再被路由送进海外节点回连超时；建议在 cn DNS 规则前前置代理规则集走 FakeIP/远端解析。',
+            fixable: 'fix-dns-proxy-front'
+          });
+        }
+      }
+    }
+
+    const roIdx = routeRules.findIndex((r: any) => r?.action === 'route-options');
+    if (roIdx !== -1 && lastCnRouteIdx !== -1 && roIdx > lastCnRouteIdx && !routeRules.slice(roIdx + 1).some((r: any) => typeof r?.outbound === 'string')) {
+      issues.push({
+        id: 'dead-trailing-route-options',
+        severity: 'warning',
+        category: 'routing',
+        title: `route-options 规则 (#${roIdx + 1}) 位于主分流规则末尾，处于无效死位置`,
+        detail: 'route-options 属于非终结选项动作，排在所有代理/国内出站规则之后无法作用于已匹配连接（且 udp_disable_domain_unmapping 可能干扰 FakeIP UDP 还原），建议一键移除。',
+        fixable: 'remove-dead-route-options'
+      });
+    }
+  }
+
   // 4. 1.11–1.15 Deprecation & Modernization checks
   const tunIn = inbounds.find((i: any) => i?.type === 'tun');
   const hasDepTunStack = Boolean(tunIn && 'stack' in tunIn);
@@ -787,6 +844,7 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
     outboundTags,
     inlineNodes,
     primaryProxyTag,
+    localProxyUrl,
     directTags,
     dnsServerTags,
     providerTags,

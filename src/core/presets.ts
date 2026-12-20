@@ -1,5 +1,5 @@
 import { isAdsRouteRule, isCnOrDirectRouteRule } from './analyzer';
-import { insertJsoncArrayItem, moveJsoncArrayItem, parseJsonc, patchJsonc, patchJsoncMany } from './jsonc';
+import { insertJsoncArrayItem, moveJsoncArrayItem, parseJsonc, patchJsonc, patchJsoncMany, removeJsoncArrayItem } from './jsonc';
 import { parseAnyShareLink } from './subConvert';
 import type { Box4ConfigInfo } from './types';
 
@@ -49,7 +49,7 @@ export function fixShadowedRouteFinal(rawText: string): string {
     return keys.length === 1 && keys[0] === 'outbound';
   });
   if (idx === -1) return rawText;
-  return patchJsonc(rawText, ['route', 'rules', idx], undefined);
+  return removeJsoncArrayItem(rawText, ['route', 'rules'], idx);
 }
 
 export function fixFakeipRouteOrder(rawText: string): string {
@@ -660,4 +660,67 @@ export function switchRuleSetDownloadChannel(rawText: string, channel: string): 
 
 export function parseShareLink(uri: string): { outbound?: Record<string, any>; error?: string } {
   return parseAnyShareLink(uri);
+}
+
+export function fixDnsProxyFrontOrder(rawText: string): string {
+  const { data: cfg } = parseJsonc<any>(rawText);
+  if (!cfg || !Array.isArray(cfg.dns?.rules)) return rawText;
+  const dnsServers: any[] = Array.isArray(cfg.dns?.servers) ? cfg.dns.servers : [];
+  const fakeSrv = dnsServers.find((s) => s?.type === 'fakeip');
+  const proxyDnsSrv = fakeSrv || dnsServers.find((s) => s?.detour && s.detour !== 'direct');
+  if (!proxyDnsSrv?.tag) return rawText;
+
+  const routeRules: any[] = Array.isArray(cfg.route?.rules) ? cfg.route.rules : [];
+  const cands = ['proxy', 'gfw', 'domain-ai', 'geosite-geolocation-!cn'];
+  const activeProxySets = cands.filter((t) =>
+    JSON.stringify(routeRules).includes(`"${t}"`)
+  );
+  if (activeProxySets.length === 0) return rawText;
+
+  const cnDnsIdx = cfg.dns.rules.findIndex((r: any) => {
+    const rs = toStrArr(r?.rule_set).map((x) => x.toLowerCase());
+    const sfx = toStrArr(r?.domain_suffix).map((x) => x.toLowerCase());
+    return (rs.includes('cn') || rs.includes('geosite-cn') || sfx.includes('.cn')) && typeof r?.server === 'string';
+  });
+  if (cnDnsIdx === -1) return rawText;
+
+  if (fakeSrv?.tag) {
+    const hasV6Range = Boolean(fakeSrv.inet6_range || cfg.dns?.fakeip?.inet6_range);
+    if (hasV6Range) {
+      return insertJsoncArrayItem(rawText, ['dns', 'rules'], cnDnsIdx, {
+        rule_set: activeProxySets,
+        query_type: ['A', 'AAAA'],
+        server: fakeSrv.tag
+      });
+    }
+    let next = insertJsoncArrayItem(rawText, ['dns', 'rules'], cnDnsIdx, {
+      rule_set: activeProxySets,
+      query_type: ['A'],
+      server: fakeSrv.tag
+    });
+    next = insertJsoncArrayItem(next, ['dns', 'rules'], cnDnsIdx, {
+      rule_set: activeProxySets,
+      query_type: ['AAAA'],
+      action: 'predefined',
+      rcode: 'NOERROR'
+    });
+    return next;
+  }
+
+  return insertJsoncArrayItem(rawText, ['dns', 'rules'], cnDnsIdx, {
+    rule_set: activeProxySets,
+    server: proxyDnsSrv.tag
+  });
+}
+
+export function removeDeadRouteOptions(rawText: string): string {
+  const { data: cfg } = parseJsonc<any>(rawText);
+  const rules: any[] = Array.isArray(cfg?.route?.rules) ? cfg.route.rules : [];
+  let next = rawText;
+  for (let i = rules.length - 1; i >= 0; i--) {
+    if (rules[i]?.action === 'route-options' && !rules.slice(i + 1).some((r: any) => typeof r?.outbound === 'string')) {
+      next = removeJsoncArrayItem(next, ['route', 'rules'], i);
+    }
+  }
+  return next;
 }

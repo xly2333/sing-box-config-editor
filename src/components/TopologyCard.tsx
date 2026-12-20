@@ -1,0 +1,121 @@
+import React from 'react';
+import type { ConfigAnalysis } from '../core/types';
+
+type NavTab = 'overview' | 'rules' | 'providers' | 'features' | 'code';
+
+interface Props {
+  analysis: ConfigAnalysis;
+  onNavigate: (tab: NavTab) => void;
+}
+
+export const TopologyCard: React.FC<Props> = ({ analysis, onNavigate }) => {
+  const cfg = analysis.parsed;
+  if (!cfg) return null;
+
+  const inbounds: any[] = Array.isArray(cfg.inbounds) ? cfg.inbounds : [];
+  const dnsServers: any[] = Array.isArray(cfg.dns?.servers) ? cfg.dns.servers : [];
+  const dnsRules: any[] = Array.isArray(cfg.dns?.rules) ? cfg.dns.rules : [];
+  const routeRules: any[] = Array.isArray(cfg.route?.rules) ? cfg.route.rules : [];
+  const outbounds: any[] = Array.isArray(cfg.outbounds) ? cfg.outbounds : [];
+  const endpoints: any[] = Array.isArray(cfg.endpoints) ? cfg.endpoints : [];
+  const groups = outbounds.filter((o) => o?.type === 'selector' || o?.type === 'urltest');
+  const hasFakeIp = dnsServers.some((s) => s?.type === 'fakeip') || Boolean(cfg.dns?.fakeip?.enabled);
+  const hasSniff = routeRules.some((r) => r?.action === 'sniff') || inbounds.some((i) => i?.sniff);
+
+  const stages: Array<{
+    step: string;
+    title: string;
+    badge: string;
+    badgeCls: string;
+    items: string[];
+    targetTab: NavTab;
+  }> = [
+    {
+      step: '01 · 入站接管',
+      title: 'Inbounds',
+      badge: `${inbounds.length} 个`,
+      badgeCls: 'badge-purple',
+      items: inbounds.slice(0, 4).map((i) => `${i.type}${i.listen_port ? `:${i.listen_port}` : ''}`),
+      targetTab: 'features'
+    },
+    {
+      step: '02 · 嗅探 & DNS',
+      title: 'DNS / FakeIP',
+      badge: hasFakeIp ? 'FakeIP 开启' : `${dnsServers.length} 服务`,
+      badgeCls: hasFakeIp ? 'badge-emerald' : 'badge-sky',
+      items: [
+        hasSniff ? 'sniff 协议嗅探' : '无嗅探',
+        `${dnsRules.length} 条 DNS 规则`,
+        `策略: ${cfg.dns?.strategy || '默认双栈'}`
+      ],
+      targetTab: 'rules'
+    },
+    {
+      step: '03 · 路由分流',
+      title: 'Route & RuleSets',
+      badge: `${routeRules.length} 规则`,
+      badgeCls: 'badge-sky',
+      items: [
+        `${analysis.expandedRuleSets.length} 个展开规则集`,
+        `兜底: ${cfg.route?.final || '默认'}`
+      ],
+      targetTab: 'rules'
+    },
+    {
+      step: '04 · 策略编排',
+      title: 'Policy Groups',
+      badge: `${groups.length} 组`,
+      badgeCls: 'badge-amber',
+      items: groups.slice(0, 4).map((g) => `${g.tag} (${g.type === 'urltest' ? '自动' : '手动'})`),
+      targetTab: 'providers'
+    },
+    {
+      step: '05 · 落地出口',
+      title: 'Nodes & Endpoints',
+      badge: `${analysis.providerTags.length} 订阅 · ${analysis.inlineNodes.length} 内联`,
+      badgeCls: 'badge-emerald',
+      items: [
+        ...analysis.providerTags.map((p) => `Provider: ${p}`),
+        ...(analysis.inlineNodes.length ? [`直写节点 ×${analysis.inlineNodes.length}`] : []),
+        ...endpoints.map((e) => `${e.type}: ${e.tag}`)
+      ].slice(0, 4),
+      targetTab: 'providers'
+    }
+  ];
+
+  return (
+    <div className="card">
+      <div className="card-header">
+        <h2 className="card-title">流量拓扑全景流水线（点击任意阶段直达编辑）</h2>
+        <span className="muted mono">Inbounds → Sniff/DNS → Route → Groups → Outbounds</span>
+      </div>
+      <div className="topology-grid">
+        {stages.map((st) => (
+          <div
+            key={st.step}
+            className="stat-box topology-stage"
+            onClick={() => onNavigate(st.targetTab)}
+            title="点击跳转到对应配置页"
+          >
+            <div className="row-between">
+              <span className="stat-label">{st.step}</span>
+              <span className={`badge ${st.badgeCls}`}>{st.badge}</span>
+            </div>
+            <strong className="stat-value">{st.title}</strong>
+            <div className="chip-list">
+              {st.items.length > 0 ? (
+                st.items.map((it, idx) => (
+                  <span key={idx} className="badge badge-muted mono">
+                    {it}
+                  </span>
+                ))
+              ) : (
+                <span className="muted">未配置</span>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};

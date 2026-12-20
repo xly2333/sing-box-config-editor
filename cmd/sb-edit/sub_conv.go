@@ -59,6 +59,29 @@ func convertSubBody(rawText string) (string, []map[string]any) {
 	if strings.HasPrefix(nc, "{") {
 		var rawObj map[string]any
 		if json.Unmarshal([]byte(nc), &rawObj) == nil {
+		if srvs, ok := rawObj["servers"].([]any); ok && len(srvs) > 0 {
+			var sip []map[string]any
+			for _, it := range srvs {
+				m, _ := it.(map[string]any)
+				srv, _ := m["server"].(string)
+				portF, _ := m["server_port"].(float64)
+				mth, _ := m["method"].(string)
+				pw, _ := m["password"].(string)
+				rem, _ := m["remarks"].(string)
+				if srv != "" && int(portF) > 0 && mth != "" {
+					ob := map[string]any{"type": "shadowsocks", "tag": firstNonEmpty(rem, "ss-"+srv), "server": srv, "server_port": int(portF), "method": mth, "password": pw}
+					if pl, _ := m["plugin"].(string); pl != "" {
+						if pl == "simple-obfs" { pl = "obfs-local" }
+						ob["plugin"] = pl
+						if po, _ := m["plugin_opts"].(string); po != "" { ob["plugin_opts"] = po }
+					}
+					sip = append(sip, ob)
+				}
+			}
+			if len(sip) > 0 {
+				return "sip008-json", dedupOutboundTags(sip)
+			}
+		}
 			if xr := parseXrayJSONOutbounds(rawObj); len(xr) > 0 {
 				return "xray-json", dedupOutboundTags(xr)
 			}
