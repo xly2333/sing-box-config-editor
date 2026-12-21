@@ -12,7 +12,7 @@ const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const DIST_DIR = path.join(PROJECT_ROOT, 'dist');
-const APP_VERSION = 'v1.7.0';
+const APP_VERSION = 'v1.7.1';
 
 function parseArgs(argv) {
   const out = { port: 9099, host: '127.0.0.1', dir: process.env.SINGBOX_DIR || '', boxRoot: process.env.BOX4_ROOT || process.env.BOX_ROOT || '' };

@@ -140,7 +140,9 @@ export type LintFixAction =
   | 'modernize-114'
   | 'set-box4-core-mode'
   | 'fix-dns-proxy-front'
-  | 'remove-dead-route-options';
+  | 'remove-dead-route-options'
+  | 'add-ebpf-cnip-bypass'
+  | 'hoist-direct-before-ads';
 
 export interface LintIssue {
   id: string;

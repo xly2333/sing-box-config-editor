@@ -51,10 +51,15 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
         strict_route: false
       };
     } else if (newType === 'ebpf') {
+      const hasCnip = analysis.expandedRuleSets.some((r) => r.tag === 'cnip');
       obj = {
         type: 'ebpf',
         tag,
-        local: { enabled: true, bypass_exclude: ['100.64.0.0/10', 'fd7a:115c:a1e0::/48'] }
+        local: {
+          enabled: true,
+          ...(hasCnip ? { bypass_rule_set: ['cnip'] } : {}),
+          bypass_exclude: ['100.64.0.0/10', 'fd7a:115c:a1e0::/48']
+        }
       };
     } else if (newType === 'tproxy') {
       obj = { type: 'tproxy', tag, listen: '::', listen_port: 1536 };
@@ -129,6 +134,7 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
           const typ = String(inb?.type || '').toLowerCase();
           const addrs = Array.isArray(inb?.address) ? inb.address.join(', ') : (inb?.address || '');
           const exclAddrs = Array.isArray(inb?.route_exclude_address) ? inb.route_exclude_address.join(', ') : '';
+          const ebpfBypassRs = Array.isArray(inb?.local?.bypass_rule_set) ? inb.local.bypass_rule_set.join(', ') : (inb?.local?.bypass_rule_set || '');
           const ebpfExcl = Array.isArray(inb?.local?.bypass_exclude) ? inb.local.bypass_exclude.join(', ') : '';
           const ebpfPorts = Array.isArray(inb?.local?.bypass_port) ? inb.local.bypass_port.join(', ') : '';
 
@@ -222,9 +228,56 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
                       <input type="checkbox" checked={inb.local?.enabled !== false} onChange={(e) => setInb(idx, ['local', 'enabled'], e.target.checked)} />
                       local.enabled（本机 cgroup 接管）
                     </label>
+                    <label className="check-pill">
+                      <input type="checkbox" checked={inb.local?.ipv6 !== false} onChange={(e) => setInb(idx, ['local', 'ipv6'], e.target.checked ? undefined : false)} />
+                      local.ipv6（接管本机 IPv6 套接字）
+                    </label>
                     <div className="field">
-                      <label>cgroup_path（留空自动探测）</label>
-                      <input className="input mono" placeholder="默认根 cgroupv2" value={inb.local?.cgroup_path || ''} onChange={(e) => setInb(idx, ['local', 'cgroup_path'], e.target.value.trim() || undefined)} />
+                      <label>DNS 接管模式 (local.dns_mode)</label>
+                      <select className="select mono" value={inb.local?.dns_mode || ''} onChange={(e) => setInb(idx, ['local', 'dns_mode'], e.target.value || undefined)}>
+                        <option value="">hijack（默认优先劫持 53 端口）</option>
+                        <option value="respect_policy">respect_policy（先走旁路策略）</option>
+                        <option value="off">off（不劫持 53 端口）</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="grid-2">
+                    <div className="field">
+                      <label>内核级直通规则集 (local.bypass_rule_set，推荐填 cnip 保国内双栈 0ms 回落)</label>
+                      <div className="row">
+                        <input
+                          className="input mono flex-1"
+                          placeholder="如 cnip"
+                          value={ebpfBypassRs}
+                          onChange={(e) => {
+                            const list = parseCsvList(e.target.value);
+                            setInb(idx, ['local', 'bypass_rule_set'], list.length ? list : undefined);
+                          }}
+                        />
+                        {analysis.expandedRuleSets.some((r) => r.tag === 'cnip') && !parseCsvList(String(ebpfBypassRs)).includes('cnip') && (
+                          <button type="button" className="btn btn-xs btn-emerald" onClick={() => setInb(idx, ['local', 'bypass_rule_set'], [...parseCsvList(String(ebpfBypassRs)), 'cnip'])}>
+                            + cnip
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="field">
+                      <label>排除绕过网段 (local.bypass_exclude，保留 Tailscale 100.64.0.0/10 进核心)</label>
+                      <input
+                        className="input mono"
+                        placeholder="100.64.0.0/10, fd7a:115c:a1e0::/48"
+                        value={ebpfExcl}
+                        onChange={(e) => {
+                          const list = parseCsvList(e.target.value);
+                          setInb(idx, ['local', 'bypass_exclude'], list.length ? list : undefined);
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <div className="grid-2">
+                    <div className="field">
+                      <label>cgroup_path（留空自动探测根 cgroupv2）</label>
+                      <input className="input mono" placeholder="默认自动探测" value={inb.local?.cgroup_path || ''} onChange={(e) => setInb(idx, ['local', 'cgroup_path'], e.target.value.trim() || undefined)} />
                     </div>
                     <div className="field">
                       <label>绕过端口 (local.bypass_port，逗号分隔)</label>
@@ -238,18 +291,6 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
                         }}
                       />
                     </div>
-                  </div>
-                  <div className="field">
-                    <label>排除绕过网段 (local.bypass_exclude，让 Tailscale 100.64.0.0/10 进入核心路由)</label>
-                    <input
-                      className="input mono"
-                      placeholder="100.64.0.0/10, fd7a:115c:a1e0::/48"
-                      value={ebpfExcl}
-                      onChange={(e) => {
-                        const list = parseCsvList(e.target.value);
-                        setInb(idx, ['local', 'bypass_exclude'], list.length ? list : undefined);
-                      }}
-                    />
                   </div>
                 </>
               )}

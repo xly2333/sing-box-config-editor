@@ -81,7 +81,9 @@ export function hoistAdsRejectRule(rawText: string): string {
   if (adsIdx <= 0) return rawText;
   let targetIdx = 0;
   rules.forEach((r, idx) => {
-    if (idx < adsIdx && (r?.action === 'sniff' || r?.action === 'hijack-dns' || (r?.action === 'reject' && idx <= 6))) {
+    const rs = toStrArr(r?.rule_set);
+    const isStandaloneDirect = rs.includes('direct') && !rs.some((x) => /^(cn|cnip|geosite-cn|geoip-cn)$/i.test(x));
+    if (idx < adsIdx && (r?.action === 'sniff' || r?.action === 'hijack-dns' || isStandaloneDirect || (r?.action === 'reject' && idx <= 6))) {
       targetIdx = idx + 1;
     }
   });
@@ -571,6 +573,12 @@ export function switchPlatformInbounds(
       ...prevLocal,
       enabled: prevLocal.enabled !== undefined ? prevLocal.enabled : true
     };
+    const rsTags = new Set<string>();
+    (Array.isArray(cfg.route?.rule_set) ? cfg.route.rule_set : []).forEach((rs: any) => toStrArr(rs?.tag).forEach((t) => rsTags.add(t)));
+    const cnipTag = ['cnip', 'geoip-cn', 'cn-ip'].find((t) => rsTags.has(t));
+    if (cnipTag && (!Array.isArray(localObj.bypass_rule_set) || localObj.bypass_rule_set.length === 0)) {
+      localObj.bypass_rule_set = [cnipTag];
+    }
     if (hasTs && (!Array.isArray(localObj.bypass_exclude) || localObj.bypass_exclude.length === 0)) {
       localObj.bypass_exclude = ['100.64.0.0/10', 'fd7a:115c:a1e0::/48'];
     }
@@ -720,6 +728,59 @@ export function removeDeadRouteOptions(rawText: string): string {
   for (let i = rules.length - 1; i >= 0; i--) {
     if (rules[i]?.action === 'route-options' && !rules.slice(i + 1).some((r: any) => typeof r?.outbound === 'string')) {
       next = removeJsoncArrayItem(next, ['route', 'rules'], i);
+    }
+  }
+  return next;
+}
+
+export function addEbpfCnipBypass(rawText: string): string {
+  const { data: cfg } = parseJsonc<any>(rawText);
+  if (!cfg || !Array.isArray(cfg.inbounds)) return rawText;
+  const ebpfIdx = cfg.inbounds.findIndex((i: any) => i?.type === 'ebpf');
+  if (ebpfIdx === -1) return rawText;
+  const rsTags = new Set<string>();
+  (Array.isArray(cfg.route?.rule_set) ? cfg.route.rule_set : []).forEach((rs: any) => toStrArr(rs?.tag).forEach((t) => rsTags.add(t)));
+  const cnipTag = ['cnip', 'geoip-cn', 'cn-ip'].find((t) => rsTags.has(t));
+  if (!cnipTag) return rawText;
+  const cur = toStrArr(cfg.inbounds[ebpfIdx]?.local?.bypass_rule_set);
+  if (cur.includes(cnipTag)) return rawText;
+  let next = patchJsonc(rawText, ['inbounds', ebpfIdx, 'local', 'enabled'], true);
+  next = patchJsonc(next, ['inbounds', ebpfIdx, 'local', 'bypass_rule_set'], [...cur, cnipTag]);
+  return next;
+}
+
+export function hoistDirectBeforeAds(rawText: string): string {
+  let next = rawText;
+  const isStandalone = (r: any) => {
+    const rs = toStrArr(r?.rule_set);
+    return rs.includes('direct') && !rs.some((x) => /^(cn|cnip|geosite-cn|geoip-cn)$/i.test(x));
+  };
+  {
+    const { data: cfg } = parseJsonc<any>(next);
+    const dnsRules: any[] = Array.isArray(cfg?.dns?.rules) ? cfg.dns.rules : [];
+    const adsIdx = dnsRules.findIndex((r) => JSON.stringify(r?.rule_set || r?.rules || '').match(/geosite-category-ads|adblock|awavenue/i));
+    const dirIdx = dnsRules.findIndex((r) => isStandalone(r));
+    if (adsIdx !== -1 && dirIdx !== -1 && dirIdx > adsIdx) {
+      next = moveJsoncArrayItem(next, ['dns', 'rules'], dirIdx, adsIdx);
+    }
+  }
+  {
+    const { data: cfg } = parseJsonc<any>(next);
+    const routeRules: any[] = Array.isArray(cfg?.route?.rules) ? cfg.route.rules : [];
+    const adsIdx = routeRules.findIndex((r) => isAdsRouteRule(r));
+    const dirIdx = routeRules.findIndex((r) => isStandalone(r));
+    if (adsIdx !== -1 && dirIdx !== -1 && dirIdx > adsIdx) {
+      next = moveJsoncArrayItem(next, ['route', 'rules'], dirIdx, adsIdx);
+    } else if (adsIdx !== -1 && dirIdx === -1) {
+      const bundledIdx = routeRules.findIndex((r) => toStrArr(r?.rule_set).includes('direct'));
+      if (bundledIdx > adsIdx) {
+        const bundled = routeRules[bundledIdx];
+        const restSets = toStrArr(bundled.rule_set).filter((x) => x !== 'direct');
+        if (restSets.length > 0 && bundled.outbound) {
+          next = patchJsonc(next, ['route', 'rules', bundledIdx, 'rule_set'], restSets);
+          next = insertJsoncArrayItem(next, ['route', 'rules'], adsIdx, { rule_set: ['direct'], outbound: bundled.outbound });
+        }
+      }
     }
   }
   return next;

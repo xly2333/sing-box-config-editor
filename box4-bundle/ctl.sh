@@ -26,8 +26,21 @@ is_running() {
   return 1
 }
 
+sync_staged_bin() {
+  if [ -f "${STATE_DIR}/sb-edit" ]; then
+    if [ ! -f "$BIN" ] || ! cmp -s "${STATE_DIR}/sb-edit" "$BIN" 2>/dev/null; then
+      mkdir -p "$(dirname "$BIN")"
+      cp -f "${STATE_DIR}/sb-edit" "$BIN" 2>/dev/null && rm -f "${STATE_DIR}/sb-edit" 2>/dev/null || true
+      chmod 0755 "$BIN" 2>/dev/null || true
+    else
+      rm -f "${STATE_DIR}/sb-edit" 2>/dev/null || true
+    fi
+  fi
+}
+
 do_start() {
   mkdir -p "$STATE_DIR"
+  sync_staged_bin
   [ -f "$BIN" ] && [ ! -x "$BIN" ] && chmod 0755 "$BIN" 2>/dev/null || true
   if [ ! -x "$BIN" ]; then
     echo "[sb-edit] ERROR: binary not found or not executable: $BIN"
@@ -111,7 +124,7 @@ do_uninstall() {
 case "$1" in
   start)        do_start ;;
   stop)         do_stop ;;
-  restart)      do_stop; sleep 1; do_start ;;
+  restart)      do_stop; sync_staged_bin; sleep 1; do_start ;;
   status)       do_status ;;
   enable-boot)  do_enable_boot ;;
   disable-boot) do_disable_boot ;;

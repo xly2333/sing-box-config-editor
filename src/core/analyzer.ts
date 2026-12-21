@@ -543,6 +543,24 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
     checkResolverRef(hc?.domain_resolver, `http_clients[${hc?.tag}]`);
   }
 
+  for (const inb of inbounds) {
+    if (inb?.type === 'ebpf') {
+      for (const scope of ['local', 'shared'] as const) {
+        for (const rs of toStringArray(inb?.[scope]?.bypass_rule_set)) {
+          if (!ruleSetSet.has(rs)) {
+            issues.push({
+              id: `ref-ebpf-rs-${scope}-${rs}`,
+              severity: 'error',
+              category: 'reference',
+              title: `ebpf 入站 ${scope}.bypass_rule_set 引用了不存在的 rule_set: "${rs}"`,
+              detail: '请检查 route.rule_set 中是否定义了该 IP 规则集（如 cnip）。'
+            });
+          }
+        }
+      }
+    }
+  }
+
   // 2. Shadowed / dead final checks
   if (cfg.route?.final && routeRules.length > 0) {
     const idx = routeRules.findIndex((r: any) => isUnconditionalRule(r) && typeof r.outbound === 'string');
@@ -598,7 +616,27 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
     });
   }
 
+  const isStandaloneDirectRule = (r: any) => {
+    const rs = collectNestedRuleArray(r, 'rule_set');
+    return rs.includes('direct') && !rs.some((x) => /^(cn|cnip|geosite-cn|geoip-cn)$/i.test(x));
+  };
+  const routeDirectSetIdx = routeRules.findIndex((r: any) => isStandaloneDirectRule(r));
+  const dnsAdsIdx = dnsRules.findIndex((r: any) => collectNestedRuleArray(r, 'rule_set').some((x) => /ads|adblock|awavenue/i.test(x)));
+  const dnsDirectSetIdx = dnsRules.findIndex((r: any) => isStandaloneDirectRule(r));
   const adsRejectIdx = routeRules.findIndex((r: any) => isAdsRouteRule(r));
+  if (
+    (adsRejectIdx !== -1 && routeDirectSetIdx !== -1 && adsRejectIdx < routeDirectSetIdx) ||
+    (dnsAdsIdx !== -1 && dnsDirectSetIdx !== -1 && dnsAdsIdx < dnsDirectSetIdx)
+  ) {
+    issues.push({
+      id: 'ads-before-direct-whitelist',
+      severity: 'warning',
+      category: 'routing',
+      title: '远程广告拦截规则 (geosite-category-ads-all) 排在本地强制直连白名单 (direct) 之前',
+      detail: 'geosite-category-ads-all 内含微信 HTTPDNS (dns.weixin.qq.com.cn) 与 QQ 核心长连接 (configsvr/openmsf.3g.qq.com) 等误杀项；将 direct 白名单前置到广告规则之前即可免误杀且随时支持热放行。',
+      fixable: 'hoist-direct-before-ads'
+    });
+  }
   if (adsRejectIdx !== -1 && ((lastCnRouteIdx !== -1 && adsRejectIdx > lastCnRouteIdx) || (fakeIpRuleIdx !== -1 && adsRejectIdx > fakeIpRuleIdx))) {
     issues.push({
       id: 'ads-rule-too-late',
@@ -744,6 +782,22 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
         '检测到 tun.strict_route=true、route.find_process=true 或 process_name 规则，Windows 玩米哈游/反作弊游戏时可能触发 WFP 冲突或冻结卡顿。',
       fixable: 'enable-anticheat'
     });
+  }
+
+  // 5b. eBPF local interception missing cnip bypass_rule_set (breaks WeChat Happy Eyeballs IPv6->IPv4 fallback on IPv4-only Wi-Fi)
+  if (ebpfIn && ebpfIn?.local?.enabled !== false) {
+    const curBypassRs = toStringArray(ebpfIn?.local?.bypass_rule_set);
+    const cnipCand = ['cnip', 'geoip-cn', 'cn-ip'].find((t) => ruleSetSet.has(t));
+    if (curBypassRs.length === 0 && cnipCand) {
+      issues.push({
+        id: 'ebpf-missing-bypass-ruleset',
+        severity: 'warning',
+        category: 'routing',
+        title: `ebpf-in 未开启 local.bypass_rule_set: ["${cnipCand}"] 内核直通旁路`,
+        detail: '在无 IPv6 出口的 Wi-Fi 下，ebpf-in 会先接管微信等国内双栈 IPv6 连接再由 direct 拨号报 network is unreachable，破坏内核 0ms ENETUNREACH 秒回落 IPv4 机制（UDP 443/8000 更会黑洞转圈）；开启内核级 cnip 旁路即可根治（DNS 53 端口仍由 dns_mode=hijack 优先接管）。',
+        fixable: 'add-ebpf-cnip-bypass'
+      });
+    }
   }
 
   // 6. Box4 cross-file inbound, eBPF dual-hijack & port checks

@@ -3,12 +3,14 @@ import { createPlatformBridge } from './adapters/bridge';
 import { analyzeConfig, parseProviderFile } from './core/analyzer';
 import { parseJsonc } from './core/jsonc';
 import {
+  addEbpfCnipBypass,
   addUrltestExclude,
   applyAntiCheatShield,
   fixDnsProxyFrontOrder,
   fixFakeipRouteOrder,
   fixShadowedRouteFinal,
   hoistAdsRejectRule,
+  hoistDirectBeforeAds,
   lockApiToLoopback,
   modernizeConfig114,
   preferAlidnsForCn,
@@ -484,6 +486,14 @@ export const App: React.FC = () => {
         updateConfig((prev) => removeDeadRouteOptions(prev));
         notify('已移除路由表末尾无效的 route-options 规则');
         break;
+      case 'add-ebpf-cnip-bypass':
+        updateConfig((prev) => addEbpfCnipBypass(prev));
+        notify('已为 ebpf-in 开启 local.bypass_rule_set: ["cnip"] 内核级国内双栈直通');
+        break;
+      case 'hoist-direct-before-ads':
+        updateConfig((prev) => hoistDirectBeforeAds(prev));
+        notify('已将本地 direct 强制直连白名单移至广告拦截规则之前，防止误杀微信/QQ HTTPDNS');
+        break;
       case 'set-box4-core-mode':
         if (env?.box4 && bridge?.updateBox4Settings) {
           const r = await bridge.updateBox4Settings({ PROXY_MODE: 3 });
@@ -561,7 +571,7 @@ export const App: React.FC = () => {
         <div className="topbar-brand">
           <span className="topbar-logo">SB</span>
           <span className="topbar-title">{lang === 'en' ? 'sing-box Config Editor' : 'sing-box 配置修改器'}</span>
-          <span className="badge badge-muted mono">v1.7.0</span>
+          <span className="badge badge-muted mono">v1.7.1</span>
           <span className={`badge ${env?.adapter === 'ksu' ? 'badge-purple' : env?.adapter === 'http' ? 'badge-sky' : 'badge-amber'}`}>
             {envLabel}
           </span>

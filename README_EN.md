@@ -10,18 +10,20 @@ A lossless JSONC configuration editor and multi-format converter built for **`si
 - `http://127.0.0.1:9999` — sing-box Native API Dashboard
 - `http://127.0.0.1:9099` — **`sb-edit` Config Editor** (supports PWA "Add to Home Screen")
 
-## Key Features (`v1.7.0`)
+## Key Features (`v1.7.1`)
 
-- **Modular UI Refactor & Code Splitting (v1.7.0)**: Top-bar **Undo / Redo stack** (`Ctrl+Z / Ctrl+Y`), **full-window drag-and-drop import overlay**, and unsaved-changes guard; secondary pill sub-navigation across Routing / Proxies / Features tabs; themed `DialogProvider` modals replacing all native browser `confirm/prompt` dialogs for Android WebView compatibility; `React.lazy` chunk splitting and refined light/dark terminal & diff contrast.
+- **eBPF Kernel-Level CNIP Bypass, Direct Whitelist Guard & `ETXTBSY`-Free Staged Upgrade (v1.7.1)**: Visual controls and 1-click lint fix for `ebpf-in` `local.bypass_rule_set: ["cnip"]`, `local.dns_mode`, and `local.ipv6` (preserving Linux kernel 0ms `ENETUNREACH` Happy Eyeballs IPv6->IPv4 fallback for WeChat on IPv4-only Wi-Fi); 1-click hoisting of local `direct` whitelist rules ahead of `geosite-category-ads-all` to prevent false-positive blocking of WeChat/QQ HTTPDNS; `ctl.sh` automatically consumes staged `sbedit/sb-edit` binaries on restart without `ETXTBSY` errors.
 
-- **Node Batch Operators & Classical Rule Converter (v1.7.0)**: Create nodes from 10 protocol templates, batch add/strip country flag emojis, strip `tls.ech`, regex rename/filter, batch set chain-proxy `detour`, reverse-export nodes to share URIs / Base64, parse SIP008 JSON, and auto-generate regional groups; paste Surge / Clash / QX / AdGuard classical rules directly into local rule-sets, install curated remote `.srs` presets in 1 click, inspect the 5-scenario DNS/Route behavioral matrix & live topology pipeline, and switch topbar/nav UI between Chinese & English.
+- **Modular UI Refactor & Code Splitting (v1.7.1)**: Top-bar **Undo / Redo stack** (`Ctrl+Z / Ctrl+Y`), **full-window drag-and-drop import overlay**, and unsaved-changes guard; secondary pill sub-navigation across Routing / Proxies / Features tabs; themed `DialogProvider` modals replacing all native browser `confirm/prompt` dialogs for Android WebView compatibility; `React.lazy` chunk splitting and refined light/dark terminal & diff contrast.
 
-- **Bidirectional Subscription-Group Binding (v1.7.0)**: Add subscriptions in 3 modes (Remote Provider, Remote-to-Inline `outbounds` for official cores, or Local Provider) with multi-group selection and automatic `use_all_providers` splitting on unchecked groups; toggle bindings from either subscription cards or group cards.
-- **Full-Config Visual Editing & Universal JSONC Feature Tree (v1.7.0)**: Visual CRUD and deep parameter controls for `dns.servers` & FakeIP v4/v6 ranges, `route.rule_set` & route globals, `inbounds` (`tun / ebpf / tproxy / redirect / mixed`), `log / ntp / http_clients / experimental / services[api]` secrets, plus a searchable **Universal JSONC Feature Tree Editor** to toggle or add arbitrary/experimental fields losslessly.
+- **Node Batch Operators & Classical Rule Converter (v1.7.1)**: Create nodes from 10 protocol templates, batch add/strip country flag emojis, strip `tls.ech`, regex rename/filter, batch set chain-proxy `detour`, reverse-export nodes to share URIs / Base64, parse SIP008 JSON, and auto-generate regional groups; paste Surge / Clash / QX / AdGuard classical rules directly into local rule-sets, install curated remote `.srs` presets in 1 click, inspect the 5-scenario DNS/Route behavioral matrix & live topology pipeline, and switch topbar/nav UI between Chinese & English.
 
-- **Lossless Group Type Conversion & Probe Traffic Control (v1.7.0)**: 1-click switch between `urltest` and manual `selector`, batch regional-to-manual conversion, global reference-propagating group rename & safe delete, provider `health_check` toggle, and automatic local-proxy fallback for subscription fetching across Go, Node, and KernelSU bridges.
-- **Visual `dns.rules` & Static Hosts Editor + Cross-Layer Boomerang Lint (v1.7.0)**: Reorder/add/delete `dns.rules`, manage `hosts` static mappings, and auto-fix domestic `cn` DNS vs. proxy route boomerang deadlocks; AST raw-slice array move/delete preserves each item's own inline `//` comments.
-- **Line-Numbered Code Editor & Mobile Portrait Topbar (v1.7.0)**: Synchronized line gutter, keyword search, jump-to-line, `Tab / Shift+Tab` indentation, 1-click syntax-error jump, zero-overflow mobile topbar, and automatic BOM-free UNIX LF normalization on all writes.
+- **Bidirectional Subscription-Group Binding (v1.7.1)**: Add subscriptions in 3 modes (Remote Provider, Remote-to-Inline `outbounds` for official cores, or Local Provider) with multi-group selection and automatic `use_all_providers` splitting on unchecked groups; toggle bindings from either subscription cards or group cards.
+- **Full-Config Visual Editing & Universal JSONC Feature Tree (v1.7.1)**: Visual CRUD and deep parameter controls for `dns.servers` & FakeIP v4/v6 ranges, `route.rule_set` & route globals, `inbounds` (`tun / ebpf / tproxy / redirect / mixed`), `log / ntp / http_clients / experimental / services[api]` secrets, plus a searchable **Universal JSONC Feature Tree Editor** to toggle or add arbitrary/experimental fields losslessly.
+
+- **Lossless Group Type Conversion & Probe Traffic Control (v1.7.1)**: 1-click switch between `urltest` and manual `selector`, batch regional-to-manual conversion, global reference-propagating group rename & safe delete, provider `health_check` toggle, and automatic local-proxy fallback for subscription fetching across Go, Node, and KernelSU bridges.
+- **Visual `dns.rules` & Static Hosts Editor + Cross-Layer Boomerang Lint (v1.7.1)**: Reorder/add/delete `dns.rules`, manage `hosts` static mappings, and auto-fix domestic `cn` DNS vs. proxy route boomerang deadlocks; AST raw-slice array move/delete preserves each item's own inline `//` comments.
+- **Line-Numbered Code Editor & Mobile Portrait Topbar (v1.7.1)**: Synchronized line gutter, keyword search, jump-to-line, `Tab / Shift+Tab` indentation, 1-click syntax-error jump, zero-overflow mobile topbar, and automatic BOM-free UNIX LF normalization on all writes.
 
 - **Lossless JSONC Editing & Multi-Config Switcher**: AST-level partial patching via `jsonc-parser` preserves inline `//` comments and formatting; switch across multiple workspace config files (`config.json`, `config.json23`, `configs/*.json`) or save-as from the top bar.
 - **Universal Multi-Format Import & Browser `box.zip` Extractor**: Directly load or convert native `sing-box` JSONC, **Clash / Mihomo `.yaml`** (inline `proxies` & `proxy-providers`), **Xray `.json`**, Base64 subscriptions, bulk share URIs, or full Android **`box.zip`** archives (zero-dependency browser extraction of configs, `source/*.json` rule-sets, and virtual `box4` diagnostics).
@@ -37,14 +39,14 @@ A lossless JSONC configuration editor and multi-format converter built for **`si
 
 | Artifact | Platform | Description |
 | :--- | :--- | :--- |
-| `sb-edit-android-arm64-v1.7.0.zip` | **Android Root (`box4` / KernelSU / Magisk / APatch)** | **Recommended**: Single Go binary (no module flash or reboot needed), includes `ctl.sh` & `install.sh` with boot autostart |
-| `sing-box-edit-windows-amd64-v1.7.0.exe` | **Windows Desktop (x64)** | **Recommended**: Zero-dependency single `.exe` (no Node.js required), launches `http://127.0.0.1:9099` without a console window |
-| `sing-box-edit-ksu-v1.7.0.zip` | Android KernelSU / APatch / Magisk (WebUI-X) | Pure static WebUI module, zero background daemon |
-| `sing-box-edit-portable-v1.7.0.zip` | Linux / macOS / Node.js Desktop | Portable bundle (requires Node.js 18+) |
-| `sing-box-edit-web-static-v1.7.0.zip` | Any Browser / Static Hosting | Pure offline static web app supporting multi-format & `box.zip` import |
+| `sb-edit-android-arm64-v1.7.1.zip` | **Android Root (`box4` / KernelSU / Magisk / APatch)** | **Recommended**: Single Go binary (no module flash or reboot needed), includes `ctl.sh` & `install.sh` with boot autostart |
+| `sing-box-edit-windows-amd64-v1.7.1.exe` | **Windows Desktop (x64)** | **Recommended**: Zero-dependency single `.exe` (no Node.js required), launches `http://127.0.0.1:9099` without a console window |
+| `sing-box-edit-ksu-v1.7.1.zip` | Android KernelSU / APatch / Magisk (WebUI-X) | Pure static WebUI module, zero background daemon |
+| `sing-box-edit-portable-v1.7.1.zip` | Linux / macOS / Node.js Desktop | Portable bundle (requires Node.js 18+) |
+| `sing-box-edit-web-static-v1.7.1.zip` | Any Browser / Static Hosting | Pure offline static web app supporting multi-format & `box.zip` import |
 
 ### Android Root Module-Free Install
-1. Extract `sb-edit-android-arm64-v1.7.0.zip` to a temporary folder (e.g., `/sdcard/Download/sb-edit`);
+1. Extract `sb-edit-android-arm64-v1.7.1.zip` to a temporary folder (e.g., `/sdcard/Download/sb-edit`);
 2. Run in a Root shell:
    ```sh
    su -c 'sh /sdcard/Download/sb-edit/install.sh'
@@ -52,7 +54,7 @@ A lossless JSONC configuration editor and multi-format converter built for **`si
 3. Open **`http://127.0.0.1:9099`** in your mobile browser.
 
 ### Windows Desktop
-- Place `sing-box-edit-windows-amd64-v1.7.0.exe` inside your `sing-box` directory and double-click to open `http://127.0.0.1:9099`.
+- Place `sing-box-edit-windows-amd64-v1.7.1.exe` inside your `sing-box` directory and double-click to open `http://127.0.0.1:9099`.
 
 ---
 

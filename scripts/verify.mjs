@@ -185,6 +185,7 @@ try {
   let patched = mod.fixShadowedRouteFinal(FIXTURE_CONFIG);
   patched = mod.fixFakeipRouteOrder(patched);
   patched = mod.hoistAdsRejectRule(patched);
+  patched = mod.hoistDirectBeforeAds(patched);
   patched = mod.addUrltestExclude(patched);
   patched = mod.lockApiToLoopback(patched);
   patched = mod.preferAlidnsForCn(patched);
@@ -308,6 +309,49 @@ try {
     throw new Error('Unexpected box4 issue under PROXY_MODE=3 Core mode');
   }
   console.log('[2] box4 ebpf-in vs PROXY_MODE=0 conflict detection & PROXY_MODE=3 Core pass: PASS');
+
+  // [2a] v1.7.1 ebpf-in cnip bypass_rule_set & direct-before-ads whitelist hoisting
+  const ebpfNoBypass = mod.patchJsonc(ebpfCfg, ['inbounds', 0, 'local', 'bypass_rule_set'], undefined);
+  if (!mod.analyzeConfig(ebpfNoBypass, coreBox4).issues.some((i) => i.fixable === 'add-ebpf-cnip-bypass')) {
+    throw new Error('Expected add-ebpf-cnip-bypass lint issue when ebpf-in lacks local.bypass_rule_set');
+  }
+  const ebpfWithBypass = mod.addEbpfCnipBypass(ebpfNoBypass);
+  if (JSON.stringify(mod.parseJsonc(ebpfWithBypass).data.inbounds[0].local.bypass_rule_set) !== '["cnip"]') {
+    throw new Error('addEbpfCnipBypass failed to set ["cnip"]');
+  }
+  const adsBeforeDirectSeed = JSON.stringify({
+    dns: {
+      servers: [{ type: 'quic', tag: 'ali', server: '223.5.5.5' }],
+      rules: [
+        { rule_set: ['geosite-category-ads-all'], action: 'reject' },
+        { rule_set: ['direct'], server: 'ali' }
+      ]
+    },
+    outbounds: [{ type: 'direct', tag: 'direct' }],
+    route: {
+      rules: [
+        { action: 'sniff' },
+        { rule_set: ['geosite-category-ads-all'], action: 'reject' },
+        { rule_set: ['direct'], outbound: 'direct' }
+      ],
+      rule_set: [
+        { type: 'remote', tag: 'geosite-category-ads-all', url: 'https://example.com/ads.srs' },
+        { type: 'local', tag: 'direct', format: 'source', path: './source/direct.json' }
+      ]
+    }
+  }, null, 2);
+  if (!mod.analyzeConfig(adsBeforeDirectSeed, null).issues.some((i) => i.fixable === 'hoist-direct-before-ads')) {
+    throw new Error('Expected hoist-direct-before-ads warning when ads precedes direct whitelist');
+  }
+  const afterHoistDirect = mod.hoistDirectBeforeAds(adsBeforeDirectSeed);
+  const parsedHoist = mod.parseJsonc(afterHoistDirect).data;
+  if (
+    parsedHoist.dns.rules[0].rule_set[0] !== 'direct' ||
+    parsedHoist.route.rules[1].rule_set[0] !== 'direct'
+  ) {
+    throw new Error('hoistDirectBeforeAds failed to hoist direct before ads');
+  }
+  console.log('[2a] v1.7.1 ebpf-in cnip bypass_rule_set & direct-before-ads whitelist hoisting: PASS');
 
 
   // [2b] Legacy 1.11 config modernization (address-based DNS + dns.fakeip + type="dns" outbound)
@@ -502,6 +546,7 @@ proxies:
     }
     let phFixed = mod.fixFakeipRouteOrder(phRaw);
     phFixed = mod.hoistAdsRejectRule(phFixed);
+    phFixed = mod.hoistDirectBeforeAds(phFixed);
     phFixed = mod.preferAlidnsForCn(phFixed);
     phFixed = mod.fixDnsProxyFrontOrder(phFixed);
     phFixed = mod.removeDeadRouteOptions(phFixed);
@@ -534,7 +579,7 @@ proxies:
     }
   }
 
-  console.log('\nALL v1.7.0 VERIFICATIONS PASSED!');
+  console.log('\nALL v1.7.1 VERIFICATIONS PASSED!');
 } finally {
   if (fs.existsSync(TMP_MOD)) fs.unlinkSync(TMP_MOD);
 }
