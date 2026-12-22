@@ -10,7 +10,9 @@ A lossless JSONC configuration editor and multi-format converter built for **`si
 - `http://127.0.0.1:9999` — sing-box Native API Dashboard
 - `http://127.0.0.1:9099` — **`sb-edit` Config Editor** (supports PWA "Add to Home Screen")
 
-## Key Features (`v1.7.2`)
+## Key Features (`v1.7.3`)
+
+- **sing-box Native + Zashboard Hybrid Aesthetic & Lucide Icon Set (v1.7.3)**: Aligned with the native sing-box dashboard (`:9999`) warm-neutral palette (`#181818 / #1e1e1e / #292929` dark, `#f0f0f0 / #fafafa / #ffffff` light), desaturated Morandi semantics, soft radii, monochrome primary accent, and a 4-way top-bar Accent switcher (Mono / Blue / Sage / Amber); combined with Zashboard-grade density, elevated segmented sliders, mobile dock, and uniform `1.75px` `lucide-react` icons.
 
 - **Full-Stack Audit Hardening, Modular Refactor & De-Slopped Utility UI (v1.7.2)**: Redesigned UI palette and hierarchy into a clean neutral graphite dark / crisp flat light workbench (documented in `DESIGN.md`); modularized Go, Node, and frontend core files under a 20 KB size guard with real-browser layout E2E verification; fixed inline-node batch rename group-reference propagation, CSV input trailing comma handling, Enter-key guard on destructive dialogs, dirty-draft preservation on refresh/box4 save, and single-line mobile bottom navigation.
 
@@ -41,14 +43,14 @@ A lossless JSONC configuration editor and multi-format converter built for **`si
 
 | Artifact | Platform | Description |
 | :--- | :--- | :--- |
-| `sb-edit-android-arm64-v1.7.2.zip` | **Android Root (`box4` / KernelSU / Magisk / APatch)** | **Recommended**: Single Go binary (no module flash or reboot needed), includes `ctl.sh` & `install.sh` with boot autostart |
-| `sing-box-edit-windows-amd64-v1.7.2.exe` | **Windows Desktop (x64)** | **Recommended**: Zero-dependency single `.exe` (no Node.js required), launches `http://127.0.0.1:9099` without a console window |
-| `sing-box-edit-ksu-v1.7.2.zip` | Android KernelSU / APatch / Magisk (WebUI-X) | Pure static WebUI module, zero background daemon |
-| `sing-box-edit-portable-v1.7.2.zip` | Linux / macOS / Node.js Desktop | Portable bundle (requires Node.js 18+) |
-| `sing-box-edit-web-static-v1.7.2.zip` | Any Browser / Static Hosting | Pure offline static web app supporting multi-format & `box.zip` import |
+| `sb-edit-android-arm64-v1.7.3.zip` | **Android Root (`box4` / KernelSU / Magisk / APatch)** | **Recommended**: Single Go binary (no module flash or reboot needed), includes `ctl.sh` & `install.sh` with boot autostart |
+| `sing-box-edit-windows-amd64-v1.7.3.exe` | **Windows Desktop (x64)** | **Recommended**: Zero-dependency single `.exe` (no Node.js required), launches `http://127.0.0.1:9099` without a console window |
+| `sing-box-edit-ksu-v1.7.3.zip` | Android KernelSU / APatch / Magisk (WebUI-X) | Pure static WebUI module, zero background daemon |
+| `sing-box-edit-portable-v1.7.3.zip` | Linux / macOS / Node.js Desktop | Portable bundle (requires Node.js 18+) |
+| `sing-box-edit-web-static-v1.7.3.zip` | Any Browser / Static Hosting | Pure offline static web app supporting multi-format & `box.zip` import |
 
 ### Android Root Module-Free Install
-1. Extract `sb-edit-android-arm64-v1.7.2.zip` to a temporary folder (e.g., `/sdcard/Download/sb-edit`);
+1. Extract `sb-edit-android-arm64-v1.7.3.zip` to a temporary folder (e.g., `/sdcard/Download/sb-edit`);
 2. Run in a Root shell:
    ```sh
    su -c 'sh /sdcard/Download/sb-edit/install.sh'
@@ -56,7 +58,7 @@ A lossless JSONC configuration editor and multi-format converter built for **`si
 3. Open **`http://127.0.0.1:9099`** in your mobile browser.
 
 ### Windows Desktop
-- Place `sing-box-edit-windows-amd64-v1.7.2.exe` inside your `sing-box` directory and double-click to open `http://127.0.0.1:9099`.
+- Place `sing-box-edit-windows-amd64-v1.7.3.exe` inside your `sing-box` directory and double-click to open `http://127.0.0.1:9099`.
 
 ---
 

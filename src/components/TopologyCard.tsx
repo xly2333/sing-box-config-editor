@@ -1,4 +1,5 @@
 import React from 'react';
+import { ArrowDownToLine, GitBranch, Layers, Radio, Server, Split } from 'lucide-react';
 import type { ConfigAnalysis } from '../core/types';
 
 type NavTab = 'overview' | 'rules' | 'providers' | 'features' | 'code';
@@ -25,6 +26,7 @@ export const TopologyCard: React.FC<Props> = ({ analysis, onNavigate }) => {
   const stages: Array<{
     key: string;
     title: string;
+    Icon: React.FC<{ className?: string; strokeWidth?: number }>;
     badge: string;
     badgeCls: string;
     items: string[];
@@ -33,6 +35,7 @@ export const TopologyCard: React.FC<Props> = ({ analysis, onNavigate }) => {
     {
       key: 'inbounds',
       title: '入站接管',
+      Icon: ArrowDownToLine,
       badge: `${inbounds.length} 个`,
       badgeCls: 'badge-muted',
       items: inbounds.slice(0, 4).map((i) => `${i.type}${i.listen_port ? `:${i.listen_port}` : ''}`),
@@ -41,6 +44,7 @@ export const TopologyCard: React.FC<Props> = ({ analysis, onNavigate }) => {
     {
       key: 'dns',
       title: '嗅探与 DNS',
+      Icon: Radio,
       badge: hasFakeIp ? 'FakeIP' : `${dnsServers.length} 服务`,
       badgeCls: hasFakeIp ? 'badge-emerald' : 'badge-muted',
       items: [
@@ -53,6 +57,7 @@ export const TopologyCard: React.FC<Props> = ({ analysis, onNavigate }) => {
     {
       key: 'route',
       title: '路由分流',
+      Icon: Split,
       badge: `${routeRules.length} 条`,
       badgeCls: 'badge-muted',
       items: [
@@ -64,6 +69,7 @@ export const TopologyCard: React.FC<Props> = ({ analysis, onNavigate }) => {
     {
       key: 'groups',
       title: '策略组',
+      Icon: Layers,
       badge: `${groups.length} 组`,
       badgeCls: 'badge-muted',
       items: groups.slice(0, 4).map((g) => `${g.tag} (${g.type === 'urltest' ? '自动' : '手动'})`),
@@ -72,6 +78,7 @@ export const TopologyCard: React.FC<Props> = ({ analysis, onNavigate }) => {
     {
       key: 'outbounds',
       title: '出口与端点',
+      Icon: Server,
       badge: `${analysis.providerTags.length} 订阅 · ${analysis.inlineNodes.length} 内联`,
       badgeCls: 'badge-muted',
       items: [
@@ -86,32 +93,38 @@ export const TopologyCard: React.FC<Props> = ({ analysis, onNavigate }) => {
   return (
     <div className="card">
       <div className="card-header">
-        <h2 className="card-title">流量处理链路</h2>
+        <h2 className="card-title">
+          <GitBranch className="ico" strokeWidth={1.75} />
+          流量处理链路
+        </h2>
         <span className="muted">点击任意阶段前往编辑</span>
       </div>
       <div className="topology-grid">
-        {stages.map((st) => (
+        {stages.map(({ key, title, Icon, badge, badgeCls, items, targetTab }) => (
           <div
-            key={st.key}
+            key={key}
             role="button"
             tabIndex={0}
             className="stat-box topology-stage"
-            onClick={() => onNavigate(st.targetTab)}
+            onClick={() => onNavigate(targetTab)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
-                onNavigate(st.targetTab);
+                onNavigate(targetTab);
               }
             }}
-            title={`跳转到「${st.title}」`}
+            title={`跳转到「${title}」`}
           >
             <div className="row-between">
-              <strong className="stat-value">{st.title}</strong>
-              <span className={`badge ${st.badgeCls}`}>{st.badge}</span>
+              <strong className="stat-value row">
+                <Icon className="ico-sm" strokeWidth={1.75} />
+                {title}
+              </strong>
+              <span className={`badge ${badgeCls}`}>{badge}</span>
             </div>
             <div className="chip-list">
-              {st.items.length > 0 ? (
-                st.items.map((it, idx) => (
+              {items.length > 0 ? (
+                items.map((it, idx) => (
                   <span key={idx} className="badge badge-muted mono">
                     {it}
                   </span>

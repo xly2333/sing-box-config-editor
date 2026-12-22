@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { FileText, FlaskConical, LayoutGrid, Radio, Split } from 'lucide-react';
 import { simulateDomainMatch } from '../core/analyzer';
 import { evaluatePolicyMatrix, parseClassicalRulesText } from '../core/ruleImport';
 import { DnsRulesCard } from './DnsRulesCard';
@@ -218,18 +219,23 @@ export const RulesTab: React.FC<Props> = ({
     <>
       <div className="subnav-bar">
         <button className={`subnav-pill ${subView === 'all' ? 'active' : ''}`} onClick={() => setSubView('all')}>
+          <LayoutGrid className="ico-sm" strokeWidth={1.75} />
           全部
         </button>
         <button className={`subnav-pill ${subView === 'local' ? 'active' : ''}`} onClick={() => setSubView('local')}>
+          <FileText className="ico-sm" strokeWidth={1.75} />
           本地规则 ({localTags.length})
         </button>
         <button className={`subnav-pill ${subView === 'dns' ? 'active' : ''}`} onClick={() => setSubView('dns')}>
+          <Radio className="ico-sm" strokeWidth={1.75} />
           DNS ({dnsRulesCount})
         </button>
         <button className={`subnav-pill ${subView === 'route' ? 'active' : ''}`} onClick={() => setSubView('route')}>
+          <Split className="ico-sm" strokeWidth={1.75} />
           路由与规则集 ({routeRulesCount})
         </button>
         <button className={`subnav-pill ${subView === 'sim' ? 'active' : ''}`} onClick={() => setSubView('sim')}>
+          <FlaskConical className="ico-sm" strokeWidth={1.75} />
           命中模拟器
         </button>
       </div>

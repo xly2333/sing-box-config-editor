@@ -12,7 +12,8 @@ import type {
   ParsedProviderFile,
   PlatformBridge
 } from './core/types';
-import { AppHeader } from './components/AppHeader';
+import { AppHeader, type AccentId } from './components/AppHeader';
+import { AppNav, type TabId } from './components/AppNav';
 import { useDialog } from './components/DialogProvider';
 import { OverviewTab } from './components/OverviewTab';
 import { useConfigHistory } from './hooks/useConfigHistory';
@@ -22,15 +23,7 @@ const ProvidersTab = lazy(() => import('./components/ProvidersTab').then((m) => 
 const FeaturesTab = lazy(() => import('./components/FeaturesTab').then((m) => ({ default: m.FeaturesTab })));
 const CodeTab = lazy(() => import('./components/CodeTab').then((m) => ({ default: m.CodeTab })));
 
-type TabId = 'overview' | 'rules' | 'providers' | 'features' | 'code';
-
-const TABS: Array<{ id: TabId; label: string; labelEn: string }> = [
-  { id: 'overview', label: '总览', labelEn: 'Overview' },
-  { id: 'rules', label: '分流', labelEn: 'Routing' },
-  { id: 'providers', label: '节点订阅', labelEn: 'Proxies' },
-  { id: 'features', label: '特性', labelEn: 'Features' },
-  { id: 'code', label: '源码', labelEn: 'Code' }
-];
+const ACCENTS: AccentId[] = ['default', 'blue', 'sage', 'amber'];
 
 const safeGetStorage = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 const safeSetStorage = (key: string, val: string) => { try { localStorage.setItem(key, val); } catch { /* ignore */ } };
@@ -42,6 +35,10 @@ export const App: React.FC = () => {
   const [importedBox4, setImportedBox4] = useState<Box4ConfigInfo | null>(null);
   const [tab, setTab] = useState<TabId>('overview');
   const [theme, setTheme] = useState<'dark' | 'light'>(() => (safeGetStorage('sb_theme') === 'light' ? 'light' : 'dark'));
+  const [accent, setAccent] = useState<AccentId>(() => {
+    const saved = safeGetStorage('sb_accent') as AccentId | null;
+    return saved && ACCENTS.includes(saved) ? saved : 'default';
+  });
   const [lang, setLang] = useState<'zh' | 'en'>(() => (safeGetStorage('sb_lang') === 'en' ? 'en' : 'zh'));
 
   const [activeConfigFile, setActiveConfigFile] = useState('config.json');
@@ -77,8 +74,14 @@ export const App: React.FC = () => {
     document.documentElement.dataset.theme = theme;
     safeSetStorage('sb_theme', theme);
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', theme === 'light' ? '#f6f7f9' : '#0c0d10');
+    if (meta) meta.setAttribute('content', theme === 'light' ? '#f0f0f0' : '#181818');
   }, [theme]);
+
+  useEffect(() => {
+    if (accent === 'default') delete document.documentElement.dataset.accent;
+    else document.documentElement.dataset.accent = accent;
+    safeSetStorage('sb_accent', accent);
+  }, [accent]);
 
   useEffect(() => {
     if (!toast) return;
@@ -310,7 +313,7 @@ export const App: React.FC = () => {
       )}
 
       <AppHeader
-        env={env} lang={lang} theme={theme} activeConfigFile={activeConfigFile} configFiles={configFiles}
+        env={env} lang={lang} theme={theme} accent={accent} activeConfigFile={activeConfigFile} configFiles={configFiles}
         loading={loading} saving={saving} checking={checking} isDirty={isDirty}
         canUndo={undoCount > 0} canRedo={redoCount > 0}
         onSwitchConfigFile={(f) => void handleSwitchConfigFile(f)}
@@ -318,20 +321,14 @@ export const App: React.FC = () => {
         onImportFile={(f) => void handleUniversalImport(f)}
         onToggleLang={() => setLang((l) => { const nx = l === 'zh' ? 'en' : 'zh'; safeSetStorage('sb_lang', nx); return nx; })}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onCycleAccent={() => setAccent((a) => ACCENTS[(ACCENTS.indexOf(a) + 1) % ACCENTS.length])}
         onRunCheck={() => void handleRunCheck()} onSave={() => void handleSaveConfig()}
       />
 
       {toast && <div className={`toast ${toast.ok ? 'toast-ok' : 'toast-err'}`} role="status" aria-live="polite">{toast.msg}</div>}
 
       <div className="layout-body">
-        <aside className="sidebar">
-          {TABS.map((t) => (
-            <button key={t.id} className={`nav-btn ${tab === t.id ? 'active' : ''}`} onClick={() => setTab(t.id)}>
-              <span>{lang === 'en' ? t.labelEn : t.label}</span>
-              {t.id === 'overview' && errCount > 0 && <span className="nav-badge">{errCount}</span>}
-            </button>
-          ))}
-        </aside>
+        <AppNav tab={tab} lang={lang} errCount={errCount} variant="sidebar" onSelect={setTab} />
 
         <main className="main-content">
           {loading || !bridge ? (
@@ -376,14 +373,7 @@ export const App: React.FC = () => {
         </main>
       </div>
 
-      <nav className="bottom-nav">
-        {TABS.map((t) => (
-          <button key={t.id} className={`nav-btn ${tab === t.id ? 'active' : ''}`} onClick={() => setTab(t.id)}>
-            <span>{lang === 'en' ? t.labelEn : t.label}</span>
-            {t.id === 'overview' && errCount > 0 && <span className="nav-badge">{errCount}</span>}
-          </button>
-        ))}
-      </nav>
+      <AppNav tab={tab} lang={lang} errCount={errCount} variant="bottom" onSelect={setTab} />
     </div>
   );
 };

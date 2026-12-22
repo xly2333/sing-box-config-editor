@@ -1,6 +1,6 @@
 {
   "name": "sing-box-config-editor",
-  "version": "1.7.2",
+  "version": "1.7.3",
   "private": true,
   "type": "module",
   "description": "Universal sing-box (1.11-1.15 / xireiki / box4) lossless JSONC config editor & multi-format converter for Windows, Android Root & Browser",
@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "jsonc-parser": "^3.3.1",
+    "lucide-react": "^1.95.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

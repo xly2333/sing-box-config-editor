@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { CloudDownload, Layers, LayoutGrid, Server } from 'lucide-react';
 import { parseProviderFile } from '../core/analyzer';
 import { addInlineNodesToConfig, addOutboundGroupToConfig, addProviderToConfig } from '../core/configOps';
 import { convertAnyInputToNodes } from '../core/subConvert';
@@ -148,15 +149,19 @@ export const ProvidersTab: React.FC<Props> = ({
     <>
       <div className="subnav-bar">
         <button className={`subnav-pill ${subView === 'all' ? 'active' : ''}`} onClick={() => setSubView('all')}>
+          <LayoutGrid className="ico-sm" strokeWidth={1.75} />
           全部
         </button>
         <button className={`subnav-pill ${subView === 'groups' ? 'active' : ''}`} onClick={() => setSubView('groups')}>
+          <Layers className="ico-sm" strokeWidth={1.75} />
           策略组 ({groupOutbounds.length})
         </button>
         <button className={`subnav-pill ${subView === 'providers' ? 'active' : ''}`} onClick={() => setSubView('providers')}>
+          <CloudDownload className="ico-sm" strokeWidth={1.75} />
           订阅源 ({providers.length})
         </button>
         <button className={`subnav-pill ${subView === 'nodes' ? 'active' : ''}`} onClick={() => setSubView('nodes')}>
+          <Server className="ico-sm" strokeWidth={1.75} />
           节点池 ({analysis.inlineNodes.length})
         </button>
       </div>

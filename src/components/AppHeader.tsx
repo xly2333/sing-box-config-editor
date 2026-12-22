@@ -1,10 +1,21 @@
 import React, { useRef } from 'react';
+import { Box, FilePlus2, Moon, Redo2, Save, ShieldCheck, Sun, Undo2, Upload } from 'lucide-react';
 import type { EnvInfo } from '../core/types';
+
+export type AccentId = 'default' | 'blue' | 'sage' | 'amber';
+
+const ACCENT_LABEL: Record<AccentId, string> = {
+  default: '单色 / Mono',
+  blue: '海蓝 / Blue',
+  sage: '鼠尾草 / Sage',
+  amber: '琥珀 / Amber'
+};
 
 interface Props {
   env: EnvInfo | null;
   lang: 'zh' | 'en';
   theme: 'dark' | 'light';
+  accent: AccentId;
   activeConfigFile: string;
   configFiles: string[];
   loading: boolean;
@@ -20,31 +31,16 @@ interface Props {
   onImportFile: (file: File) => void;
   onToggleLang: () => void;
   onToggleTheme: () => void;
+  onCycleAccent: () => void;
   onRunCheck: () => void;
   onSave: () => void;
 }
 
 export const AppHeader: React.FC<Props> = ({
-  env,
-  lang,
-  theme,
-  activeConfigFile,
-  configFiles,
-  loading,
-  saving,
-  checking,
-  isDirty,
-  canUndo,
-  canRedo,
-  onSwitchConfigFile,
-  onUndo,
-  onRedo,
-  onSaveAs,
-  onImportFile,
-  onToggleLang,
-  onToggleTheme,
-  onRunCheck,
-  onSave
+  env, lang, theme, accent, activeConfigFile, configFiles,
+  loading, saving, checking, isDirty, canUndo, canRedo,
+  onSwitchConfigFile, onUndo, onRedo, onSaveAs, onImportFile,
+  onToggleLang, onToggleTheme, onCycleAccent, onRunCheck, onSave
 }) => {
   const topImportRef = useRef<HTMLInputElement | null>(null);
 
@@ -52,7 +48,7 @@ export const AppHeader: React.FC<Props> = ({
     ? 'KernelSU · box4magisk'
     : env?.adapter === 'http'
       ? (env.platform === 'android' || env.box4
-        ? (lang === 'en' ? 'Android · box4' : 'Android · box4')
+        ? 'Android · box4'
         : env.platform === 'windows'
           ? (lang === 'en' ? 'Windows · Local' : 'Windows · 本地')
           : (lang === 'en' ? `Local (${env.platform})` : `本地 (${env.platform})`))
@@ -63,7 +59,9 @@ export const AppHeader: React.FC<Props> = ({
   return (
     <header className="topbar">
       <div className="topbar-brand">
-        <span className="topbar-logo">SB</span>
+        <span className="topbar-logo" aria-hidden="true">
+          <Box className="ico" strokeWidth={1.9} />
+        </span>
         <span className="topbar-title">{lang === 'en' ? 'sing-box Config Editor' : 'sing-box 配置修改器'}</span>
         <span className="badge badge-muted mono">{__APP_VERSION__}</span>
         <span className={`badge ${envBadgeCls}`}>{envLabel}</span>
@@ -82,12 +80,13 @@ export const AppHeader: React.FC<Props> = ({
           ))}
         </select>
         <button className="btn btn-sm" title="Undo (Ctrl+Z)" aria-label="Undo" disabled={!canUndo} onClick={onUndo}>
-          ↶
+          <Undo2 className="ico-sm" strokeWidth={1.75} />
         </button>
         <button className="btn btn-sm" title="Redo (Ctrl+Y)" aria-label="Redo" disabled={!canRedo} onClick={onRedo}>
-          ↷
+          <Redo2 className="ico-sm" strokeWidth={1.75} />
         </button>
         <button className="btn btn-sm" title={lang === 'en' ? 'Save As' : '另存为新文件'} disabled={loading || saving} onClick={onSaveAs}>
+          <FilePlus2 className="ico-sm" strokeWidth={1.75} />
           {lang === 'en' ? 'Save As' : '另存'}
         </button>
         <button
@@ -96,6 +95,7 @@ export const AppHeader: React.FC<Props> = ({
           disabled={loading}
           onClick={() => topImportRef.current?.click()}
         >
+          <Upload className="ico-sm" strokeWidth={1.75} />
           {lang === 'en' ? 'Import' : '导入'}
         </button>
         <input
@@ -109,12 +109,16 @@ export const AppHeader: React.FC<Props> = ({
             e.target.value = '';
           }}
         />
-        <button
-          className="btn btn-sm mono"
-          title="切换中英导航 / Switch Language"
-          onClick={onToggleLang}
-        >
+        <button className="btn btn-sm mono" title="切换中英导航 / Switch Language" onClick={onToggleLang}>
           {lang === 'zh' ? 'EN' : '中'}
+        </button>
+        <button
+          className="btn btn-sm"
+          title={`${lang === 'en' ? 'Cycle accent color' : '切换强调色'}: ${ACCENT_LABEL[accent]}`}
+          aria-label="Cycle accent color"
+          onClick={onCycleAccent}
+        >
+          <span className="accent-dot" />
         </button>
         <button
           className="btn btn-sm"
@@ -122,13 +126,15 @@ export const AppHeader: React.FC<Props> = ({
           aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
           onClick={onToggleTheme}
         >
-          {theme === 'dark' ? (lang === 'en' ? 'Light' : '浅色') : (lang === 'en' ? 'Dark' : '深色')}
+          {theme === 'dark' ? <Sun className="ico-sm" strokeWidth={1.75} /> : <Moon className="ico-sm" strokeWidth={1.75} />}
         </button>
         {isDirty && <span className="badge badge-amber">{lang === 'en' ? 'Unsaved' : '未保存'}</span>}
         <button className="btn btn-sm" disabled={checking || loading} onClick={onRunCheck}>
+          <ShieldCheck className="ico-sm" strokeWidth={1.75} />
           {checking ? (lang === 'en' ? 'Checking…' : '预检…') : (lang === 'en' ? 'Check' : '预检')}
         </button>
         <button className="btn btn-sm btn-primary" disabled={saving || loading || !isDirty} onClick={onSave}>
+          <Save className="ico-sm" strokeWidth={1.75} />
           {saving ? (lang === 'en' ? 'Saving…' : '保存…') : (lang === 'en' ? 'Save' : '保存')}
         </button>
       </div>

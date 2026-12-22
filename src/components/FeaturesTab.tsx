@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { Braces, Cpu, LayoutGrid, Network, Smartphone } from 'lucide-react';
 import { patchJsonc } from '../core/jsonc';
 import {
   applyAntiCheatShield,
@@ -124,18 +125,23 @@ export const FeaturesTab: React.FC<Props> = ({
     <>
       <div className="subnav-bar">
         <button className={`subnav-pill ${subView === 'all' ? 'active' : ''}`} onClick={() => setSubView('all')}>
+          <LayoutGrid className="ico-sm" strokeWidth={1.75} />
           全部
         </button>
         <button className={`subnav-pill ${subView === 'network' ? 'active' : ''}`} onClick={() => setSubView('network')}>
+          <Network className="ico-sm" strokeWidth={1.75} />
           IPv6 与入站 ({inbounds.length})
         </button>
         <button className={`subnav-pill ${subView === 'mobile' ? 'active' : ''}`} onClick={() => setSubView('mobile')}>
+          <Smartphone className="ico-sm" strokeWidth={1.75} />
           Box4 / Tailscale / 反作弊
         </button>
         <button className={`subnav-pill ${subView === 'system' ? 'active' : ''}`} onClick={() => setSubView('system')}>
+          <Cpu className="ico-sm" strokeWidth={1.75} />
           核心与服务
         </button>
         <button className={`subnav-pill ${subView === 'tree' ? 'active' : ''}`} onClick={() => setSubView('tree')}>
+          <Braces className="ico-sm" strokeWidth={1.75} />
           JSONC 树
         </button>
       </div>

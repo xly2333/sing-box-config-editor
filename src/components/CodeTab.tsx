@@ -1,4 +1,8 @@
 import React, { useMemo, useRef, useState } from 'react';
+import {
+  ChevronDown, ChevronUp, Download, FileCode2, GitCompare, History,
+  RefreshCw, RotateCcw, ShieldCheck, Upload
+} from 'lucide-react';
 import { computeLineDiff } from '../core/diff';
 import type { BackupEntry, CheckResult, ConfigAnalysis } from '../core/types';
 
@@ -148,7 +152,10 @@ export const CodeTab: React.FC<Props> = ({
       <div className="card">
         <div className="card-header">
           <div className="row">
-            <h2 className="card-title mono">{activeConfigFile}（无损 JSONC）</h2>
+            <h2 className="card-title mono">
+              <FileCode2 className="ico" strokeWidth={1.75} />
+              {activeConfigFile}（无损 JSONC）
+            </h2>
             {analysis.syntaxErrors.length === 0 ? (
               <span className="badge badge-emerald">语法正常 · {lineCount} 行</span>
             ) : (
@@ -157,21 +164,35 @@ export const CodeTab: React.FC<Props> = ({
             {isDirty && <span className="badge badge-amber">有未保存修改</span>}
           </div>
           <div className="segmented">
-            <button className={view === 'edit' ? 'active' : ''} onClick={() => setView('edit')}>编辑源码</button>
-            <button className={view === 'diff' ? 'active' : ''} onClick={() => setView('diff')}>变更 Diff</button>
+            <button className={view === 'edit' ? 'active' : ''} onClick={() => setView('edit')}>
+              <FileCode2 className="ico-sm" strokeWidth={1.75} />
+              编辑源码
+            </button>
+            <button className={view === 'diff' ? 'active' : ''} onClick={() => setView('diff')}>
+              <GitCompare className="ico-sm" strokeWidth={1.75} />
+              变更 Diff
+            </button>
           </div>
         </div>
 
         <div className="row-between">
           <div className="row">
             <button className="btn btn-sm btn-primary" disabled={checking} onClick={() => void onRunCheck()}>
+              <ShieldCheck className="ico-sm" strokeWidth={1.75} />
               {checking ? '预检中…' : '运行 sing-box check'}
             </button>
-            <button className="btn btn-sm" disabled={!isDirty} onClick={onResetDraft}>撤销未保存改动</button>
+            <button className="btn btn-sm" disabled={!isDirty} onClick={onResetDraft}>
+              <RotateCcw className="ico-sm" strokeWidth={1.75} />
+              撤销未保存改动
+            </button>
             <button className="btn btn-sm" onClick={() => fileInputRef.current?.click()}>
+              <Upload className="ico-sm" strokeWidth={1.75} />
               导入配置 / Clash / Xray / box.zip
             </button>
-            <button className="btn btn-sm" onClick={handleExport}>导出 {activeConfigFile}</button>
+            <button className="btn btn-sm" onClick={handleExport}>
+              <Download className="ico-sm" strokeWidth={1.75} />
+              导出 {activeConfigFile}
+            </button>
             <input
               ref={fileInputRef}
               type="file"
@@ -196,8 +217,12 @@ export const CodeTab: React.FC<Props> = ({
                   <span className="badge badge-muted mono">
                     {searchMatches.length ? `${Math.min(matchCursor + 1, searchMatches.length)}/${searchMatches.length}` : '0'}
                   </span>
-                  <button className="btn btn-xs" disabled={!searchMatches.length} onClick={() => stepSearch(-1)}>↑</button>
-                  <button className="btn btn-xs" disabled={!searchMatches.length} onClick={() => stepSearch(1)}>↓</button>
+                  <button className="btn btn-xs" aria-label="↑" disabled={!searchMatches.length} onClick={() => stepSearch(-1)}>
+                    <ChevronUp className="ico-sm" strokeWidth={1.75} />
+                  </button>
+                  <button className="btn btn-xs" aria-label="↓" disabled={!searchMatches.length} onClick={() => stepSearch(1)}>
+                    <ChevronDown className="ico-sm" strokeWidth={1.75} />
+                  </button>
                 </>
               )}
               <input
@@ -286,8 +311,14 @@ export const CodeTab: React.FC<Props> = ({
 
       <div className="card">
         <div className="card-header">
-          <h2 className="card-title">自动备份快照（.editor-backups）</h2>
-          <button className="btn btn-sm" onClick={() => void onLoadBackups()}>刷新备份列表</button>
+          <h2 className="card-title">
+            <History className="ico" strokeWidth={1.75} />
+            自动备份快照（.editor-backups）
+          </h2>
+          <button className="btn btn-sm" onClick={() => void onLoadBackups()}>
+            <RefreshCw className="ico-sm" strokeWidth={1.75} />
+            刷新备份列表
+          </button>
         </div>
         {backups.length === 0 ? (
           <div className="muted">每次保存配置前都会自动在此创建备份；点击右上角可刷新列表。</div>

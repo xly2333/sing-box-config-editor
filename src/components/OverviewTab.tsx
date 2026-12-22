@@ -1,4 +1,8 @@
 import React, { useEffect, useState } from 'react';
+import {
+  Activity, AlertCircle, AlertTriangle, CheckCircle2, ExternalLink, FolderOpen,
+  Info, LifeBuoy, Play, RefreshCw, RotateCw, ShieldCheck, Square, Terminal, Wrench
+} from 'lucide-react';
 import { useDialog } from './DialogProvider';
 import { ProfilesCard } from './ProfilesCard';
 import { TopologyCard } from './TopologyCard';
@@ -104,6 +108,7 @@ export const OverviewTab: React.FC<Props> = ({
       <div className="card">
         <div className="card-header">
           <h2 className="card-title">
+            <Activity className="ico" strokeWidth={1.75} />
             运行状态与控制
             <span className={`badge ${env?.running ? 'badge-emerald' : 'badge-rose'}`}>
               {env?.running ? '运行中' : '未运行'}
@@ -111,9 +116,13 @@ export const OverviewTab: React.FC<Props> = ({
             <span className="badge badge-muted">{flavorLabel}</span>
           </h2>
           <div className="row">
-            <button className="btn btn-sm" onClick={() => void onRefreshEnv()}>刷新状态</button>
+            <button className="btn btn-sm" onClick={() => void onRefreshEnv()}>
+              <RefreshCw className="ico-sm" strokeWidth={1.75} />
+              刷新状态
+            </button>
             {analysis.dashboards.map((d) => (
               <a key={d.url} className="btn btn-sm" href={d.url} target="_blank" rel="noreferrer">
+                <ExternalLink className="ico-sm" strokeWidth={1.75} />
                 {d.kind === 'clash' ? '打开 Zashboard' : '原生面板'}
               </a>
             ))}
@@ -175,15 +184,19 @@ export const OverviewTab: React.FC<Props> = ({
 
         <div className="row">
           <button className="btn btn-emerald" disabled={svcBusy || env?.adapter === 'offline'} onClick={() => void runService('start')}>
+            <Play className="ico-sm" strokeWidth={1.75} />
             启动服务
           </button>
           <button className="btn btn-primary" disabled={svcBusy || env?.adapter === 'offline'} onClick={() => void runService('restart')}>
+            <RotateCw className="ico-sm" strokeWidth={1.75} />
             重启应用配置
           </button>
           <button className="btn btn-danger-solid" disabled={svcBusy || env?.adapter === 'offline'} onClick={() => void runService('stop')}>
+            <Square className="ico-sm" strokeWidth={1.75} />
             停止服务
           </button>
           <button className="btn btn-amber" disabled={svcBusy || env?.adapter === 'offline'} onClick={() => void runService('recover')} title="撤回透明代理/NRPT规则并停止内核，立即恢复直连网络">
+            <LifeBuoy className="ico-sm" strokeWidth={1.75} />
             紧急恢复网络
           </button>
           {env?.hasStartVbs && <span className="badge badge-emerald">已联动 NRPT 防泄漏脚本</span>}
@@ -199,7 +212,10 @@ export const OverviewTab: React.FC<Props> = ({
                 value={workDirInput}
                 onChange={(e) => setWorkDirInput(e.target.value)}
               />
-              <button className="btn" onClick={() => void applyWorkDir()}>切换目录</button>
+              <button className="btn" onClick={() => void applyWorkDir()}>
+                <FolderOpen className="ico-sm" strokeWidth={1.75} />
+                切换目录
+              </button>
             </div>
           </div>
         )}
@@ -218,7 +234,10 @@ export const OverviewTab: React.FC<Props> = ({
 
       <div className="card">
         <div className="card-header">
-          <h2 className="card-title">配置体检</h2>
+          <h2 className="card-title">
+            <ShieldCheck className="ico" strokeWidth={1.75} />
+            配置体检
+          </h2>
           <div className="row">
             <span className={`badge ${errCount ? 'badge-rose' : 'badge-emerald'}`}>{errCount} 错误</span>
             <span className={`badge ${warnCount ? 'badge-amber' : 'badge-muted'}`}>{warnCount} 警告</span>
@@ -227,21 +246,26 @@ export const OverviewTab: React.FC<Props> = ({
 
         {analysis.issues.length === 0 ? (
           <div className="issue-item issue-info">
-            <strong>全部体检项通过</strong>
+            <strong className="row">
+              <CheckCircle2 className="ico-sm" strokeWidth={1.75} />
+              全部体检项通过
+            </strong>
             <span className="muted">引用完整性、路由顺序、DNS 跨层防折返、面板安全、反作弊与入站对齐均无异常。</span>
           </div>
         ) : (
           analysis.issues.map((issue) => (
             <div key={issue.id} className={`issue-item issue-${issue.severity}`}>
               <div className="row-between">
-                <strong>
-                  <span className={`badge ${issue.severity === 'error' ? 'badge-rose' : issue.severity === 'warning' ? 'badge-amber' : 'badge-sky'}`} style={{ marginRight: 6 }}>
+                <strong className="row">
+                  <span className={`badge ${issue.severity === 'error' ? 'badge-rose' : issue.severity === 'warning' ? 'badge-amber' : 'badge-sky'}`}>
+                    {issue.severity === 'error' ? <AlertCircle className="ico-sm" strokeWidth={1.75} /> : issue.severity === 'warning' ? <AlertTriangle className="ico-sm" strokeWidth={1.75} /> : <Info className="ico-sm" strokeWidth={1.75} />}
                     {issue.severity === 'error' ? '错误' : issue.severity === 'warning' ? '警告' : '提示'}
                   </span>
                   {issue.title}
                 </strong>
                 {issue.fixable && (
                   <button className="btn btn-sm btn-amber" onClick={() => onQuickFix(issue.fixable!)}>
+                    <Wrench className="ico-sm" strokeWidth={1.75} />
                     一键修复
                   </button>
                 )}
@@ -254,7 +278,10 @@ export const OverviewTab: React.FC<Props> = ({
 
       <div className="card">
         <div className="card-header">
-          <h2 className="card-title">运行日志</h2>
+          <h2 className="card-title">
+            <Terminal className="ico" strokeWidth={1.75} />
+            运行日志
+          </h2>
           <div className="row">
             {logs?.available && logs.available.length > 1 && (
               <select
@@ -268,6 +295,7 @@ export const OverviewTab: React.FC<Props> = ({
               </select>
             )}
             <button className="btn btn-sm" disabled={loadingLogs} onClick={() => void fetchLogs(logFile)}>
+              <RefreshCw className="ico-sm" strokeWidth={1.75} />
               {loadingLogs ? '读取中…' : logs ? '刷新日志' : '加载日志'}
             </button>
           </div>

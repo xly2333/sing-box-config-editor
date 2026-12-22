@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Bookmark, Check, Pencil, RefreshCw, Save, Trash2 } from 'lucide-react';
 import type { PlatformBridge, ProfileEntry } from '../core/types';
 import { useDialog } from './DialogProvider';
 
@@ -80,12 +81,22 @@ export const ProfilesCard: React.FC<Props> = ({ bridge, workDir, activeConfigFil
   return (
     <div className="card">
       <div className="card-header">
-        <h2 className="card-title">配置方案<span className="badge badge-muted">{profiles.length} 个</span></h2>
-        <button className="btn btn-sm" onClick={() => void load()}>刷新</button>
+        <h2 className="card-title">
+          <Bookmark className="ico" strokeWidth={1.75} />
+          配置方案
+          <span className="badge badge-muted">{profiles.length} 个</span>
+        </h2>
+        <button className="btn btn-sm" onClick={() => void load()}>
+          <RefreshCw className="ico-sm" strokeWidth={1.75} />
+          刷新
+        </button>
       </div>
       <div className="row">
         <input className="input flex-1" placeholder="方案名（如：日常 / 备用机场 / 游戏直连）" value={newName} onChange={(e) => setNewName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void save(); }} />
-        <button className="btn btn-primary btn-sm" disabled={busy || !newName.trim()} onClick={() => void save()}>另存当前为方案</button>
+        <button className="btn btn-primary btn-sm" disabled={busy || !newName.trim()} onClick={() => void save()}>
+          <Save className="ico-sm" strokeWidth={1.75} />
+          另存当前为方案
+        </button>
       </div>
       {profiles.length === 0 ? <div className="muted">可将当前配置保存为方案，随时一键切换（切换前强制 sing-box check）。</div> : (
         <div className="grid-2">
@@ -93,9 +104,18 @@ export const ProfilesCard: React.FC<Props> = ({ bridge, workDir, activeConfigFil
             <div key={p.name} className="sub-card">
               <div className="row-between"><strong>{p.name}</strong><span className="muted mono">{(p.bytes / 1024).toFixed(1)} KB</span></div>
               <div className="row">
-                <button className="btn btn-emerald btn-xs" disabled={busy} onClick={() => void activate(p.name)}>切换生效</button>
-                <button className="btn btn-xs" disabled={busy} onClick={() => void rename(p.name)}>重命名</button>
-                <button className="btn btn-xs btn-rose" disabled={busy} onClick={() => void remove(p.name)}>删除</button>
+                <button className="btn btn-emerald btn-xs" disabled={busy} onClick={() => void activate(p.name)}>
+                  <Check className="ico-sm" strokeWidth={1.75} />
+                  切换生效
+                </button>
+                <button className="btn btn-xs" disabled={busy} onClick={() => void rename(p.name)}>
+                  <Pencil className="ico-sm" strokeWidth={1.75} />
+                  重命名
+                </button>
+                <button className="btn btn-xs btn-rose" disabled={busy} onClick={() => void remove(p.name)}>
+                  <Trash2 className="ico-sm" strokeWidth={1.75} />
+                  删除
+                </button>
               </div>
             </div>
           ))}
