@@ -26,6 +26,14 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+async function reqJsonSafe<T extends { ok?: boolean; error?: string }>(url: string, init?: RequestInit): Promise<T> {
+  try {
+    return await reqJson<T>(url, init);
+  } catch (e: any) {
+    return { ok: false, error: e?.message || String(e) } as T;
+  }
+}
+
 export class HttpBridge implements PlatformBridge {
   readonly kind = 'http' as const;
 
@@ -97,7 +105,7 @@ export class HttpBridge implements PlatformBridge {
   }
 
   async fetchSubscription(opts: { url: string; savePath?: string; tag?: string; proxyUrl?: string }): Promise<SubFetchResult> {
-    return reqJson<SubFetchResult>('/api/sub/fetch', { method: 'POST', body: JSON.stringify(opts) });
+    return reqJsonSafe<SubFetchResult>('/api/sub/fetch', { method: 'POST', body: JSON.stringify(opts) });
   }
 
   async listProfiles(): Promise<ProfileEntry[]> {
@@ -110,7 +118,7 @@ export class HttpBridge implements PlatformBridge {
   }
 
   async activateProfile(name: string, targetConfig = 'config.json'): Promise<{ ok: boolean; name?: string; content?: string; check?: CheckResult; error?: string }> {
-    return reqJson('/api/profiles/activate', { method: 'POST', body: JSON.stringify({ name, targetConfig }) });
+    return reqJsonSafe('/api/profiles/activate', { method: 'POST', body: JSON.stringify({ name, targetConfig }) });
   }
 
   async deleteProfile(name: string): Promise<{ ok: boolean }> {
@@ -126,10 +134,10 @@ export class HttpBridge implements PlatformBridge {
   }
 
   async fixBox4Cgnat(): Promise<{ ok: boolean; message?: string; error?: string }> {
-    return reqJson('/api/box4/fix-cgnat', { method: 'POST', body: '{}' });
+    return reqJsonSafe('/api/box4/fix-cgnat', { method: 'POST', body: '{}' });
   }
 
   async updateBox4Settings(patch: Record<string, string | number | boolean>): Promise<{ ok: boolean; message?: string; error?: string }> {
-    return reqJson('/api/box4/update', { method: 'POST', body: JSON.stringify(patch) });
+    return reqJsonSafe('/api/box4/update', { method: 'POST', body: JSON.stringify(patch) });
   }
 }

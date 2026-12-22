@@ -24,8 +24,10 @@ type box4Info struct {
 
 func parseShellKV(content string) map[string]string {
 	out := map[string]string{}
-	for _, rawLine := range strings.Split(content, "\n") {
-		line := strings.TrimSpace(strings.TrimSuffix(rawLine, "\r"))
+	content = strings.TrimPrefix(content, "\uFEFF")
+	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	for i := 0; i < len(lines); i++ {
+		line := strings.TrimSpace(lines[i])
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") || strings.HasPrefix(line, "[") {
 			continue
 		}
@@ -36,12 +38,40 @@ func parseShellKV(content string) map[string]string {
 		}
 		k := strings.TrimSpace(line[:idx])
 		v := strings.TrimSpace(line[idx+1:])
-		if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
-			v = v[1 : len(v)-1]
-		} else if hi := strings.IndexByte(v, '#'); hi >= 0 {
-			v = strings.TrimSpace(v[:hi])
+		if len(v) > 0 && (v[0] == '"' || v[0] == '\'') {
+			q := v[0]
+			var buf strings.Builder
+			closed := false
+			j := 1
+			for {
+				for ; j < len(v); j++ {
+					ch := v[j]
+					if q == '"' && ch == '\\' && j+1 < len(v) {
+						j++
+						buf.WriteByte(v[j])
+						continue
+					}
+					if ch == q {
+						closed = true
+						break
+					}
+					buf.WriteByte(ch)
+				}
+				if closed || i+1 >= len(lines) {
+					break
+				}
+				buf.WriteByte(' ')
+				i++
+				v = lines[i]
+				j = 0
+			}
+			out[k] = strings.TrimSpace(buf.String())
+		} else {
+			if hi := strings.IndexByte(v, '#'); hi >= 0 {
+				v = strings.TrimSpace(v[:hi])
+			}
+			out[k] = v
 		}
-		out[k] = v
 	}
 	return out
 }
@@ -148,7 +178,7 @@ func detectBox4(workDir, explicitBoxRoot string) *box4Info {
 	}
 	var iv6 *bool
 	if val, ok := m["PROXY_IPV6"]; ok {
-		b := strings.TrimSpace(val) == "1"
+		b := strings.TrimSpace(val) == "1" || strings.EqualFold(strings.TrimSpace(val), "true")
 		iv6 = &b
 	} else if val, ok := m["ipv6"]; ok {
 		b := strings.EqualFold(strings.TrimSpace(val), "true") || strings.TrimSpace(val) == "1"

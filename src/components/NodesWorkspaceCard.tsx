@@ -1,7 +1,6 @@
-import React, { useMemo, useState } from 'react';
-import { addInlineNodesToConfig, removeInlineNodeFromConfig, updateInlineNodeInConfig } from '../core/configOps';
-import { parseJsonc, patchJsonc } from '../core/jsonc';
-import { convertAnyInputToNodes, PROXY_OUTBOUND_TYPES } from '../core/subConvert';
+import React, { useEffect, useMemo, useState } from 'react';
+import { addInlineNodesToConfig, batchUpdateInlineNodesInConfig, removeInlineNodeFromConfig, updateInlineNodeInConfig } from '../core/configOps';
+import { convertAnyInputToNodes } from '../core/subConvert';
 import type { ConfigAnalysis, ParsedProviderFile } from '../core/types';
 import { useDialog } from './DialogProvider';
 import { EditNodeModal } from './EditNodeModal';
@@ -13,8 +12,8 @@ interface Props {
   providerFiles: Record<string, ParsedProviderFile>;
   fetchingInline: boolean;
   onOpenAddProv: () => void;
-  onSaveLocalProvider: (relPath: string, outbounds: Record<string, any>[]) => Promise<void>;
-  onUpdateConfig: (nextRaw: string) => void;
+  onSaveLocalProvider: (relPath: string, outbounds: Record<string, any>[]) => Promise<boolean>;
+  onUpdateConfig: (updater: string | ((prev: string) => string)) => void;
   onNotify: (msg: string, ok?: boolean) => void;
 }
 
@@ -49,10 +48,21 @@ export const NodesWorkspaceCard: React.FC<Props> = ({
   const [importTarget, setImportTarget] = useState<'inline' | 'local-provider'>(() =>
     localProviders.length > 0 ? 'local-provider' : 'inline'
   );
+  const effectiveImportTarget = localProviders.length === 0 ? 'inline' : importTarget;
   const [attachGroupTags, setAttachGroupTags] = useState<string[]>(() =>
     analysis.primaryProxyTag ? [analysis.primaryProxyTag] : groupOutbounds.slice(0, 1).map((o) => o.tag)
   );
   const [inlineFilter, setInlineFilter] = useState('');
+
+  useEffect(() => {
+    const valid = new Set(groupOutbounds.map((o) => String(o.tag)));
+    setAttachGroupTags((prev) => {
+      const kept = prev.filter((t) => valid.has(t));
+      if (kept.length > 0) return kept;
+      if (analysis.primaryProxyTag && valid.has(analysis.primaryProxyTag)) return [analysis.primaryProxyTag];
+      return groupOutbounds.slice(0, 1).map((o) => String(o.tag));
+    });
+  }, [groupOutbounds, analysis.primaryProxyTag]);
 
   const [editLocalIdx, setEditLocalIdx] = useState<number | null>(null);
   const [editInlineTag, setEditInlineTag] = useState<string | null>(null);
@@ -89,37 +99,35 @@ export const NodesWorkspaceCard: React.FC<Props> = ({
       onNotify('未解析出有效节点（支持分享链接 / Base64 / Clash YAML / Xray JSON / SIP008 / sing-box JSON）', false);
       return;
     }
-    if (importTarget === 'inline') {
+    if (effectiveImportTarget === 'inline') {
       const targetGroups = attachGroupTags.length > 0
         ? attachGroupTags
         : analysis.primaryProxyTag
           ? [analysis.primaryProxyTag]
           : [];
-      onUpdateConfig(addInlineNodesToConfig(rawConfig, res.outbounds, targetGroups));
+      onUpdateConfig((prev) => addInlineNodesToConfig(prev, res.outbounds, targetGroups));
       setShareText('');
-      onNotify(`已向 outbounds 导入 ${res.outbounds.length} 个内联节点 (${res.format})${targetGroups.length ? `，并挂载到 ${targetGroups.join(', ')}` : ''}（记得点右上角保存）`);
+      onNotify(`已向 outbounds 导入 ${res.outbounds.length} 个内联节点 (${res.format})${targetGroups.length ? `，并挂载到 ${targetGroups.join(', ')}` : ''}`);
     } else {
-      await onSaveLocalProvider(localProvPath, [...localNodes.map((n) => n.raw), ...res.outbounds]);
-      setShareText('');
-      onNotify(`已向 ${localProvPath} 导入并保存 ${res.outbounds.length} 个节点 (${res.format})`);
+      const ok = await onSaveLocalProvider(localProvPath, [...localNodes.map((n) => n.raw), ...res.outbounds]);
+      if (ok) setShareText('');
     }
   };
 
-  const handleReplaceAllInlineNodes = (nextProxyNodes: Record<string, any>[]) => {
-    const { data: cfg } = parseJsonc<any>(rawConfig);
-    if (!cfg || !Array.isArray(cfg.outbounds)) return;
-    const oldProxyTags = new Set(inlineNodes.map((n) => n.tag));
-    const newProxyTagSet = new Set(nextProxyNodes.map((n) => String(n.tag)));
-    const nonProxyObs = cfg.outbounds
-      .filter((o: any) => !PROXY_OUTBOUND_TYPES.has(String(o?.type || '').toLowerCase()))
-      .map((o: any) => {
-        if ((o?.type === 'selector' || o?.type === 'urltest') && Array.isArray(o.outbounds)) {
-          const cleaned = o.outbounds.filter((t: string) => !oldProxyTags.has(t) || newProxyTagSet.has(t));
-          return { ...o, outbounds: cleaned.length ? cleaned : ['direct'] };
-        }
-        return o;
-      });
-    onUpdateConfig(patchJsonc(rawConfig, ['outbounds'], [...nonProxyObs, ...nextProxyNodes]));
+  const handleReplaceAllInlineNodes = (nextProxyNodes: Record<string, any>[], renameMap?: Record<string, string>) => {
+    const oldTags = inlineNodes.map((n) => n.tag);
+    onUpdateConfig((prev) => batchUpdateInlineNodesInConfig(prev, oldTags, nextProxyNodes, renameMap));
+  };
+
+  const handleDeleteLocalNode = async (idx: number, tag: string) => {
+    const ok = await confirm({
+      title: '删除本地节点',
+      message: `确定从 ${localProvPath} 中删除节点「${tag}」？`,
+      danger: true,
+      confirmLabel: '确认删除'
+    });
+    if (!ok) return;
+    await onSaveLocalProvider(localProvPath, localNodes.filter((_, i) => i !== idx).map((x) => x.raw));
   };
 
   const handleDeleteInlineNode = async (tag: string) => {
@@ -138,14 +146,16 @@ export const NodesWorkspaceCard: React.FC<Props> = ({
     <>
       <div className="card">
         <div className="card-header">
-          <h2 className="card-title">多格式节点批量导入（URI / Base64 / Clash YAML / Xray / SIP008）</h2>
+          <h2 className="card-title">多格式节点批量导入</h2>
           <div className="segmented">
-            <button className={importTarget === 'inline' ? 'active' : ''} onClick={() => setImportTarget('inline')}>
-              写入内联 outbounds（官方通用）
+            <button className={effectiveImportTarget === 'inline' ? 'active' : ''} onClick={() => setImportTarget('inline')}>
+              写入内联 outbounds
             </button>
-            <button className={importTarget === 'local-provider' ? 'active' : ''} onClick={() => setImportTarget('local-provider')}>
-              写入本地 Provider ({localProvPath})
-            </button>
+            {localProviders.length > 0 && (
+              <button className={effectiveImportTarget === 'local-provider' ? 'active' : ''} onClick={() => setImportTarget('local-provider')}>
+                写入本地 Provider ({localProvPath})
+              </button>
+            )}
           </div>
         </div>
 
@@ -159,7 +169,7 @@ export const NodesWorkspaceCard: React.FC<Props> = ({
           />
         </div>
 
-        {importTarget === 'inline' && groupOutbounds.length > 0 && (
+        {effectiveImportTarget === 'inline' && groupOutbounds.length > 0 && (
           <div className="row">
             <span className="muted">自动加入策略组：</span>
             {groupOutbounds.map((o) => (
@@ -213,8 +223,8 @@ export const NodesWorkspaceCard: React.FC<Props> = ({
             <div className="muted">当前配置暂无内联代理节点（可通过上方粘贴导入、按协议模板新建，或从远程 URL 拉取转换）。</div>
           ) : (
             <div className="grid-2">
-              {filteredInlineNodes.slice(0, 80).map((n) => (
-                <div key={n.tag} className="sub-card">
+              {filteredInlineNodes.slice(0, 80).map((n, idx) => (
+                <div key={`${n.tag}-${idx}`} className="sub-card">
                   <div className="row-between">
                     <div className="row">
                       <strong>{n.tag}</strong>
@@ -268,7 +278,7 @@ export const NodesWorkspaceCard: React.FC<Props> = ({
                     <button className="btn btn-xs" onClick={() => setEditLocalIdx(idx)}>编辑</button>
                     <button
                       className="btn btn-xs btn-rose"
-                      onClick={() => void onSaveLocalProvider(localProvPath, localNodes.filter((_, i) => i !== idx).map((x) => x.raw))}
+                      onClick={() => void handleDeleteLocalNode(idx, n.tag)}
                     >
                       删除
                     </button>

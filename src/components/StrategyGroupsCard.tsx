@@ -89,10 +89,24 @@ export const StrategyGroupsCard: React.FC<Props> = ({
     () => candidateOutbounds.filter((t) => t !== activeGroup?.tag && !activeStaticChildren.includes(t)),
     [candidateOutbounds, activeGroup?.tag, activeStaticChildren]
   );
+  const effectiveChildToAdd = availableChildrenToAdd.includes(childToAdd) ? childToAdd : '';
 
   const updateActiveStaticChildren = (nextList: string[]) => {
-    if (activeGroupIdx === -1) return;
-    onUpdateConfig(patchJsonc(rawConfig, ['outbounds', activeGroupIdx, 'outbounds'], nextList.length ? nextList : undefined));
+    if (activeGroupIdx === -1 || !activeGroup) return;
+    const hasProviders = Boolean(
+      activeGroup.use_all_providers ||
+      (Array.isArray(activeGroup.providers) && activeGroup.providers.length > 0) ||
+      (Array.isArray(activeGroup.outbound_providers) && activeGroup.outbound_providers.length > 0)
+    );
+    if (nextList.length === 0 && !hasProviders) {
+      onNotify('未绑定订阅源的策略组至少须保留一个子出站', false);
+      return;
+    }
+    let next = patchJsonc(rawConfig, ['outbounds', activeGroupIdx, 'outbounds'], nextList.length ? nextList : undefined);
+    if (typeof activeGroup.default === 'string' && activeGroup.default && !hasProviders && !nextList.includes(activeGroup.default)) {
+      next = patchJsonc(next, ['outbounds', activeGroupIdx, 'default'], undefined);
+    }
+    onUpdateConfig(next);
   };
 
   const handleRenameActiveGroup = async () => {
@@ -164,8 +178,8 @@ export const StrategyGroupsCard: React.FC<Props> = ({
     <div className="card">
       <div className="card-header">
         <h2 className="card-title">
-          策略组编排 & 地区正则实时预览
-          <span className="badge badge-sky">{groupOutbounds.length} 组</span>
+          策略组与正则预览
+          <span className="badge badge-muted">{groupOutbounds.length} 组</span>
         </h2>
         <div className="row">
           {outbounds.some((o) => o?.type === 'urltest' && o?.include) && (
@@ -182,7 +196,11 @@ export const StrategyGroupsCard: React.FC<Props> = ({
 
       <div className="chip-list">
         {groupOutbounds.map(({ o, idx }) => (
-          <button key={o.tag} className={`btn btn-sm ${idx === activeGroupIdx ? 'btn-primary' : ''}`} onClick={() => setSelectedGroupIdx(idx)}>
+          <button
+            key={o.tag}
+            className={`btn btn-sm ${idx === activeGroupIdx ? 'btn-primary' : ''}`}
+            onClick={() => { setSelectedGroupIdx(idx); setChildToAdd(''); }}
+          >
             {o.tag} <span className="muted">({o.type})</span>
           </button>
         ))}
@@ -329,16 +347,16 @@ export const StrategyGroupsCard: React.FC<Props> = ({
             <label>静态子策略组 / 内联出站列表 (outbounds: {activeStaticChildren.length} 项)</label>
             {availableChildrenToAdd.length > 0 && (
               <div className="row">
-                <select className="select mono w-auto input-compact" value={childToAdd} onChange={(e) => setChildToAdd(e.target.value)}>
+                <select className="select mono w-auto input-compact" value={effectiveChildToAdd} onChange={(e) => setChildToAdd(e.target.value)}>
                   <option value="">添加子出站 / 子组…</option>
                   {availableChildrenToAdd.map((c) => <option key={c} value={c}>{c}</option>)}
                 </select>
                 <button
                   className="btn btn-xs btn-primary"
-                  disabled={!childToAdd}
+                  disabled={!effectiveChildToAdd}
                   onClick={() => {
-                    if (childToAdd) {
-                      updateActiveStaticChildren([...activeStaticChildren, childToAdd]);
+                    if (effectiveChildToAdd) {
+                      updateActiveStaticChildren([...activeStaticChildren, effectiveChildToAdd]);
                       setChildToAdd('');
                     }
                   }}

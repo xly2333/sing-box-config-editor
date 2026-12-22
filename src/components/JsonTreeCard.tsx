@@ -108,7 +108,7 @@ export const JsonTreeCard: React.FC<Props> = ({ rawConfig, parsed, onUpdateConfi
     if (!isObj && !isArr) {
       return (
         <div key={pathKey} className="rule-row" style={{ padding: '6px 10px' }}>
-          <span className="mono" style={{ fontSize: 12.5, fontWeight: 600 }}>
+          <span className="mono" style={{ fontWeight: 600 }}>
             {parentIsArray ? `[${label}]` : label}
           </span>
           <div className="row" style={{ flex: 1, justifyContent: 'flex-end' }}>
@@ -123,7 +123,12 @@ export const JsonTreeCard: React.FC<Props> = ({ rawConfig, parsed, onUpdateConfi
                 className="input mono"
                 style={{ width: 150, padding: '4px 8px' }}
                 value={val}
-                onChange={(e) => onUpdateConfig(patchJsonc(rawConfig, path, Number(e.target.value)))}
+                onChange={(e) => {
+                  const s = e.target.value;
+                  if (s === '') return;
+                  const n = Number(s);
+                  if (Number.isFinite(n)) onUpdateConfig(patchJsonc(rawConfig, path, n));
+                }}
               />
             ) : (
               <input
@@ -148,12 +153,12 @@ export const JsonTreeCard: React.FC<Props> = ({ rawConfig, parsed, onUpdateConfi
         <div className="row-between">
           <button
             type="button"
-            className="btn btn-xs mono"
-            style={{ fontWeight: 600 }}
+            className={`btn btn-xs ${path.length === 0 ? '' : 'mono'}`}
+            style={{ fontWeight: 500 }}
             onClick={() => toggleOpen(pathKey)}
           >
-            {isOpen ? '▾' : '▸'} {parentIsArray ? `[${label}]` : label}{tagHint}{' '}
-            <span className="muted">{isArr ? `[${entriesCount}]` : `{${entriesCount}}`}</span>
+            {isOpen ? '▾' : '▸'} {path.length === 0 ? <><span className="mono">$</span> (顶层配置根对象)</> : `${parentIsArray ? `[${label}]` : label}${tagHint}`}{' '}
+            <span className="muted mono">{isArr ? `[${entriesCount}]` : `{${entriesCount}}`}</span>
           </button>
           <div className="row">
             <button
@@ -223,16 +228,27 @@ export const JsonTreeCard: React.FC<Props> = ({ rawConfig, parsed, onUpdateConfi
           </div>
         )}
 
-        {isOpen && depth < 7 && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6, paddingLeft: depth === 0 ? 0 : 10 }}>
-            {isArr
-              ? val.slice(0, 60).map((child: any, idx: number) => renderNode(child, [...path, idx], `${pathKey}[${idx}]`, depth + 1))
-              : Object.entries(val).map(([k, v]) => renderNode(v, [...path, k], pathKey ? `${pathKey}.${k}` : k, depth + 1))}
-            {isArr && val.length > 60 && (
-              <div className="muted">数组较长（共 {val.length} 项），已展示前 60 项，可用上方关键词过滤定位。</div>
-            )}
-          </div>
-        )}
+        {isOpen && depth < 7 && (() => {
+          if (isArr) {
+            const indexed = val.map((child: any, idx: number) => ({ child, idx, key: `${pathKey}[${idx}]` }));
+            const filtered = subtreeMatches ? indexed.filter((it: { key: string }) => subtreeMatches.has(it.key)) : indexed;
+            return (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6, paddingLeft: depth === 0 ? 0 : 10 }}>
+                {filtered.slice(0, 60).map((it: { child: any; idx: number; key: string }) =>
+                  renderNode(it.child, [...path, it.idx], it.key, depth + 1)
+                )}
+                {filtered.length > 60 && (
+                  <div className="muted">匹配结果共 {filtered.length} 项，已展示前 60 项，可用上方关键词继续缩小范围。</div>
+                )}
+              </div>
+            );
+          }
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6, paddingLeft: depth === 0 ? 0 : 10 }}>
+              {Object.entries(val).map(([k, v]) => renderNode(v, [...path, k], pathKey ? `${pathKey}.${k}` : k, depth + 1))}
+            </div>
+          );
+        })()}
       </div>
     );
   };
@@ -240,19 +256,14 @@ export const JsonTreeCard: React.FC<Props> = ({ rawConfig, parsed, onUpdateConfi
   return (
     <div className="card">
       <div className="card-header">
-        <h2 className="card-title">
-          全配置任意字段可视化树编辑器（支持开启任意冷门/新版本特性 · 保留注释）
-        </h2>
+        <h2 className="card-title">JSONC 全字段树</h2>
         <input
           className="input mono"
-          style={{ width: 240, padding: '5px 10px' }}
-          placeholder="搜索任意键名（如 ech / multiplex / certificate）…"
+          style={{ width: 'min(320px, 100%)', padding: '5px 10px' }}
+          placeholder="搜索键名或值（如 ech / multiplex / certificate）…"
           value={filterKw}
           onChange={(e) => setFilterKw(e.target.value)}
         />
-      </div>
-      <div className="muted">
-        展开任意区块即可直接开关布尔特性、修改参数、新增任意冷门/实验字段或数组项，底层走 AST 局部补丁不破坏原有中文注释。
       </div>
       {renderNode(parsed, [], '', 0)}
     </div>

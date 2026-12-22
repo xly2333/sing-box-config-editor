@@ -16,7 +16,7 @@ interface Props {
   onChangeCustomSubProxy: (url: string) => void;
   onFetchSub: (prov: any) => Promise<void>;
   onOpenAddProv: () => void;
-  onUpdateConfig: (nextRaw: string) => void;
+  onUpdateConfig: (updater: string | ((prev: string) => string)) => void;
   onNotify: (msg: string, ok?: boolean) => void;
 }
 
@@ -88,8 +88,8 @@ export const ProvidersSourceCard: React.FC<Props> = ({
     <div className="card">
       <div className="card-header">
         <h2 className="card-title">
-          外部订阅源管理（{pKey}）
-          <span className="badge badge-purple">{providers.length} 个</span>
+          外部订阅源（{pKey}）
+          <span className="badge badge-muted">{providers.length} 个</span>
         </h2>
         <div className="row">
           {bridge?.fetchSubscription && (

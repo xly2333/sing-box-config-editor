@@ -124,19 +124,19 @@ export const FeaturesTab: React.FC<Props> = ({
     <>
       <div className="subnav-bar">
         <button className={`subnav-pill ${subView === 'all' ? 'active' : ''}`} onClick={() => setSubView('all')}>
-          全部模块
+          全部
         </button>
         <button className={`subnav-pill ${subView === 'network' ? 'active' : ''}`} onClick={() => setSubView('network')}>
-          🌐 IPv6 & 入站 ({inbounds.length})
+          IPv6 与入站 ({inbounds.length})
         </button>
         <button className={`subnav-pill ${subView === 'mobile' ? 'active' : ''}`} onClick={() => setSubView('mobile')}>
-          📱 Box4 / Tailscale / 反作弊
+          Box4 / Tailscale / 反作弊
         </button>
         <button className={`subnav-pill ${subView === 'system' ? 'active' : ''}`} onClick={() => setSubView('system')}>
-          ⚙️ 核心 / 面板 / NTP
+          核心与服务
         </button>
         <button className={`subnav-pill ${subView === 'tree' ? 'active' : ''}`} onClick={() => setSubView('tree')}>
-          🌳 JSONC 全字段树
+          JSONC 树
         </button>
       </div>
 
@@ -329,7 +329,15 @@ export const FeaturesTab: React.FC<Props> = ({
             )}
           </div>
 
-          <TailscaleCard bridge={bridge} rawConfig={rawConfig} parsed={cfg} onUpdateConfig={onUpdateConfig} onNotify={onNotify} />
+          <TailscaleCard
+            bridge={bridge}
+            workDir={env?.workDir}
+            activeBox4={activeBox4}
+            rawConfig={rawConfig}
+            parsed={cfg}
+            onUpdateConfig={onUpdateConfig}
+            onNotify={onNotify}
+          />
         </>
       )}
 

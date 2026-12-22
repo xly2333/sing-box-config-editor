@@ -1,4 +1,5 @@
 import { normalizeUtf8Lf } from '../core/jsonc';
+import { CGNAT8_RE } from './bridge';
 import type {
   BackupEntry,
   Box4ConfigInfo,
@@ -13,8 +14,6 @@ import type {
   ServiceResult,
   WriteResult
 } from '../core/types';
-
-const CGNAT8_RE = /(^|[\s"'=(])100\.0\.0\.0\/8($|[\s"')])/;
 
 const SAMPLE_CONFIG = `{
   "$schema": "https://sing-box.sagernet.org/schema.json",
@@ -77,6 +76,7 @@ export class OfflineBridge implements PlatformBridge {
 
   importWorkspaceBundle(bundle: Record<string, string>, box4?: Box4ConfigInfo | null) {
     this.files.clear();
+    this.backups = [];
     for (const [k, v] of Object.entries(bundle)) {
       const rel = k.replace(/^\.\//, '');
       if (rel.startsWith('.editor-backups/') && rel.endsWith('.bak')) {
@@ -95,7 +95,7 @@ export class OfflineBridge implements PlatformBridge {
         this.files.set(`source/${tag}.json`, JSON.stringify({ version: 1, rules: [] }, null, 2));
       }
     }
-    if (box4 !== undefined) this.virtualBox4 = box4;
+    this.virtualBox4 = box4 ?? null;
   }
 
   async getEnv(): Promise<EnvInfo> {
@@ -231,8 +231,9 @@ export class OfflineBridge implements PlatformBridge {
 
   async fixBox4Cgnat() {
     if (!this.virtualBox4) return { ok: false, error: '当前无虚拟 box4 环境' };
-    const v4 = this.virtualBox4.raw.BYPASS_IPv4_LIST || '';
-    this.virtualBox4.raw.BYPASS_IPv4_LIST = v4.replace(CGNAT8_RE, '$1100.0.0.0/10 100.128.0.0/9$2');
+    const raw = this.virtualBox4.raw;
+    const key = raw.BYPASS_IPv4_LIST !== undefined ? 'BYPASS_IPv4_LIST' : raw.BYPASS_IPV4 !== undefined ? 'BYPASS_IPV4' : 'BYPASS_IPv4_LIST';
+    raw[key] = (raw[key] || '').replace(CGNAT8_RE, '$1100.0.0.0/10 100.128.0.0/9$2');
     return { ok: true, message: '已在离线虚拟环境中拆分 100.0.0.0/8' };
   }
 

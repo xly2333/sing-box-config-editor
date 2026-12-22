@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strings"
 	"syscall"
+	"time"
 )
 
 func hideWindow(cmd *exec.Cmd) {
@@ -19,7 +20,7 @@ func hideWindow(cmd *exec.Cmd) {
 func openBrowser(url string) {
 	cmd := exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
 	hideWindow(cmd)
-	_ = cmd.Start()
+	_ = startDetached(cmd)
 }
 
 type fileOwnership struct {
@@ -42,13 +43,11 @@ func isProcessRunning(binName string) bool {
 	if !strings.HasSuffix(strings.ToLower(binName), ".exe") {
 		binName += ".exe"
 	}
-	cmd := exec.Command("tasklist.exe", "/FI", "IMAGENAME eq "+binName, "/NH")
-	hideWindow(cmd)
-	out, err := cmd.Output()
+	out, err := runCmdTimeout(5*time.Second, "", "tasklist.exe", "/FI", "IMAGENAME eq "+binName, "/NH")
 	if err != nil {
 		return false
 	}
-	return strings.Contains(strings.ToLower(string(out)), strings.ToLower(binName))
+	return strings.Contains(strings.ToLower(out), strings.ToLower(binName))
 }
 
 func killExactCoreProcess(binName string) {
@@ -58,9 +57,7 @@ func killExactCoreProcess(binName string) {
 	if !strings.HasSuffix(strings.ToLower(binName), ".exe") {
 		binName += ".exe"
 	}
-	cmd := exec.Command("taskkill.exe", "/F", "/IM", binName)
-	hideWindow(cmd)
-	_ = cmd.Run()
+	_, _ = runCmdTimeout(5*time.Second, "", "taskkill.exe", "/F", "/IM", binName)
 }
 
 func detectPlatformLabel(hasBox4 bool) string {

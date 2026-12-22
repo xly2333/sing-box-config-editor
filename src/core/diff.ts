@@ -1,5 +1,5 @@
 export interface DiffLine {
-  kind: 'same' | 'add' | 'del';
+  kind: 'same' | 'add' | 'del' | 'hunk';
   oldLine?: number;
   newLine?: number;
   text: string;
@@ -75,5 +75,22 @@ export function computeLineDiff(beforeText: string, afterText: string, context =
       }
     }
   }
-  return raw.filter((_, idx) => keep[idx]);
+  const result: DiffLine[] = [];
+  let skipping = false;
+  for (let idx = 0; idx < raw.length; idx++) {
+    if (keep[idx]) {
+      if (skipping && result.length > 0) {
+        const line = raw[idx];
+        result.push({
+          kind: 'hunk',
+          text: `@@ -${line.oldLine ?? '?'} +${line.newLine ?? '?'} @@`
+        });
+      }
+      skipping = false;
+      result.push(raw[idx]);
+    } else {
+      skipping = true;
+    }
+  }
+  return result;
 }

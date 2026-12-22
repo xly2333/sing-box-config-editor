@@ -9,7 +9,7 @@ import (
 
 func (a *appState) handleReadFile(w http.ResponseWriter, r *http.Request, wd string) {
 	rel := r.URL.Query().Get("rel")
-	full, err := resolveSafePath(wd, rel)
+	full, err := resolveSafeFilePath(wd, rel)
 	if err != nil {
 		sendJSON(w, 400, map[string]any{"error": err.Error()})
 		return
@@ -17,6 +17,10 @@ func (a *appState) handleReadFile(w http.ResponseWriter, r *http.Request, wd str
 	fi, err := os.Stat(full)
 	if err != nil {
 		sendJSON(w, 404, map[string]any{"error": "文件不存在: " + rel})
+		return
+	}
+	if fi.IsDir() {
+		sendJSON(w, 400, map[string]any{"error": "目标路径是目录而非文件: " + rel})
 		return
 	}
 	b, err := os.ReadFile(full)
@@ -46,12 +50,14 @@ func (a *appState) handleListDir(w http.ResponseWriter, r *http.Request, wd stri
 	out := make([]map[string]any, 0, len(ents))
 	for _, e := range ents {
 		t := "file"
-		if e.IsDir() {
-			t = "directory"
-		}
 		var sz, mt int64
-		if fi, err := e.Info(); err == nil {
+		if fi, err := os.Stat(filepath.Join(target, e.Name())); err == nil {
+			if fi.IsDir() {
+				t = "directory"
+			}
 			sz, mt = fi.Size(), fi.ModTime().UnixMilli()
+		} else if e.IsDir() {
+			t = "directory"
 		}
 		out = append(out, map[string]any{"name": e.Name(), "type": t, "bytes": sz, "mtime": mt})
 	}

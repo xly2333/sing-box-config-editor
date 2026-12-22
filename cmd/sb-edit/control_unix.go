@@ -43,18 +43,23 @@ func controlUnixSvc(workDir, explicitBoxRoot, binName, action, cfgFile string) s
 		out, err := runShellScript(svcScript, "start")
 		addLog("box.service start", out, err)
 		if err != nil {
-			return serviceResult{OK: false, Message: strings.Join(logs, "\n")}
+			r := isProcessRunning(binName)
+			return serviceResult{OK: false, Running: &r, Message: strings.Join(logs, "\n")}
 		}
+		proxyOK := true
 		if proxyScript != "" {
 			out2, err2 := runShellScript(proxyScript, enableArg)
 			addLog(filepath.Base(proxyScript)+" "+enableArg, out2, err2)
+			if err2 != nil {
+				proxyOK = false
+			}
 		}
 		r := isProcessRunning(binName)
 		msg := strings.Join(logs, "\n")
 		if msg == "" {
 			msg = "box4 服务与透明代理已启动"
 		}
-		return serviceResult{OK: true, Running: &r, Message: msg}
+		return serviceResult{OK: proxyOK, Running: &r, Message: msg}
 
 	case "stop":
 		if proxyScript != "" {
@@ -84,16 +89,20 @@ func controlUnixSvc(workDir, explicitBoxRoot, binName, action, cfgFile string) s
 			r := isProcessRunning(binName)
 			return serviceResult{OK: false, Running: &r, Message: strings.Join(logs, "\n")}
 		}
+		proxyOK := true
 		if proxyScript != "" {
 			out3, err3 := runShellScript(proxyScript, enableArg)
 			addLog(filepath.Base(proxyScript)+" "+enableArg, out3, err3)
+			if err3 != nil {
+				proxyOK = false
+			}
 		}
 		r := isProcessRunning(binName)
 		msg := strings.Join(logs, "\n")
 		if msg == "" {
 			msg = "box4 服务已安全重启并应用新配置"
 		}
-		return serviceResult{OK: true, Running: &r, Message: msg}
+		return serviceResult{OK: proxyOK, Running: &r, Message: msg}
 
 	case "recover":
 		for _, pair := range [][2]string{

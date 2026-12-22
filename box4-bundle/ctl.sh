@@ -2,24 +2,27 @@
 # sb-edit control script for Android Root (box4 / KernelSU / Magisk / APatch)
 # Non-module companion service, independent PID, listens on 127.0.0.1:9099
 
-BOX_ROOT="/data/adb/box"
-BIN="${BOX_ROOT}/bin/sb-edit"
-STATE_DIR="${BOX_ROOT}/sbedit"
-WORK_DIR="${BOX_ROOT}/sing-box"
-PID_FILE="${STATE_DIR}/sb-edit.pid"
-LOG_FILE="${STATE_DIR}/sb-edit.log"
-BOOT_SCRIPT="/data/adb/service.d/99-sb-edit.sh"
-HOST="${HOST:-127.0.0.1}"
-PORT="${PORT:-9099}"
+BOX_ROOT="${BOX_ROOT:-/data/adb/box}"
+STATE_DIR="${STATE_DIR:-${BOX_ROOT}/sbedit}"
 
 [ -f "${STATE_DIR}/edit.conf" ] && . "${STATE_DIR}/edit.conf"
+
+STATE_DIR="${STATE_DIR:-${BOX_ROOT}/sbedit}"
+BIN="${BIN:-${BOX_ROOT}/bin/sb-edit}"
+WORK_DIR="${WORK_DIR:-${BOX_ROOT}/sing-box}"
+PID_FILE="${PID_FILE:-${STATE_DIR}/sb-edit.pid}"
+LOG_FILE="${LOG_FILE:-${STATE_DIR}/sb-edit.log}"
+BOOT_SCRIPT="${BOOT_SCRIPT:-/data/adb/service.d/99-sb-edit.sh}"
+HOST="${HOST:-127.0.0.1}"
+PORT="${PORT:-9099}"
 
 is_running() {
   if [ -f "$PID_FILE" ]; then
     PID="$(cat "$PID_FILE" 2>/dev/null)"
     if [ -n "$PID" ] && [ -d "/proc/$PID" ]; then
-      case "$(tr '\0' ' ' < "/proc/$PID/cmdline" 2>/dev/null)" in
-        *sb-edit*) return 0 ;;
+      ARGV0="$(tr '\0' '\n' < "/proc/$PID/cmdline" 2>/dev/null | head -n 1)"
+      case "$ARGV0" in
+        */sb-edit|sb-edit) return 0 ;;
       esac
     fi
   fi
@@ -27,28 +30,34 @@ is_running() {
 }
 
 sync_staged_bin() {
-  if [ -f "${STATE_DIR}/sb-edit" ]; then
-    if [ ! -f "$BIN" ] || ! cmp -s "${STATE_DIR}/sb-edit" "$BIN" 2>/dev/null; then
+  STAGED="${STATE_DIR}/sb-edit"
+  if [ -f "$STAGED" ]; then
+    if [ ! -f "$BIN" ] || ! cmp -s "$STAGED" "$BIN" 2>/dev/null; then
       mkdir -p "$(dirname "$BIN")"
-      cp -f "${STATE_DIR}/sb-edit" "$BIN" 2>/dev/null && rm -f "${STATE_DIR}/sb-edit" 2>/dev/null || true
-      chmod 0755 "$BIN" 2>/dev/null || true
+      TMP_BIN="${BIN}.new.$$"
+      if cp -f "$STAGED" "$TMP_BIN" && chmod 0755 "$TMP_BIN" && mv -f "$TMP_BIN" "$BIN"; then
+        rm -f "$STAGED" 2>/dev/null || true
+      else
+        rm -f "$TMP_BIN" 2>/dev/null || true
+        echo "[sb-edit] WARN: failed to replace $BIN from staged $STAGED"
+      fi
     else
-      rm -f "${STATE_DIR}/sb-edit" 2>/dev/null || true
+      rm -f "$STAGED" 2>/dev/null || true
     fi
   fi
 }
 
 do_start() {
   mkdir -p "$STATE_DIR"
+  if is_running; then
+    echo "[sb-edit] already running (PID $(cat "$PID_FILE")) at http://${HOST}:${PORT}"
+    exit 0
+  fi
   sync_staged_bin
   [ -f "$BIN" ] && [ ! -x "$BIN" ] && chmod 0755 "$BIN" 2>/dev/null || true
   if [ ! -x "$BIN" ]; then
     echo "[sb-edit] ERROR: binary not found or not executable: $BIN"
     exit 1
-  fi
-  if is_running; then
-    echo "[sb-edit] already running (PID $(cat "$PID_FILE")) at http://${HOST}:${PORT}"
-    exit 0
   fi
   if command -v nohup >/dev/null 2>&1; then
     nohup "$BIN" --dir "$WORK_DIR" --box-root "$BOX_ROOT" --host "$HOST" --port "$PORT" > "$LOG_FILE" 2>&1 < /dev/null &
@@ -70,10 +79,10 @@ do_start() {
 do_stop() {
   if is_running; then
     PID="$(cat "$PID_FILE")"
-    kill "$PID" 2>/dev/null
+    kill "$PID" 2>/dev/null || true
     sleep 1
-    if [ -d "/proc/$PID" ]; then
-      kill -9 "$PID" 2>/dev/null
+    if is_running; then
+      kill -9 "$PID" 2>/dev/null || true
     fi
     rm -f "$PID_FILE"
     echo "[sb-edit] stopped (PID $PID)"
@@ -93,15 +102,16 @@ do_status() {
 }
 
 do_enable_boot() {
-  mkdir -p /data/adb/service.d
-  cat > "$BOOT_SCRIPT" << 'EOF'
+  mkdir -p "$(dirname "$BOOT_SCRIPT")"
+  CTL_PATH="${STATE_DIR}/ctl.sh"
+  cat > "$BOOT_SCRIPT" << EOF
 #!/system/bin/sh
-until [ "$(getprop sys.boot_completed)" = "1" ]; do
+until [ "\$(getprop sys.boot_completed)" = "1" ]; do
   sleep 2
 done
 sleep 3
-if [ -x /data/adb/box/sbedit/ctl.sh ]; then
-  sh /data/adb/box/sbedit/ctl.sh start
+if [ -f "${CTL_PATH}" ]; then
+  sh "${CTL_PATH}" start
 fi
 EOF
   chmod 0755 "$BOOT_SCRIPT"
@@ -117,7 +127,9 @@ do_uninstall() {
   do_stop
   do_disable_boot
   rm -f "$BIN"
-  rm -rf "$STATE_DIR"
+  if [ -n "$STATE_DIR" ] && [ "$STATE_DIR" != "/" ] && [ "$STATE_DIR" != "/data" ] && [ "$STATE_DIR" != "/data/adb" ]; then
+    rm -rf "$STATE_DIR"
+  fi
   echo "[sb-edit] uninstalled cleanly (sing-box configs untouched)"
 }
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useDialog } from './DialogProvider';
 import { ProfilesCard } from './ProfilesCard';
 import { TopologyCard } from './TopologyCard';
@@ -12,9 +12,8 @@ interface Props {
   rawConfig: string;
   analysis: ConfigAnalysis;
   onProfileActivated: (content: string, name: string) => void;
-  onRefreshEnv: () => Promise<void>;
+  onRefreshEnv: (forceReload?: boolean) => Promise<void>;
   onQuickFix: (fix: NonNullable<LintIssue['fixable']>) => void;
-  onImportFile: (file: File) => Promise<void>;
   onNavigateTab?: (tab: 'overview' | 'rules' | 'providers' | 'features' | 'code') => void;
   onNotify: (msg: string, ok?: boolean) => void;
 }
@@ -29,7 +28,6 @@ export const OverviewTab: React.FC<Props> = ({
   onRefreshEnv,
   onProfileActivated,
   onQuickFix,
-  onImportFile,
   onNavigateTab,
   onNotify
 }) => {
@@ -41,7 +39,6 @@ export const OverviewTab: React.FC<Props> = ({
   const [logFile, setLogFile] = useState<string>('');
   const [loadingLogs, setLoadingLogs] = useState(false);
   const [logFilter, setLogFilter] = useState('');
-  const importRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (env?.workDir) setWorkDirInput(env.workDir);
@@ -88,7 +85,7 @@ export const OverviewTab: React.FC<Props> = ({
     try {
       await bridge.setWorkDir(workDirInput.trim());
       onNotify('工作目录已切换，正在重新加载配置');
-      await onRefreshEnv();
+      await onRefreshEnv(true);
     } catch (e: any) {
       onNotify(`切换失败: ${e?.message || e}`, false);
     }
@@ -107,27 +104,13 @@ export const OverviewTab: React.FC<Props> = ({
       <div className="card">
         <div className="card-header">
           <h2 className="card-title">
-            运行环境与服务控制
+            运行状态与控制
             <span className={`badge ${env?.running ? 'badge-emerald' : 'badge-rose'}`}>
-              {env?.running ? '● 运行中' : '○ 未运行'}
+              {env?.running ? '运行中' : '未运行'}
             </span>
             <span className="badge badge-muted">{flavorLabel}</span>
           </h2>
           <div className="row">
-            <button className="btn btn-sm" onClick={() => importRef.current?.click()}>
-              导入配置 / Clash / Xray / box.zip
-            </button>
-            <input
-              ref={importRef}
-              type="file"
-              accept=".json,.jsonc,.yaml,.yml,.txt,.conf,.zip"
-              style={{ display: 'none' }}
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) void onImportFile(f);
-                e.target.value = '';
-              }}
-            />
             <button className="btn btn-sm" onClick={() => void onRefreshEnv()}>刷新状态</button>
             {analysis.dashboards.map((d) => (
               <a key={d.url} className="btn btn-sm" href={d.url} target="_blank" rel="noreferrer">
@@ -197,7 +180,7 @@ export const OverviewTab: React.FC<Props> = ({
           <button className="btn btn-primary" disabled={svcBusy || env?.adapter === 'offline'} onClick={() => void runService('restart')}>
             重启应用配置
           </button>
-          <button className="btn btn-rose" disabled={svcBusy || env?.adapter === 'offline'} onClick={() => void runService('stop')}>
+          <button className="btn btn-danger-solid" disabled={svcBusy || env?.adapter === 'offline'} onClick={() => void runService('stop')}>
             停止服务
           </button>
           <button className="btn btn-amber" disabled={svcBusy || env?.adapter === 'offline'} onClick={() => void runService('recover')} title="撤回透明代理/NRPT规则并停止内核，立即恢复直连网络">
@@ -226,6 +209,7 @@ export const OverviewTab: React.FC<Props> = ({
 
       <ProfilesCard
         bridge={bridge}
+        workDir={env?.workDir}
         activeConfigFile={activeConfigFile}
         rawConfig={rawConfig}
         onProfileActivated={onProfileActivated}
@@ -234,7 +218,7 @@ export const OverviewTab: React.FC<Props> = ({
 
       <div className="card">
         <div className="card-header">
-          <h2 className="card-title">配置深度体检（通用 1.11–1.15 / xireiki / Box4 · 12 项规则）</h2>
+          <h2 className="card-title">配置体检</h2>
           <div className="row">
             <span className={`badge ${errCount ? 'badge-rose' : 'badge-emerald'}`}>{errCount} 错误</span>
             <span className={`badge ${warnCount ? 'badge-amber' : 'badge-muted'}`}>{warnCount} 警告</span>
@@ -243,15 +227,17 @@ export const OverviewTab: React.FC<Props> = ({
 
         {analysis.issues.length === 0 ? (
           <div className="issue-item issue-info">
-            <strong>✅ 全部体检项通过</strong>
-            <span className="muted">引用完整性、路由顺序、DNS 跨层防折返、限流防护、面板暴露面、反作弊与入站对齐均无异常。</span>
+            <strong>全部体检项通过</strong>
+            <span className="muted">引用完整性、路由顺序、DNS 跨层防折返、面板安全、反作弊与入站对齐均无异常。</span>
           </div>
         ) : (
           analysis.issues.map((issue) => (
             <div key={issue.id} className={`issue-item issue-${issue.severity}`}>
               <div className="row-between">
                 <strong>
-                  {issue.severity === 'error' ? '❌ ' : issue.severity === 'warning' ? '⚠️ ' : 'ℹ️ '}
+                  <span className={`badge ${issue.severity === 'error' ? 'badge-rose' : issue.severity === 'warning' ? 'badge-amber' : 'badge-sky'}`} style={{ marginRight: 6 }}>
+                    {issue.severity === 'error' ? '错误' : issue.severity === 'warning' ? '警告' : '提示'}
+                  </span>
                   {issue.title}
                 </strong>
                 {issue.fixable && (

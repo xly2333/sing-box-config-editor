@@ -1,5 +1,7 @@
 export type AdapterKind = 'ksu' | 'http' | 'offline';
 
+export const DNS_STRATEGIES = ['', 'prefer_ipv4', 'prefer_ipv6', 'ipv4_only', 'ipv6_only'] as const;
+
 export type ServiceAction = 'start' | 'stop' | 'restart' | 'status' | 'recover';
 
 export interface Box4ConfigInfo {

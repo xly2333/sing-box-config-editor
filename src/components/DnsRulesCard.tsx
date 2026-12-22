@@ -44,6 +44,8 @@ export const DnsRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateCon
   const [mKey, setMKey] = useState('domain_suffix');
   const [mVal, setMVal] = useState('');
   const [target, setTarget] = useState(serverTags[0] || 'fakeip');
+  const validTargets = new Set([...serverTags, '__noerror__', '__reject__']);
+  const effectiveTarget = validTargets.has(target) ? target : (serverTags[0] || '__noerror__');
   const [posMode, setPosMode] = useState<'before-cn' | 'top' | 'before-final'>('before-cn');
   const [filterKw, setFilterKw] = useState('');
   const [showAll, setShowAll] = useState(false);
@@ -69,15 +71,15 @@ export const DnsRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateCon
       return;
     }
     const rule: Record<string, any> = {
-      [mKey]: mKey === 'clash_mode' && vals.length === 1 ? vals[0] : vals
+      [mKey]: mKey === 'clash_mode' ? vals[0] : vals
     };
-    if (target === '__reject__') {
+    if (effectiveTarget === '__reject__') {
       rule.action = 'reject';
-    } else if (target === '__noerror__') {
+    } else if (effectiveTarget === '__noerror__') {
       rule.action = 'predefined';
       rule.rcode = 'NOERROR';
     } else {
-      rule.server = target;
+      rule.server = effectiveTarget;
     }
 
     let insertPos = dnsRules.length;
@@ -179,7 +181,7 @@ export const DnsRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateCon
           </div>
           <div className="field">
             <label>目标 DNS / 动作</label>
-            <select className="select" value={target} onChange={(e) => setTarget(e.target.value)}>
+            <select className="select" value={effectiveTarget} onChange={(e) => setTarget(e.target.value)}>
               {serverTags.map((t) => <option key={t} value={t}>server → {t}</option>)}
               <option value="__noerror__">predefined → NOERROR（空响应/禁 AAAA）</option>
               <option value="__reject__">action → reject（拦截拒绝）</option>
@@ -225,10 +227,12 @@ export const DnsRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateCon
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         {indexedRules.map(({ r, i }) => {
-          const label = r?.action
-            ? `action:${r.action}${r.rcode ? `(${r.rcode})` : ''}`
-            : `→ ${r?.server || '?'}`;
-          const badgeCls = r?.action === 'reject' ? 'badge-rose' : r?.action ? 'badge-amber' : 'badge-emerald';
+          const label = r?.server
+            ? `→ ${r.server}`
+            : r?.action
+              ? `action: ${r.action}${r.rcode ? `(${r.rcode})` : ''}`
+              : '→ ?';
+          const badgeCls = r?.action === 'reject' ? 'badge-rose' : r?.server ? 'badge-emerald' : 'badge-amber';
           return (
             <div key={i} className="rule-row">
               <div style={{ minWidth: 0, flex: 1 }}>
@@ -259,7 +263,7 @@ export const DnsRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateCon
               <input
                 className="input mono"
                 style={{ flex: 1, minWidth: 160 }}
-                placeholder="域名（如 dns.alidns.com / ntp1.aliyun.com1）"
+                placeholder="域名（如 dns.alidns.com / ntp1.aliyun.com）"
                 value={hostDom}
                 onChange={(e) => setHostDom(e.target.value)}
               />

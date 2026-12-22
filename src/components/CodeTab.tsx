@@ -106,7 +106,7 @@ export const CodeTab: React.FC<Props> = ({
       const start = el.selectionStart;
       const end = el.selectionEnd;
       if (e.shiftKey) {
-        const lineStart = rawConfig.lastIndexOf('\n', start - 1) + 1;
+        const lineStart = start > 0 ? rawConfig.lastIndexOf('\n', start - 1) + 1 : 0;
         if (rawConfig.slice(lineStart, lineStart + 2) === '  ') {
           const next = rawConfig.slice(0, lineStart) + rawConfig.slice(lineStart + 2);
           onUpdateConfig(next);
@@ -133,7 +133,7 @@ export const CodeTab: React.FC<Props> = ({
     a.href = url;
     a.download = activeConfigFile.split(/[/\\]/).pop() || 'config.json';
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     onNotify(`已导出带注释的 ${activeConfigFile}`);
   };
 
@@ -235,7 +235,7 @@ export const CodeTab: React.FC<Props> = ({
 
         {checkResult && (
           <div className={`issue-item ${checkResult.ok ? 'issue-info' : 'issue-error'}`}>
-            <strong>{checkResult.ok ? '✅ sing-box check 结果' : '❌ sing-box check 报错'}</strong>
+            <strong>{checkResult.ok ? 'sing-box check 通过' : 'sing-box check 报错'}</strong>
             <div className="terminal" style={{ maxHeight: 160 }}>{checkResult.output}</div>
           </div>
         )}
@@ -263,12 +263,21 @@ export const CodeTab: React.FC<Props> = ({
               <div style={{ padding: 14 }} className="muted">当前草稿与磁盘已保存版本完全一致。</div>
             ) : (
               diffLines.map((line, i) => (
-                <div key={i} className={`diff-row diff-${line.kind}`}>
-                  <span className="diff-num">{line.oldLine ?? ''}</span>
-                  <span className="diff-num">{line.newLine ?? ''}</span>
-                  <span>{line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '}</span>
-                  <span>{line.text}</span>
-                </div>
+                line.kind === 'hunk' ? (
+                  <div key={i} className="diff-row diff-hunk">
+                    <span className="diff-num" />
+                    <span className="diff-num" />
+                    <span />
+                    <span>{line.text}</span>
+                  </div>
+                ) : (
+                  <div key={i} className={`diff-row diff-${line.kind}`}>
+                    <span className="diff-num">{line.oldLine ?? ''}</span>
+                    <span className="diff-num">{line.newLine ?? ''}</span>
+                    <span>{line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '}</span>
+                    <span>{line.text}</span>
+                  </div>
+                )
               ))
             )}
           </div>
@@ -284,15 +293,23 @@ export const CodeTab: React.FC<Props> = ({
           <div className="muted">每次保存配置前都会自动在此创建备份；点击右上角可刷新列表。</div>
         ) : (
           <div className="grid-2">
-            {backups.map((b) => (
-              <div key={b.name} className="stat-box">
-                <div className="row-between">
-                  <span className="mono" style={{ fontSize: 12.5 }}>{b.name}</span>
-                  <button className="btn btn-sm btn-amber" onClick={() => void onRestoreBackup(b.name)}>载入草稿</button>
+            {backups.map((b) => {
+              const isCompanion = /^(?:source|ruleset)[_/]/i.test(b.name);
+              return (
+                <div key={b.name} className="stat-box">
+                  <div className="row-between">
+                    <div className="row" style={{ minWidth: 0 }}>
+                      <span className="mono" style={{ wordBreak: 'break-all' }}>{b.name}</span>
+                      <span className={`badge ${isCompanion ? 'badge-muted' : 'badge-sky'}`}>
+                        {isCompanion ? '伴生规则备份' : '主配置备份'}
+                      </span>
+                    </div>
+                    <button className="btn btn-sm btn-amber" onClick={() => void onRestoreBackup(b.name)}>载入草稿</button>
+                  </div>
+                  <span className="muted">{(b.bytes / 1024).toFixed(1)} KB</span>
                 </div>
-                <span className="muted">{(b.bytes / 1024).toFixed(1)} KB</span>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

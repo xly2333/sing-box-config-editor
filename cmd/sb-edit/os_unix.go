@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 func hideWindow(cmd *exec.Cmd) {}
@@ -50,49 +51,45 @@ func applyFileOwnership(path string, own fileOwnership) {
 	}
 }
 
-func isProcessRunning(binName string) bool {
-	if binName == "" {
-		binName = "sing-box"
-	}
-	myPID := os.Getpid()
-	entries, err := os.ReadDir("/proc")
-	if err == nil {
-		for _, e := range entries {
-			if !e.IsDir() {
-				continue
-			}
-			pid, err := strconv.Atoi(e.Name())
-			if err != nil || pid == myPID {
-				continue
-			}
-			if commBytes, err := os.ReadFile(filepath.Join("/proc", e.Name(), "comm")); err == nil {
-				if strings.TrimSpace(string(commBytes)) == binName {
-					return true
-				}
-			}
-			if cmdBytes, err := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline")); err == nil && len(cmdBytes) > 0 {
-				parts := strings.Split(string(cmdBytes), "\x00")
-				if len(parts) > 0 && filepath.Base(parts[0]) == binName {
-					return true
-				}
-			}
-		}
+func isZombieProc(pidDir string) bool {
+	b, err := os.ReadFile(filepath.Join(pidDir, "stat"))
+	if err != nil {
 		return false
 	}
-	out, err := exec.Command("pidof", binName).Output()
-	return err == nil && strings.TrimSpace(string(out)) != ""
+	s := string(b)
+	idx := strings.LastIndexByte(s, ')')
+	if idx < 0 || idx+2 >= len(s) {
+		return false
+	}
+	st := s[idx+2]
+	return st == 'Z' || st == 'X' || st == 'x'
 }
 
-func killExactCoreProcess(binName string) {
-	if binName == "" {
-		binName = "sing-box"
+func matchProcBin(pidDir, binName string) bool {
+	if isZombieProc(pidDir) {
+		return false
 	}
+	if commBytes, err := os.ReadFile(filepath.Join(pidDir, "comm")); err == nil {
+		if strings.TrimSpace(string(commBytes)) == binName {
+			return true
+		}
+	}
+	if cmdBytes, err := os.ReadFile(filepath.Join(pidDir, "cmdline")); err == nil && len(cmdBytes) > 0 {
+		parts := strings.Split(string(cmdBytes), "\x00")
+		if len(parts) > 0 && filepath.Base(parts[0]) == binName {
+			return true
+		}
+	}
+	return false
+}
+
+func findMatchingPIDs(binName string) ([]int, bool) {
 	myPID := os.Getpid()
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
-		_ = exec.Command("killall", binName).Run()
-		return
+		return nil, false
 	}
+	var pids []int
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -101,25 +98,54 @@ func killExactCoreProcess(binName string) {
 		if err != nil || pid == myPID {
 			continue
 		}
-		match := false
-		if commBytes, err := os.ReadFile(filepath.Join("/proc", e.Name(), "comm")); err == nil {
-			if strings.TrimSpace(string(commBytes)) == binName {
-				match = true
-			}
+		if matchProcBin(filepath.Join("/proc", e.Name()), binName) {
+			pids = append(pids, pid)
 		}
-		if !match {
-			if cmdBytes, err := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline")); err == nil && len(cmdBytes) > 0 {
-				parts := strings.Split(string(cmdBytes), "\x00")
-				if len(parts) > 0 && filepath.Base(parts[0]) == binName {
-					match = true
-				}
-			}
+	}
+	return pids, true
+}
+
+func isProcessRunning(binName string) bool {
+	if binName == "" {
+		binName = "sing-box"
+	}
+	if pids, ok := findMatchingPIDs(binName); ok {
+		return len(pids) > 0
+	}
+	out, err := runCmdTimeout(5*time.Second, "", "pidof", binName)
+	return err == nil && strings.TrimSpace(out) != ""
+}
+
+func killExactCoreProcess(binName string) {
+	if binName == "" {
+		binName = "sing-box"
+	}
+	pids, ok := findMatchingPIDs(binName)
+	if !ok {
+		_, _ = runCmdTimeout(5*time.Second, "", "killall", binName)
+		return
+	}
+	for _, pid := range pids {
+		if proc, err := os.FindProcess(pid); err == nil {
+			_ = proc.Signal(syscall.SIGTERM)
 		}
-		if match {
+	}
+	if len(pids) == 0 {
+		return
+	}
+	for i := 0; i < 10; i++ {
+		time.Sleep(100 * time.Millisecond)
+		if !isProcessRunning(binName) {
+			return
+		}
+	}
+	if remain, ok2 := findMatchingPIDs(binName); ok2 {
+		for _, pid := range remain {
 			if proc, err := os.FindProcess(pid); err == nil {
-				_ = proc.Signal(syscall.SIGTERM)
+				_ = proc.Signal(syscall.SIGKILL)
 			}
 		}
+		time.Sleep(150 * time.Millisecond)
 	}
 }
 

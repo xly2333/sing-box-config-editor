@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { insertJsoncArrayItem, patchJsonc, removeJsoncArrayItem } from '../core/jsonc';
 import { switchPlatformInbounds, syncBox4Inbound } from '../core/presets';
 import type { Box4ConfigInfo, ConfigAnalysis } from '../core/types';
@@ -21,6 +21,30 @@ function parseNumCsvList(s: string): number[] {
   return parseCsvList(s).map(Number).filter((n) => Number.isInteger(n) && n >= 0);
 }
 
+const CsvInput: React.FC<{
+  value: string;
+  placeholder?: string;
+  className?: string;
+  onCommit: (raw: string) => void;
+}> = ({ value, placeholder, className = 'input mono', onCommit }) => {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => { setDraft(value); }, [value]);
+  return (
+    <input
+      className={className}
+      placeholder={placeholder}
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => { if (draft !== value) onCommit(draft); }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.currentTarget.blur();
+        }
+      }}
+    />
+  );
+};
+
 export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, analysis, onUpdateConfig, onNotify }) => {
   const cfg = analysis.parsed || {};
   const inbounds: any[] = Array.isArray(cfg.inbounds) ? cfg.inbounds : [];
@@ -28,6 +52,10 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
 
   const [tproxyPortInput, setTproxyPortInput] = useState<number>(activeBox4?.tproxyPort || inbounds[tproxyIdx]?.listen_port || 1536);
   const [newType, setNewType] = useState('mixed');
+
+  useEffect(() => {
+    if (activeBox4?.tproxyPort) setTproxyPortInput(activeBox4.tproxyPort);
+  }, [activeBox4?.tproxyPort]);
 
   const setInb = (idx: number, subPath: (string | number)[], val: unknown) => {
     onUpdateConfig(patchJsonc(rawConfig, ['inbounds', idx, ...subPath], val));
@@ -80,8 +108,8 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
     <div className="card">
       <div className="card-header">
         <h2 className="card-title">
-          多端入站模式切换 & 入站全参数管理（inbounds）
-          <span className="badge badge-purple">{inbounds.length} 个入站</span>
+          入站管理
+          <span className="badge badge-muted">{inbounds.length} 个入站</span>
         </h2>
         <div className="row">
           <select className="select mono" style={{ width: 118, padding: '4px 8px' }} value={newType} onChange={(e) => setNewType(e.target.value)}>
@@ -117,7 +145,7 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
           <button className="btn btn-sm" onClick={() => { onUpdateConfig(switchPlatformInbounds(rawConfig, 'box4-tproxy', tproxyPortInput)); onNotify(`已切换为 TPROXY (:${tproxyPortInput})`); }}>
             切为 TPROXY
           </button>
-          <button className="btn btn-sm" onClick={() => { onUpdateConfig(switchPlatformInbounds(rawConfig, 'box4-redirect', tproxyPortInput)); onNotify(`已切换为 REDIRECT (:${tproxyPortInput})`); }}>
+          <button className="btn btn-sm" onClick={() => { const p = activeBox4?.redirPort || (tproxyPortInput !== 1536 ? tproxyPortInput : 9797); onUpdateConfig(switchPlatformInbounds(rawConfig, 'box4-redirect', p)); onNotify(`已切换为 REDIRECT (:${p})`); }}>
             切为 REDIRECT
           </button>
         </div>
@@ -166,7 +194,13 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
                     </div>
                     <div className="field">
                       <label>MTU</label>
-                      <input type="number" className="input mono" value={inb.mtu ?? 1400} onChange={(e) => setInb(idx, ['mtu'], Number(e.target.value) || 1400)} />
+                      <input
+                        type="number"
+                        className="input mono"
+                        placeholder="1400"
+                        value={inb.mtu ?? ''}
+                        onChange={(e) => setInb(idx, ['mtu'], e.target.value === '' ? undefined : Number(e.target.value))}
+                      />
                     </div>
                     <div className="field">
                       <label>协议栈 (stack，1.14+ 建议留空默认)</label>
@@ -181,16 +215,15 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
                   <div className="grid-2">
                     <div className="field">
                       <label>TUN 虚拟网段 (address，逗号分隔 v4/v6 CIDR)</label>
-                      <input className="input mono" value={addrs} onChange={(e) => setInb(idx, ['address'], parseCsvList(e.target.value))} />
+                      <CsvInput value={addrs} onCommit={(raw) => setInb(idx, ['address'], parseCsvList(raw))} />
                     </div>
                     <div className="field">
                       <label>排除绕过网段 (route_exclude_address，保护局域网/Tailscale)</label>
-                      <input
-                        className="input mono"
+                      <CsvInput
                         placeholder="192.168.0.0/16, 100.64.0.0/10"
                         value={exclAddrs}
-                        onChange={(e) => {
-                          const list = parseCsvList(e.target.value);
+                        onCommit={(raw) => {
+                          const list = parseCsvList(raw);
                           setInb(idx, ['route_exclude_address'], list.length ? list : undefined);
                         }}
                       />
@@ -243,14 +276,14 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
                   </div>
                   <div className="grid-2">
                     <div className="field">
-                      <label>内核级直通规则集 (local.bypass_rule_set，推荐填 cnip 保国内双栈 0ms 回落)</label>
+                      <label>内核级直通规则集 (local.bypass_rule_set)</label>
                       <div className="row">
-                        <input
+                        <CsvInput
                           className="input mono flex-1"
                           placeholder="如 cnip"
                           value={ebpfBypassRs}
-                          onChange={(e) => {
-                            const list = parseCsvList(e.target.value);
+                          onCommit={(raw) => {
+                            const list = parseCsvList(raw);
                             setInb(idx, ['local', 'bypass_rule_set'], list.length ? list : undefined);
                           }}
                         />
@@ -262,13 +295,12 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
                       </div>
                     </div>
                     <div className="field">
-                      <label>排除绕过网段 (local.bypass_exclude，保留 Tailscale 100.64.0.0/10 进核心)</label>
-                      <input
-                        className="input mono"
+                      <label>排除绕过网段 (local.bypass_exclude)</label>
+                      <CsvInput
                         placeholder="100.64.0.0/10, fd7a:115c:a1e0::/48"
                         value={ebpfExcl}
-                        onChange={(e) => {
-                          const list = parseCsvList(e.target.value);
+                        onCommit={(raw) => {
+                          const list = parseCsvList(raw);
                           setInb(idx, ['local', 'bypass_exclude'], list.length ? list : undefined);
                         }}
                       />
@@ -281,12 +313,11 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
                     </div>
                     <div className="field">
                       <label>绕过端口 (local.bypass_port，逗号分隔)</label>
-                      <input
-                        className="input mono"
+                      <CsvInput
                         placeholder="如 41641, 3478"
                         value={ebpfPorts}
-                        onChange={(e) => {
-                          const nums = parseNumCsvList(e.target.value);
+                        onCommit={(raw) => {
+                          const nums = parseNumCsvList(raw);
                           setInb(idx, ['local', 'bypass_port'], nums.length ? nums : undefined);
                         }}
                       />
@@ -300,11 +331,11 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
                   <div className="grid-3">
                     <div className="field">
                       <label>监听地址 (listen)</label>
-                      <input className="input mono" value={inb.listen || '127.0.0.1'} onChange={(e) => setInb(idx, ['listen'], e.target.value)} />
+                      <input className="input mono" placeholder="127.0.0.1" value={inb.listen ?? ''} onChange={(e) => setInb(idx, ['listen'], e.target.value)} />
                     </div>
                     <div className="field">
                       <label>监听端口 (listen_port)</label>
-                      <input type="number" className="input mono" value={inb.listen_port ?? 7080} onChange={(e) => setInb(idx, ['listen_port'], Number(e.target.value) || 7080)} />
+                      <input type="number" className="input mono" placeholder="7080" value={inb.listen_port ?? ''} onChange={(e) => setInb(idx, ['listen_port'], e.target.value === '' ? undefined : Number(e.target.value))} />
                     </div>
                     <div className="field">
                       <label>传输层 (network)</label>

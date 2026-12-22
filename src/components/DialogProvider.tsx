@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 
 interface ConfirmOptions {
   title?: string;
@@ -47,7 +47,13 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const confirm = useCallback((raw: ConfirmOptions | string): Promise<boolean> => {
     const opts: ConfirmOptions = typeof raw === 'string' ? { message: raw } : raw;
     return new Promise<boolean>((resolve) => {
-      setModal({ kind: 'confirm', opts, resolve });
+      setModal((prev) => {
+        if (prev) {
+          if (prev.kind === 'confirm') prev.resolve(false);
+          else prev.resolve(null);
+        }
+        return { kind: 'confirm', opts, resolve };
+      });
     });
   }, []);
 
@@ -55,7 +61,13 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const opts: PromptOptions = typeof raw === 'string' ? { title: raw, defaultValue } : raw;
     setInputVal(opts.defaultValue ?? '');
     return new Promise<string | null>((resolve) => {
-      setModal({ kind: 'prompt', opts, resolve });
+      setModal((prev) => {
+        if (prev) {
+          if (prev.kind === 'confirm') prev.resolve(false);
+          else prev.resolve(null);
+        }
+        return { kind: 'prompt', opts, resolve };
+      });
     });
   }, []);
 
@@ -73,7 +85,9 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (modal.kind === 'confirm') modal.resolve(false);
         else modal.resolve(null);
         setModal(null);
-      } else if (e.key === 'Enter' && modal.kind === 'confirm') {
+      } else if (e.key === 'Enter' && modal.kind === 'confirm' && !modal.opts.danger) {
+        const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
+        if (activeTag === 'BUTTON') return;
         e.preventDefault();
         modal.resolve(true);
         setModal(null);
@@ -82,6 +96,8 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [modal]);
+
+  const ctxValue = useMemo(() => ({ confirm, prompt }), [confirm, prompt]);
 
   const closeConfirm = (result: boolean) => {
     if (modal?.kind === 'confirm') modal.resolve(result);
@@ -96,7 +112,7 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   return (
-    <DialogContext.Provider value={{ confirm, prompt }}>
+    <DialogContext.Provider value={ctxValue}>
       {children}
       {modal && (
         <div
@@ -118,7 +134,7 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             </div>
 
             {modal.kind === 'confirm' ? (
-              <div className="muted" style={{ fontSize: 13.5, whiteSpace: 'pre-line', color: 'var(--text)' }}>
+              <div style={{ whiteSpace: 'pre-line', color: 'var(--text)' }}>
                 {modal.opts.message}
               </div>
             ) : (
@@ -150,7 +166,7 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               </button>
               <button
                 type="button"
-                className={`btn btn-sm ${modal.kind === 'confirm' && modal.opts.danger ? 'btn-rose' : 'btn-primary'}`}
+                className={`btn btn-sm ${modal.kind === 'confirm' && modal.opts.danger ? 'btn-danger-solid' : 'btn-primary'}`}
                 onClick={() => (modal.kind === 'confirm' ? closeConfirm(true) : closePrompt(true))}
               >
                 {modal.opts.confirmLabel || '确定'}

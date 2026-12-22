@@ -1,46 +1,101 @@
 package main
 
 import (
-	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 )
 
-var localInboundPortRe = regexp.MustCompile(`(?s)"type"\s*:\s*"(mixed|http|socks)"[^}]*?"listen_port"\s*:\s*(\d+)`)
+func stripJSONCComments(src string) string {
+	var out strings.Builder
+	out.Grow(len(src))
+	inStr, escaped := false, false
+	for i := 0; i < len(src); i++ {
+		ch := src[i]
+		if inStr {
+			out.WriteByte(ch)
+			if escaped {
+				escaped = false
+			} else if ch == '\\' {
+				escaped = true
+			} else if ch == '"' {
+				inStr = false
+			}
+			continue
+		}
+		if ch == '"' {
+			inStr = true
+			out.WriteByte(ch)
+			continue
+		}
+		if ch == '/' && i+1 < len(src) && src[i+1] == '/' {
+			for i < len(src) && src[i] != '\n' {
+				i++
+			}
+			if i < len(src) {
+				out.WriteByte('\n')
+			}
+			continue
+		}
+		if ch == '/' && i+1 < len(src) && src[i+1] == '*' {
+			i += 2
+			for i+1 < len(src) && !(src[i] == '*' && src[i+1] == '/') {
+				i++
+			}
+			i++
+			continue
+		}
+		out.WriteByte(ch)
+	}
+	return out.String()
+}
 
 func detectLocalInboundProxy(wd string) string {
 	b, err := os.ReadFile(filepath.Join(wd, "config.json"))
 	if err != nil {
 		return ""
 	}
-	matches := localInboundPortRe.FindAllStringSubmatch(string(b), -1)
+	clean := stripJSONCComments(strings.TrimPrefix(string(b), "\uFEFF"))
+	var cfg struct {
+		Inbounds []struct {
+			Type       string `json:"type"`
+			ListenPort int    `json:"listen_port"`
+		} `json:"inbounds"`
+	}
+	if err := json.Unmarshal([]byte(clean), &cfg); err != nil {
+		return ""
+	}
 	for _, want := range []string{"mixed", "http", "socks"} {
-		for _, m := range matches {
-			if len(m) == 3 && strings.EqualFold(m[1], want) {
+		for _, inb := range cfg.Inbounds {
+			if strings.EqualFold(inb.Type, want) && inb.ListenPort > 0 {
 				if want == "socks" {
-					return "socks5://127.0.0.1:" + m[2]
+					return fmt.Sprintf("socks5://127.0.0.1:%d", inb.ListenPort)
 				}
-				return "http://127.0.0.1:" + m[2]
+				return fmt.Sprintf("http://127.0.0.1:%d", inb.ListenPort)
 			}
 		}
 	}
 	return ""
 }
 
+const maxSubResponseBytes = 12 * 1024 * 1024
+
 func doSubHTTPGet(targetURL, proxySpec string) (*http.Response, []byte, error) {
-	tr := &http.Transport{TLSClientConfig: &tls.Config{}}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	defer tr.CloseIdleConnections()
 	if proxySpec != "" {
-		if pu, err := url.Parse(proxySpec); err == nil {
-			tr.Proxy = http.ProxyURL(pu)
+		pu, err := url.Parse(proxySpec)
+		if err != nil || (pu.Scheme != "http" && pu.Scheme != "https" && pu.Scheme != "socks5" && pu.Scheme != "socks5h") || pu.Host == "" {
+			return nil, nil, fmt.Errorf("无效的代理 URL: %s", proxySpec)
 		}
+		tr.Proxy = http.ProxyURL(pu)
 	}
 	req, err := http.NewRequest(http.MethodGet, targetURL, nil)
 	if err != nil {
@@ -55,8 +110,14 @@ func doSubHTTPGet(targetURL, proxySpec string) (*http.Response, []byte, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return resp, nil, fmt.Errorf("订阅服务器返回 HTTP %d", resp.StatusCode)
 	}
-	rb, err := io.ReadAll(io.LimitReader(resp.Body, 12*1024*1024))
-	return resp, rb, err
+	rb, err := io.ReadAll(io.LimitReader(resp.Body, maxSubResponseBytes+1))
+	if err != nil {
+		return resp, nil, err
+	}
+	if len(rb) > maxSubResponseBytes {
+		return resp, nil, errors.New("订阅响应体积超过 12 MB 上限")
+	}
+	return resp, rb, nil
 }
 
 func (a *appState) handleSubFetch(w http.ResponseWriter, r *http.Request, wd string) {
@@ -81,16 +142,23 @@ func (a *appState) handleSubFetch(w http.ResponseWriter, r *http.Request, wd str
 	if strings.EqualFold(ps, "auto") {
 		ps = autoProxy
 	}
+	bn := "sing-box"
+	if b4 := detectBox4(wd, a.explicitBoxRoot); b4 != nil && b4.BinName != "" {
+		bn = b4.BinName
+	}
 
 	resp, rb, err := doSubHTTPGet(u, ps)
-	if err != nil && ps == "" && autoProxy != "" && isProcessRunning("sing-box") {
-		// Automatic fallback to local mixed/http/socks inbound when direct fetch fails
+	if err != nil && ps == "" && autoProxy != "" && isProcessRunning(bn) {
 		if resp2, rb2, err2 := doSubHTTPGet(u, autoProxy); err2 == nil {
 			resp, rb, err = resp2, rb2, nil
 		}
 	}
 	if err != nil {
-		sendJSON(w, 502, map[string]any{"ok": false, "error": "拉取失败: " + err.Error()})
+		status := 502
+		if strings.HasPrefix(err.Error(), "无效的代理 URL") {
+			status = 400
+		}
+		sendJSON(w, status, map[string]any{"ok": false, "error": "拉取失败: " + err.Error()})
 		return
 	}
 
@@ -111,7 +179,7 @@ func (a *appState) handleSubFetch(w http.ResponseWriter, r *http.Request, wd str
 		rel = "source/" + filepath.Base(body.Tag) + ".json"
 	}
 	if rel != "" {
-		full, err := resolveSafePath(wd, strings.TrimPrefix(rel, "./"))
+		full, err := resolveSafeFilePath(wd, strings.TrimPrefix(rel, "./"))
 		if err != nil {
 			sendJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 			return

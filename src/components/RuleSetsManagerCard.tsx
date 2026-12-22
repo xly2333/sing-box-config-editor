@@ -1,9 +1,9 @@
-import { addRouteRuleToConfig } from '../core/configOps';
-import { CURATED_REMOTE_RULESETS, type CuratedRuleSetItem } from '../core/ruleImport';
 import React, { useState } from 'react';
+import { addRouteRuleToConfig } from '../core/configOps';
 import { insertJsoncArrayItem, patchJsonc, removeJsoncArrayItem } from '../core/jsonc';
 import { switchRuleSetDownloadChannel, switchRuleSetMirror } from '../core/presets';
-import type { ConfigAnalysis } from '../core/types';
+import { CURATED_REMOTE_RULESETS, type CuratedRuleSetItem } from '../core/ruleImport';
+import { DNS_STRATEGIES, type ConfigAnalysis } from '../core/types';
 
 interface Props {
   rawConfig: string;
@@ -11,8 +11,6 @@ interface Props {
   onUpdateConfig: (nextRaw: string) => void;
   onNotify: (msg: string, ok?: boolean) => void;
 }
-
-const STRATEGIES = ['', 'prefer_ipv4', 'prefer_ipv6', 'ipv4_only', 'ipv6_only'];
 
 export const RuleSetsManagerCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateConfig, onNotify }) => {
   const cfg = analysis.parsed || {};
@@ -93,7 +91,14 @@ export const RuleSetsManagerCard: React.FC<Props> = ({ rawConfig, analysis, onUp
         else if (item.recommendedAction === 'direct') ruleObj.outbound = analysis.directTags[0] || 'direct';
         else ruleObj.outbound = analysis.primaryProxyTag || analysis.outboundTags[0] || 'direct';
         const di = routeRules.findIndex((r) => r?.clash_mode === 'Direct');
-        const pos = Math.min(di >= 0 ? di + 1 : 2, routeRules.length);
+        let pos = Math.min(di >= 0 ? di + 1 : 2, routeRules.length);
+        if (item.recommendedAction === 'reject') {
+          const directRuleIdx = routeRules.findIndex((r) => {
+            const rs = Array.isArray(r?.rule_set) ? r.rule_set : typeof r?.rule_set === 'string' ? [r.rule_set] : [];
+            return rs.includes('direct') && !rs.some((x: string) => /^(cn|cnip|geosite-cn|geoip-cn)$/i.test(x));
+          });
+          if (directRuleIdx >= pos) pos = Math.min(directRuleIdx + 1, routeRules.length);
+        }
         next = addRouteRuleToConfig(next, ruleObj, pos);
       }
     }
@@ -134,8 +139,8 @@ export const RuleSetsManagerCard: React.FC<Props> = ({ rawConfig, analysis, onUp
     <div className="card">
       <div className="card-header">
         <h2 className="card-title">
-          全局路由特性 & 规则集管理（route / rule_set）
-          <span className="badge badge-sky">{analysis.expandedRuleSets.length} 个展开集</span>
+          全局路由与规则集
+          <span className="badge badge-muted">{analysis.expandedRuleSets.length} 个规则集</span>
         </h2>
         <div className="row">
           <span className="muted">镜像：</span>
@@ -180,7 +185,7 @@ export const RuleSetsManagerCard: React.FC<Props> = ({ rawConfig, analysis, onUp
                   value={defResStrat}
                   onChange={(e) => setRouteField(['default_domain_resolver'], { server: defResSrv, ...(e.target.value ? { strategy: e.target.value } : {}) })}
                 >
-                  {STRATEGIES.map((st) => <option key={st} value={st}>{st || '默认策略'}</option>)}
+                  {DNS_STRATEGIES.map((st) => <option key={st} value={st}>{st || '默认策略'}</option>)}
                 </select>
               )}
             </div>
@@ -307,14 +312,14 @@ export const RuleSetsManagerCard: React.FC<Props> = ({ rawConfig, analysis, onUp
       <div className="grid-2">
         {rawRuleSets.map((rs, idx) => {
           const tagLabel = Array.isArray(rs?.tag) ? rs.tag.join(', ') : String(rs?.tag || `#${idx + 1}`);
-          const chField = usesHttpClients || rs?.http_client ? 'http_client' : 'download_detour';
+          const chField = usesHttpClients ? 'http_client' : 'download_detour';
           return (
             <div key={`${tagLabel}-${idx}`} className="sub-card">
               <div className="row-between">
                 <div className="row">
                   <strong className="mono">{tagLabel}</strong>
                   <span className={`badge ${rs?.type === 'local' ? 'badge-emerald' : rs?.type === 'inline' ? 'badge-amber' : 'badge-sky'}`}>{rs?.type}</span>
-                  {Array.isArray(rs?.tag) && <span className="badge badge-purple">1.14 批量模板</span>}
+                  {Array.isArray(rs?.tag) && <span className="badge badge-muted">批量模板</span>}
                 </div>
                 <button
                   className="btn btn-xs btn-rose"
@@ -331,7 +336,6 @@ export const RuleSetsManagerCard: React.FC<Props> = ({ rawConfig, analysis, onUp
                 <>
                   <input
                     className="input mono"
-                    style={{ fontSize: 12 }}
                     value={rs.url || ''}
                     onChange={(e) => setRouteField(['rule_set', idx, 'url'], e.target.value)}
                   />

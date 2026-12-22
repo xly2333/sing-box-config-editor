@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 
 export interface GroupOptionMeta {
   tag: string;
@@ -14,6 +14,7 @@ interface Props {
   primaryProxyTag: string | null;
   schemaFlavor: 'modern-114' | 'ref1nd-xireiki' | 'legacy-111';
   httpClients: string[];
+  outboundTags?: string[];
   onClose: () => void;
   onSubmit: (opts: {
     mode: AddSubMode;
@@ -29,6 +30,7 @@ export const AddProviderModal: React.FC<Props> = ({
   primaryProxyTag,
   schemaFlavor,
   httpClients,
+  outboundTags = [],
   onClose,
   onSubmit
 }) => {
@@ -39,6 +41,7 @@ export const AddProviderModal: React.FC<Props> = ({
   const [url, setUrl] = useState('');
   const [interval, setInterval] = useState('24h');
   const [hc, setHc] = useState(httpClients[0] || '');
+  const [dlDetour, setDlDetour] = useState('');
   const [healthCheck, setHealthCheck] = useState(false);
   const [fetchNow, setFetchNow] = useState(true);
   const [tagPrefix, setTagPrefix] = useState('');
@@ -52,6 +55,14 @@ export const AddProviderModal: React.FC<Props> = ({
 
   const [attached, setAttached] = useState<string[]>(defaultSelected);
   const toggleG = (g: string) => setAttached((p) => (p.includes(g) ? p.filter((x) => x !== g) : [...p, g]));
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); onClose(); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   const cleanTag = tag.trim().replace(/[^a-zA-Z0-9_\u4e00-\u9fa5-]/g, '_');
   const needUrl = mode === 'remote' || mode === 'remote-inline';
@@ -72,7 +83,7 @@ export const AddProviderModal: React.FC<Props> = ({
             url: url.trim(),
             path: `./source/${effTag}.json`,
             update_interval: interval.trim() || '24h',
-            ...(hc ? { http_client: hc } : {}),
+            ...(httpClients.length > 0 ? (hc ? { http_client: hc } : {}) : (dlDetour ? { download_detour: dlDetour } : {})),
             ...(healthCheck
               ? {
                   health_check: {
@@ -153,11 +164,18 @@ export const AddProviderModal: React.FC<Props> = ({
                 <input className="input mono" value={interval} onChange={(e) => setInterval(e.target.value)} />
               </div>
               <div className="field">
-                <label>下载通道 (http_client)</label>
-                <select className="select" value={hc} onChange={(e) => setHc(e.target.value)}>
-                  <option value="">默认</option>
-                  {httpClients.map((h) => <option key={h} value={h}>{h}</option>)}
-                </select>
+                <label>{httpClients.length > 0 ? '下载通道 (http_client)' : '下载出站 (download_detour)'}</label>
+                {httpClients.length > 0 ? (
+                  <select className="select" value={hc} onChange={(e) => setHc(e.target.value)}>
+                    <option value="">默认</option>
+                    {httpClients.map((h) => <option key={h} value={h}>{h}</option>)}
+                  </select>
+                ) : (
+                  <select className="select mono" value={dlDetour} onChange={(e) => setDlDetour(e.target.value)}>
+                    <option value="">默认直连</option>
+                    {outboundTags.map((o) => <option key={o} value={o}>{o}</option>)}
+                  </select>
+                )}
               </div>
             </div>
             <div className="row">
@@ -190,7 +208,7 @@ export const AddProviderModal: React.FC<Props> = ({
                 <label key={g.tag} className="check-pill">
                   <input type="checkbox" checked={attached.includes(g.tag)} onChange={() => toggleG(g.tag)} />
                   <span>{g.tag}</span>
-                  <span className="muted mono" style={{ fontSize: 11 }}>
+                  <span className="muted mono">
                     ({g.type}{g.useAllProviders ? '·全订阅' : ''})
                   </span>
                 </label>

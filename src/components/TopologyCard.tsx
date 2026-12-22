@@ -23,7 +23,7 @@ export const TopologyCard: React.FC<Props> = ({ analysis, onNavigate }) => {
   const hasSniff = routeRules.some((r) => r?.action === 'sniff') || inbounds.some((i) => i?.sniff);
 
   const stages: Array<{
-    step: string;
+    key: string;
     title: string;
     badge: string;
     badgeCls: string;
@@ -31,49 +31,49 @@ export const TopologyCard: React.FC<Props> = ({ analysis, onNavigate }) => {
     targetTab: NavTab;
   }> = [
     {
-      step: '01 · 入站接管',
-      title: 'Inbounds',
+      key: 'inbounds',
+      title: '入站接管',
       badge: `${inbounds.length} 个`,
-      badgeCls: 'badge-purple',
+      badgeCls: 'badge-muted',
       items: inbounds.slice(0, 4).map((i) => `${i.type}${i.listen_port ? `:${i.listen_port}` : ''}`),
       targetTab: 'features'
     },
     {
-      step: '02 · 嗅探 & DNS',
-      title: 'DNS / FakeIP',
-      badge: hasFakeIp ? 'FakeIP 开启' : `${dnsServers.length} 服务`,
-      badgeCls: hasFakeIp ? 'badge-emerald' : 'badge-sky',
+      key: 'dns',
+      title: '嗅探与 DNS',
+      badge: hasFakeIp ? 'FakeIP' : `${dnsServers.length} 服务`,
+      badgeCls: hasFakeIp ? 'badge-emerald' : 'badge-muted',
       items: [
-        hasSniff ? 'sniff 协议嗅探' : '无嗅探',
+        hasSniff ? 'sniff 嗅探' : '无嗅探',
         `${dnsRules.length} 条 DNS 规则`,
-        `策略: ${cfg.dns?.strategy || '默认双栈'}`
+        `策略: ${cfg.dns?.strategy || '默认'}`
       ],
       targetTab: 'rules'
     },
     {
-      step: '03 · 路由分流',
-      title: 'Route & RuleSets',
-      badge: `${routeRules.length} 规则`,
-      badgeCls: 'badge-sky',
+      key: 'route',
+      title: '路由分流',
+      badge: `${routeRules.length} 条`,
+      badgeCls: 'badge-muted',
       items: [
-        `${analysis.expandedRuleSets.length} 个展开规则集`,
+        `${analysis.expandedRuleSets.length} 个规则集`,
         `兜底: ${cfg.route?.final || '默认'}`
       ],
       targetTab: 'rules'
     },
     {
-      step: '04 · 策略编排',
-      title: 'Policy Groups',
+      key: 'groups',
+      title: '策略组',
       badge: `${groups.length} 组`,
-      badgeCls: 'badge-amber',
+      badgeCls: 'badge-muted',
       items: groups.slice(0, 4).map((g) => `${g.tag} (${g.type === 'urltest' ? '自动' : '手动'})`),
       targetTab: 'providers'
     },
     {
-      step: '05 · 落地出口',
-      title: 'Nodes & Endpoints',
+      key: 'outbounds',
+      title: '出口与端点',
       badge: `${analysis.providerTags.length} 订阅 · ${analysis.inlineNodes.length} 内联`,
-      badgeCls: 'badge-emerald',
+      badgeCls: 'badge-muted',
       items: [
         ...analysis.providerTags.map((p) => `Provider: ${p}`),
         ...(analysis.inlineNodes.length ? [`直写节点 ×${analysis.inlineNodes.length}`] : []),
@@ -86,22 +86,29 @@ export const TopologyCard: React.FC<Props> = ({ analysis, onNavigate }) => {
   return (
     <div className="card">
       <div className="card-header">
-        <h2 className="card-title">流量拓扑全景流水线（点击任意阶段直达编辑）</h2>
-        <span className="muted mono">Inbounds → Sniff/DNS → Route → Groups → Outbounds</span>
+        <h2 className="card-title">流量处理链路</h2>
+        <span className="muted">点击任意阶段前往编辑</span>
       </div>
       <div className="topology-grid">
         {stages.map((st) => (
           <div
-            key={st.step}
+            key={st.key}
+            role="button"
+            tabIndex={0}
             className="stat-box topology-stage"
             onClick={() => onNavigate(st.targetTab)}
-            title="点击跳转到对应配置页"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onNavigate(st.targetTab);
+              }
+            }}
+            title={`跳转到「${st.title}」`}
           >
             <div className="row-between">
-              <span className="stat-label">{st.step}</span>
+              <strong className="stat-value">{st.title}</strong>
               <span className={`badge ${st.badgeCls}`}>{st.badge}</span>
             </div>
-            <strong className="stat-value">{st.title}</strong>
             <div className="chip-list">
               {st.items.length > 0 ? (
                 st.items.map((it, idx) => (

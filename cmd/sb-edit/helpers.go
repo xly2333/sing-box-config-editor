@@ -11,18 +11,22 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 )
 
-var appVersion = "v1.7.1"
+var appVersion = "v1.7.2"
 
 type appState struct {
 	mu              sync.RWMutex
+	box4Mu          sync.Mutex
+	svcMu           sync.Mutex
 	workDir         string
 	explicitBoxRoot string
+	listenHost      string
 	webFS           fs.FS
 }
 
@@ -36,6 +40,11 @@ func (a *appState) setWorkDir(dir string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.workDir = dir
+}
+
+func (a *appState) isLoopbackListen() bool {
+	h := strings.ToLower(strings.Trim(strings.TrimSpace(a.listenHost), "[]"))
+	return h == "" || h == "127.0.0.1" || h == "localhost" || h == "::1"
 }
 
 func resolveSafePath(workDir, rel string) (string, error) {
@@ -53,8 +62,27 @@ func resolveSafePath(workDir, rel string) (string, error) {
 		return "", err
 	}
 	sep := string(os.PathSeparator)
-	if full != rootNorm && !strings.HasPrefix(full, rootNorm+sep) {
+	prefix := rootNorm
+	if !strings.HasSuffix(prefix, sep) {
+		prefix += sep
+	}
+	if full != rootNorm && !strings.HasPrefix(full, prefix) {
 		return "", errors.New("path escapes working directory")
+	}
+	return full, nil
+}
+
+func resolveSafeFilePath(workDir, rel string) (string, error) {
+	full, err := resolveSafePath(workDir, rel)
+	if err != nil {
+		return "", err
+	}
+	rootNorm, err := filepath.Abs(workDir)
+	if err != nil {
+		return "", err
+	}
+	if full == rootNorm {
+		return "", errors.New("path points to working directory itself")
 	}
 	return full, nil
 }
@@ -64,7 +92,7 @@ func isCandidateConfigName(name string) bool {
 		return false
 	}
 	low := strings.ToLower(name)
-	if strings.HasSuffix(low, ".tmp.json") || strings.Contains(low, ".bak-") {
+	if strings.HasSuffix(low, ".tmp.json") || strings.HasSuffix(low, ".bak") || strings.Contains(low, ".bak-") {
 		return false
 	}
 	switch low {
@@ -125,16 +153,25 @@ func sendJSON(w http.ResponseWriter, status int, v any) {
 	_, _ = w.Write(b)
 }
 
+const maxJSONBodyBytes = 16 * 1024 * 1024
+
 func readJSONBody(r *http.Request, dst any) error {
 	defer r.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(r.Body, 16*1024*1024))
+	b, err := io.ReadAll(io.LimitReader(r.Body, maxJSONBodyBytes+1))
 	if err != nil {
 		return err
+	}
+	if len(b) > maxJSONBodyBytes {
+		return errors.New("request payload too large (>16MB)")
 	}
 	if len(bytes.TrimSpace(b)) == 0 {
 		return nil
 	}
 	return json.Unmarshal(b, dst)
+}
+
+func uniqueBackupStamp() string {
+	return time.Now().Format("20060102-150405.000")
 }
 
 func pruneBackups(dir string, keep int) {
@@ -155,6 +192,9 @@ func pruneBackups(dir string, keep int) {
 			list = append(list, item{e.Name(), fi.ModTime().UnixMilli()})
 		}
 	}
+	if len(list) <= keep {
+		return
+	}
 	sort.Slice(list, func(i, j int) bool { return list[i].mtime > list[j].mtime })
 	for _, old := range list[keep:] {
 		_ = os.Remove(filepath.Join(dir, old.name))
@@ -162,13 +202,16 @@ func pruneBackups(dir string, keep int) {
 }
 
 func readTailLines(filePath string, tailCount int) string {
+	if tailCount <= 0 {
+		tailCount = 150
+	}
 	f, err := os.Open(filePath)
 	if err != nil {
 		return ""
 	}
 	defer f.Close()
 	fi, err := f.Stat()
-	if err != nil || fi.Size() == 0 {
+	if err != nil || fi.IsDir() || fi.Size() == 0 {
 		return ""
 	}
 	maxRead := fi.Size()
@@ -198,14 +241,15 @@ func normalizeLFBytes(data []byte) []byte {
 func atomicWritePreservingMeta(targetPath string, data []byte) error {
 	data = normalizeLFBytes(data)
 	own := captureFileOwnership(targetPath)
-	if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
+	dir := filepath.Dir(targetPath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
-	tmpPath := fmt.Sprintf("%s.write.%d.tmp", targetPath, time.Now().UnixNano())
-	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, own.mode)
+	f, err := os.CreateTemp(dir, "."+filepath.Base(targetPath)+".write.*.tmp")
 	if err != nil {
 		return err
 	}
+	tmpPath := f.Name()
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmpPath)
@@ -217,12 +261,20 @@ func atomicWritePreservingMeta(targetPath string, data []byte) error {
 		return err
 	}
 	applyFileOwnership(tmpPath, own)
-	if err := os.Rename(tmpPath, targetPath); err != nil {
-		_ = os.Remove(targetPath)
-		if err2 := os.Rename(tmpPath, targetPath); err2 != nil {
-			_ = os.Remove(tmpPath)
-			return err2
+	var renameErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		renameErr = os.Rename(tmpPath, targetPath)
+		if renameErr == nil {
+			break
 		}
+		if runtime.GOOS != "windows" {
+			break
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	if renameErr != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("atomic rename failed: %w", renameErr)
 	}
 	applyFileOwnership(targetPath, own)
 	return nil

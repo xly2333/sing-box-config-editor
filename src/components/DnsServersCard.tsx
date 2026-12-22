@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { insertJsoncArrayItem, parseJsonc, patchJsonc, removeJsoncArrayItem } from '../core/jsonc';
-import type { ConfigAnalysis } from '../core/types';
+import { DNS_STRATEGIES, type ConfigAnalysis } from '../core/types';
 import { useDialog } from './DialogProvider';
 
 interface Props {
@@ -11,7 +11,6 @@ interface Props {
 }
 
 const DNS_TYPES = ['quic', 'https', 'h3', 'tls', 'udp', 'tcp', 'local', 'dhcp', 'fakeip', 'tailscale', 'hosts'];
-const STRATEGIES = ['', 'prefer_ipv4', 'prefer_ipv6', 'ipv4_only', 'ipv6_only'];
 
 export const DnsServersCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateConfig, onNotify }) => {
   const { prompt } = useDialog();
@@ -47,13 +46,16 @@ export const DnsServersCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
     (Array.isArray(c2?.dns?.servers) ? c2.dns.servers : []).forEach((s: any, si: number) => {
       if (s?.domain_resolver === oldTag) next = patchJsonc(next, ['dns', 'servers', si, 'domain_resolver'], nextTag);
       else if (s?.domain_resolver?.server === oldTag) next = patchJsonc(next, ['dns', 'servers', si, 'domain_resolver', 'server'], nextTag);
+      if (s?.address_resolver === oldTag) next = patchJsonc(next, ['dns', 'servers', si, 'address_resolver'], nextTag);
     });
     if (c2?.route?.default_domain_resolver === oldTag) next = patchJsonc(next, ['route', 'default_domain_resolver'], nextTag);
     else if (c2?.route?.default_domain_resolver?.server === oldTag) next = patchJsonc(next, ['route', 'default_domain_resolver', 'server'], nextTag);
-    (Array.isArray(c2?.outbounds) ? c2.outbounds : []).forEach((o: any, oi: number) => {
-      if (o?.domain_resolver === oldTag) next = patchJsonc(next, ['outbounds', oi, 'domain_resolver'], nextTag);
-      else if (o?.domain_resolver?.server === oldTag) next = patchJsonc(next, ['outbounds', oi, 'domain_resolver', 'server'], nextTag);
-    });
+    for (const rootKey of ['outbounds', 'endpoints', 'http_clients'] as const) {
+      (Array.isArray(c2?.[rootKey]) ? c2[rootKey] : []).forEach((o: any, oi: number) => {
+        if (o?.domain_resolver === oldTag) next = patchJsonc(next, [rootKey, oi, 'domain_resolver'], nextTag);
+        else if (o?.domain_resolver?.server === oldTag) next = patchJsonc(next, [rootKey, oi, 'domain_resolver', 'server'], nextTag);
+      });
+    }
     onUpdateConfig(next);
     onNotify(`已将 DNS 服务器重命名为「${nextTag}」并同步全部引用`);
   };
@@ -100,8 +102,8 @@ export const DnsServersCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
     <div className="card">
       <div className="card-header">
         <h2 className="card-title">
-          DNS 服务器、FakeIP 网段 & 全局 DNS 特性
-          <span className="badge badge-sky">{servers.length} 个服务</span>
+          DNS 服务器与 FakeIP
+          <span className="badge badge-muted">{servers.length} 个服务</span>
         </h2>
         {servers.length > 6 && (
           <button className="btn btn-sm" onClick={() => setExpanded((v) => !v)}>
@@ -121,7 +123,7 @@ export const DnsServersCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
         <div className="field">
           <label>全局解析策略 (dns.strategy)</label>
           <select className="select mono" value={dns.strategy || ''} onChange={(e) => setDnsField(['strategy'], e.target.value || undefined)}>
-            {STRATEGIES.map((st) => <option key={st} value={st}>{st || '默认 (双栈)'}</option>)}
+            {DNS_STRATEGIES.map((st) => <option key={st} value={st}>{st || '默认 (双栈)'}</option>)}
           </select>
         </div>
         <div className="field">
@@ -284,7 +286,7 @@ export const DnsServersCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
                   <label>旧版地址 (address)</label>
                   <input className="input mono" value={s.address || ''} onChange={(e) => setDnsField(['servers', i, 'address'], e.target.value)} />
                 </div>
-              ) : s?.type !== 'fakeip' && s?.type !== 'hosts' && s?.type !== 'local' && s?.type !== 'tailscale' ? (
+              ) : s?.type !== 'fakeip' && s?.type !== 'hosts' && s?.type !== 'local' && s?.type !== 'dhcp' && s?.type !== 'tailscale' ? (
                 <div className="grid-2">
                   <div className="field">
                     <label>服务器 (server)</label>
@@ -293,14 +295,14 @@ export const DnsServersCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
                   <div className="field">
                     <label>{s?.type === 'https' || s?.type === 'h3' ? 'DoH 路径 (path)' : '端口 (server_port)'}</label>
                     {s?.type === 'https' || s?.type === 'h3' ? (
-                      <input className="input mono" value={s?.path || '/dns-query'} onChange={(e) => setDnsField(['servers', i, 'path'], e.target.value || undefined)} />
+                      <input className="input mono" placeholder="/dns-query" value={s?.path ?? ''} onChange={(e) => setDnsField(['servers', i, 'path'], e.target.value || undefined)} />
                     ) : (
                       <input
                         type="number"
                         className="input mono"
                         placeholder="默认端口"
-                        value={s?.server_port || ''}
-                        onChange={(e) => setDnsField(['servers', i, 'server_port'], Number(e.target.value) || undefined)}
+                        value={s?.server_port ?? ''}
+                        onChange={(e) => setDnsField(['servers', i, 'server_port'], e.target.value === '' ? undefined : Number(e.target.value))}
                       />
                     )}
                   </div>

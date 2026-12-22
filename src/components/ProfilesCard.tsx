@@ -4,13 +4,14 @@ import { useDialog } from './DialogProvider';
 
 interface Props {
   bridge: PlatformBridge;
+  workDir?: string;
   activeConfigFile?: string;
   rawConfig: string;
   onProfileActivated: (content: string, name: string) => void;
   onNotify: (msg: string, ok?: boolean) => void;
 }
 
-export const ProfilesCard: React.FC<Props> = ({ bridge, activeConfigFile = 'config.json', rawConfig, onProfileActivated, onNotify }) => {
+export const ProfilesCard: React.FC<Props> = ({ bridge, workDir, activeConfigFile = 'config.json', rawConfig, onProfileActivated, onNotify }) => {
   const { confirm, prompt } = useDialog();
   const [profiles, setProfiles] = useState<ProfileEntry[]>([]);
   const [newName, setNewName] = useState('');
@@ -20,7 +21,7 @@ export const ProfilesCard: React.FC<Props> = ({ bridge, activeConfigFile = 'conf
     if (!bridge.listProfiles) return;
     try { setProfiles(await bridge.listProfiles()); } catch { /* ignore */ }
   };
-  useEffect(() => { void load(); }, [bridge]);
+  useEffect(() => { void load(); }, [bridge, workDir]);
   if (!bridge.listProfiles) return null;
 
   const save = async () => {
@@ -79,7 +80,7 @@ export const ProfilesCard: React.FC<Props> = ({ bridge, activeConfigFile = 'conf
   return (
     <div className="card">
       <div className="card-header">
-        <h2 className="card-title">多配置方案（Profiles）<span className="badge badge-purple">{profiles.length} 个</span></h2>
+        <h2 className="card-title">配置方案<span className="badge badge-muted">{profiles.length} 个</span></h2>
         <button className="btn btn-sm" onClick={() => void load()}>刷新</button>
       </div>
       <div className="row">

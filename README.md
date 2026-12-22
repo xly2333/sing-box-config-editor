@@ -10,7 +10,9 @@
 - `http://127.0.0.1:9999` — sing-box 原生 API 面板
 - `http://127.0.0.1:9099` — **`sb-edit` 配置修改器**（支持 PWA「添加到主屏幕」作为独立全屏 App）
 
-## 核心特性（`v1.7.1`）
+## 核心特性（`v1.7.2`）
+
+- **全栈审计加固、模块瘦身与极简工具台重设计（v1.7.2）**：全栈重构 UI 视觉体系（中性石墨灰暗色 / 扁平浅灰亮色、收敛噪点与渐变、落地 `DESIGN.md` 设计规范）；Go / Node / 前端核心模块全面按职责解耦并加入 20 KB 单文件门禁与真实浏览器布局测量 E2E 套件；修复内联节点批量重命名策略组引用断链、入站逗号输入吞尾逗号、危险弹窗回车误触、刷新/保存 `tproxy.conf` 覆盖未保存草稿及 390px 移动端底部导航换行问题。
 
 - **eBPF 国内双栈内核旁路、防误杀白名单与免忙锁热升级（v1.7.1）**：新增 `ebpf-in` `local.bypass_rule_set: ["cnip"]` / `local.dns_mode` / `local.ipv6` 可视化配置与体检修复（根治纯 IPv4 Wi-Fi 下微信等国内双栈应用 IPv6 无法 0ms `ENETUNREACH` 秒回落 IPv4 与 UDP 443/8000 转圈问题）；新增「本地 `direct` 白名单前置到 `geosite-category-ads-all` 之前」一键修复（防止远程广告集误杀微信 HTTPDNS / QQ 长连接）；`ctl.sh` 新增 `sbedit/sb-edit` 暂存二进制自动归位热替换，彻底规避运行态覆盖 `ETXTBSY` 文件忙报错。
 
@@ -28,7 +30,7 @@
 - **无损 JSONC 编辑 + 多配置文件切换**：基于 `jsonc-parser` AST 局部补丁，完整保留中文 `//` 注释与原缩进；顶栏支持直接切换工作目录下多个配置文件（如 `config.json`、`config.json23`、`configs/*.json`）或另存新配置。
 - **全格式一键导入 & 浏览器直解 `box.zip`（v1.7.1）**：支持直接导入原生 `sing-box` JSONC、**Clash / Mihomo `.yaml`**、**Xray `.json`**、Base64 订阅、多行分享链接，或整包导入手机 **`box.zip`**（纯前端零依赖解包主配置、`source/*.json` 规则集/订阅快照与虚拟 `box4` 体检上下文）。
 - **官方内联节点（`outbounds`）+ `providers` 双流派通吃（v1.7.1）**：既支持 `reF1nd / xireiki` 的 `providers` / `outbound_providers` 订阅管理，也支持官方原版 `outbounds` 内联代理节点可视化搜索、参数编辑（Reality / uTLS / Hysteria2 端口跳跃与混淆 / AnyTLS / WireGuard）及引用自动清理。
-- **10 项深度体检与一键无损修复（v1.7.1）**：自动识别并一键修复 FakeIP 路由顺序抢跑、广告规则置后失效、国内 `cn` 走 `doh.pub` 429 限流、全局测速组漏配官网/流量提示节点 `exclude`、免密 API 全网卡暴露、1.11–1.14 废弃字段迁移，以及 **`ebpf-in` 与 `box.tproxy` (`PROXY_MODE=0`) 双重劫持冲突**。
+- **14 项深度体检与一键无损修复（v1.7.1）**：自动识别并一键修复 FakeIP 路由顺序抢跑、广告规则置后失效、国内 `cn` 走 `doh.pub` 429 限流、全局测速组漏配官网/流量提示节点 `exclude`、免密 API 全网卡暴露、1.11–1.14 废弃字段迁移，以及 **`ebpf-in` 与 `box.tproxy` (`PROXY_MODE=0`) 双重劫持冲突**。
 - **Android `box4` (`tproxy.conf`) 底层模式面板（v1.7.1）**：可视化切换 `PROXY_MODE`（`0/1` TPROXY、`2` REDIRECT、`3` Core 核心接管——切 `3` 前自动执行 `box.tproxy stop` 清空残余 iptables 链）、`PROXY_IPV6`、`BLOCK_QUIC` 与分应用代理黑白名单。
 - **本地规则集无损热生效（v1/v2/v3）**：可视化编辑 `domain_suffix / domain / domain_keyword / domain_regex / ip_cidr / port / package_name / process_name`，自动按维度分离规则项避免误触发 `AND` 组合，无损保留复合逻辑规则；支持一键批量切换远程规则集镜像与 `http_client` / `download_detour` 下载通道。
 - **全栈 DNS & 路由模拟器**：支持 TCP/UDP 协议栈、IPv4/IPv6 CIDR、端口与 Android 应用包名完整分流轨迹推演。
@@ -40,14 +42,14 @@
 
 | 发行包 | 适用平台 | 说明 |
 | :--- | :--- | :--- |
-| `sb-edit-android-arm64-v1.7.1.zip` | **Android Root（box4 / KernelSU / Magisk / APatch）** | **推荐**：单文件 Go 二进制（免刷模块、免重启），含 `ctl.sh` 与 `install.sh` 一键安装并配置开机自启 |
-| `sing-box-edit-windows-amd64-v1.7.1.exe` | **Windows 桌面端（64 位）** | **推荐**：单文件零依赖（无需 Node.js），双击无黑窗自动打开 `http://127.0.0.1:9099` |
-| `sing-box-edit-ksu-v1.7.1.zip` | Android KernelSU / APatch / Magisk (WebUI-X) | 纯静态 WebUI 模块，零后台进程 |
-| `sing-box-edit-portable-v1.7.1.zip` | Linux / macOS / Node.js 桌面 | 便携版（需 Node.js 18+） |
-| `sing-box-edit-web-static-v1.7.1.zip` | 任意浏览器 / 静态托管 | 纯离线静态页面，支持导入/转换各类配置与 `box.zip` |
+| `sb-edit-android-arm64-v1.7.2.zip` | **Android Root（box4 / KernelSU / Magisk / APatch）** | **推荐**：单文件 Go 二进制（免刷模块、免重启），含 `ctl.sh` 与 `install.sh` 一键安装并配置开机自启 |
+| `sing-box-edit-windows-amd64-v1.7.2.exe` | **Windows 桌面端（64 位）** | **推荐**：单文件零依赖（无需 Node.js），双击无黑窗自动打开 `http://127.0.0.1:9099` |
+| `sing-box-edit-ksu-v1.7.2.zip` | Android KernelSU / APatch / Magisk (WebUI-X) | 纯静态 WebUI 模块，零后台进程 |
+| `sing-box-edit-portable-v1.7.2.zip` | Linux / macOS / Node.js 桌面 | 便携版（需 Node.js 18+） |
+| `sing-box-edit-web-static-v1.7.2.zip` | 任意浏览器 / 静态托管 | 纯离线静态页面，支持导入/转换各类配置与 `box.zip` |
 
 ### Android Root 免模块一键安装
-1. 解压 `sb-edit-android-arm64-v1.7.1.zip` 到手机任意目录（如 `/sdcard/Download/sb-edit`）；
+1. 解压 `sb-edit-android-arm64-v1.7.2.zip` 到手机任意目录（如 `/sdcard/Download/sb-edit`）；
 2. 在 Root 终端执行：
    ```sh
    su -c 'sh /sdcard/Download/sb-edit/install.sh'
@@ -55,7 +57,7 @@
 3. 手机浏览器直接打开 **`http://127.0.0.1:9099`**。
 
 ### Windows 桌面使用
-- 将 `sing-box-edit-windows-amd64-v1.7.1.exe` 放进你的 `sing-box` 目录，双击即可无黑窗启动并打开 `http://127.0.0.1:9099`。
+- 将 `sing-box-edit-windows-amd64-v1.7.2.exe` 放进你的 `sing-box` 目录，双击即可无黑窗启动并打开 `http://127.0.0.1:9099`。
 
 ---
 

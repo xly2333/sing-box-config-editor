@@ -3,7 +3,7 @@
 set -e
 
 SELF_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-BOX_ROOT="/data/adb/box"
+BOX_ROOT="${BOX_ROOT:-/data/adb/box}"
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "请使用 root 权限运行: su -c 'sh $SELF_DIR/install.sh'"
@@ -15,25 +15,41 @@ if [ ! -f "$SELF_DIR/sb-edit" ]; then
   exit 1
 fi
 
+if [ ! -f "$SELF_DIR/ctl.sh" ]; then
+  echo "未找到 $SELF_DIR/ctl.sh 控制脚本"
+  exit 1
+fi
+
 mkdir -p "${BOX_ROOT}/bin" "${BOX_ROOT}/sbedit"
 
 # Stop old instance if upgrading in-place
-if [ -x "${BOX_ROOT}/sbedit/ctl.sh" ]; then
+if [ -f "${BOX_ROOT}/sbedit/ctl.sh" ]; then
   sh "${BOX_ROOT}/sbedit/ctl.sh" stop || true
 fi
 
-cp -f "$SELF_DIR/sb-edit" "${BOX_ROOT}/bin/sb-edit"
-chmod 0755 "${BOX_ROOT}/bin/sb-edit"
+# Atomic replace avoids ETXTBSY if an older sb-edit process is still executing
+TARGET_BIN="${BOX_ROOT}/bin/sb-edit"
+if [ "$SELF_DIR/sb-edit" != "$TARGET_BIN" ]; then
+  TMP_BIN="${TARGET_BIN}.new.$$"
+  cp -f "$SELF_DIR/sb-edit" "$TMP_BIN"
+  chmod 0755 "$TMP_BIN"
+  mv -f "$TMP_BIN" "$TARGET_BIN"
+else
+  chmod 0755 "$TARGET_BIN"
+fi
 
-cp -f "$SELF_DIR/ctl.sh" "${BOX_ROOT}/sbedit/ctl.sh"
-chmod 0755 "${BOX_ROOT}/sbedit/ctl.sh"
+TARGET_CTL="${BOX_ROOT}/sbedit/ctl.sh"
+if [ "$SELF_DIR/ctl.sh" != "$TARGET_CTL" ]; then
+  cp -f "$SELF_DIR/ctl.sh" "$TARGET_CTL"
+fi
+chmod 0755 "$TARGET_CTL"
 
 # Enable /data/adb/service.d boot autostart unless --no-boot is passed
 if [ "$1" != "--no-boot" ]; then
-  sh "${BOX_ROOT}/sbedit/ctl.sh" enable-boot
+  sh "$TARGET_CTL" enable-boot
 fi
 
-sh "${BOX_ROOT}/sbedit/ctl.sh" start
+sh "$TARGET_CTL" start
 echo ""
 echo "安装完成（免模块、免重启）！"
 echo "浏览器直接打开: http://127.0.0.1:9099"

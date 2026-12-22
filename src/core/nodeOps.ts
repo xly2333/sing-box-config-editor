@@ -1,6 +1,7 @@
 import { addOutboundGroupToConfig } from './configOps';
 import { parseJsonc, patchJsonc } from './jsonc';
 import { compileSingBoxRegex } from './analyzer';
+import { DEFAULT_EXCLUDE } from './presets';
 
 export type ProtocolTemplateId =
   | 'vless-reality'
@@ -160,13 +161,13 @@ export const NODE_PROTOCOL_TEMPLATES: Array<{
 ];
 
 const REGION_SPECS: Array<{ flag: string; tag: string; regex: RegExp; include: string }> = [
-  { flag: '🇭🇰', tag: 'HongKong', regex: /香港|(?:\b|_)HK(?:\b|_)|Hong\s*Kong/i, include: '(?i)香港|HK|Hong Kong|HongKong' },
-  { flag: '🇯🇵', tag: 'Japan', regex: /日本|(?:\b|_)JP(?:\b|_)|Japan|Tokyo|Osaka/i, include: '(?i)日本|JP|Japan|Tokyo|Osaka' },
-  { flag: '🇸🇬', tag: 'Singapore', regex: /新加坡|狮城|(?:\b|_)SG(?:\b|_)|Singapore/i, include: '(?i)新加坡|SG|Singapore|狮城' },
+  { flag: '🇭🇰', tag: 'HongKong', regex: /香港|(?:\b|_)HK(?:\b|_)|Hong\s*Kong/i, include: '(?i)香港|\\bHK\\b|Hong ?Kong' },
+  { flag: '🇯🇵', tag: 'Japan', regex: /日本|(?:\b|_)JP(?:\b|_)|Japan|Tokyo|Osaka/i, include: '(?i)日本|\\bJP\\b|Japan|Tokyo|Osaka' },
+  { flag: '🇸🇬', tag: 'Singapore', regex: /新加坡|狮城|(?:\b|_)SG(?:\b|_)|Singapore/i, include: '(?i)新加坡|\\bSG\\b|Singapore|狮城' },
   { flag: '🇹🇼', tag: 'Taiwan', regex: /台湾|台北|(?:\b|_)TW(?:\b|_)|Taiwan|Taipei/i, include: '(?i)台湾|\\bTW\\b|Taiwan|Taipei' },
-  { flag: '🇺🇸', tag: 'UnitedStates', regex: /美国|(?:\b|_)US(?:\b|_)|United\s*States|America|Los\s*Angeles|San\s*Jose|Seattle/i, include: '(?i)美国|US|States|America|NewYork|SanJose|New York' },
+  { flag: '🇺🇸', tag: 'UnitedStates', regex: /美国|(?:\b|_)US(?:\b|_)|United\s*States|America|Los\s*Angeles|San\s*Jose|Seattle|New\s*York/i, include: '(?i)美国|\\bUS\\b|United ?States|America|Los ?Angeles|San ?Jose|Seattle|New ?York' },
   { flag: '🇰🇷', tag: 'Korea', regex: /韩国|首尔|(?:\b|_)KR(?:\b|_)|Korea|Seoul/i, include: '(?i)韩国|\\bKR\\b|Korea|Seoul' },
-  { flag: '🇬🇧', tag: 'UnitedKingdom', regex: /英国|伦敦|(?:\b|_)(?:UK|GB)(?:\b|_)|United\s*Kingdom|London/i, include: '(?i)英国|UK|GB|United Kingdom|UnitedKingdom|London' },
+  { flag: '🇬🇧', tag: 'UnitedKingdom', regex: /英国|伦敦|(?:\b|_)(?:UK|GB)(?:\b|_)|United\s*Kingdom|London/i, include: '(?i)英国|\\b(?:UK|GB)\\b|United ?Kingdom|London' },
   { flag: '🇩🇪', tag: 'Germany', regex: /德国|法兰克福|(?:\b|_)DE(?:\b|_)|Germany|Frankfurt/i, include: '(?i)德国|\\bDE\\b|Germany|Frankfurt' },
   { flag: '🇨🇦', tag: 'Canada', regex: /加拿大|多伦多|温哥华|(?:\b|_)CA(?:\b|_)|Canada|Toronto|Vancouver/i, include: '(?i)加拿大|\\bCA\\b|Canada|Toronto|Vancouver' },
   { flag: '🇫🇷', tag: 'France', regex: /法国|巴黎|(?:\b|_)FR(?:\b|_)|France|Paris/i, include: '(?i)法国|\\bFR\\b|France|Paris' },
@@ -185,14 +186,33 @@ export type NodeBatchOp =
   | { kind: 'regex-delete'; pattern: string }
   | { kind: 'set-detour'; detour: string };
 
+function ensureUniqueTags(
+  origNodes: Record<string, any>[],
+  nextNodes: Record<string, any>[]
+): { nodes: Record<string, any>[]; renameMap: Record<string, string> } {
+  const used = new Set<string>();
+  const renameMap: Record<string, string> = {};
+  const deduped = nextNodes.map((n, idx) => {
+    const base = String(n.tag || 'node').trim() || 'node';
+    let t = base;
+    let seq = 2;
+    while (used.has(t)) t = `${base} #${seq++}`;
+    used.add(t);
+    const oldTag = String(origNodes[idx]?.tag || '');
+    if (oldTag && oldTag !== t) renameMap[oldTag] = t;
+    return t === n.tag ? n : { ...n, tag: t };
+  });
+  return { nodes: deduped, renameMap };
+}
+
 export function applyBatchNodeOperator(
   nodes: Record<string, any>[],
   op: NodeBatchOp
-): { nodes: Record<string, any>[]; changed: number; error?: string } {
+): { nodes: Record<string, any>[]; changed: number; renameMap?: Record<string, string>; error?: string } {
   let changed = 0;
 
   if (op.kind === 'add-flag') {
-    const next = nodes.map((n) => {
+    const mapped = nodes.map((n) => {
       const tag = String(n.tag || '');
       const stripped = tag.replace(LEADING_FLAG_RE, '').trim();
       const hit = REGION_SPECS.find((r) => r.regex.test(stripped));
@@ -202,18 +222,20 @@ export function applyBatchNodeOperator(
       changed++;
       return { ...n, tag: desired };
     });
-    return { nodes: next, changed };
+    const uniq = ensureUniqueTags(nodes, mapped);
+    return { nodes: uniq.nodes, changed, renameMap: uniq.renameMap };
   }
 
   if (op.kind === 'strip-flag') {
-    const next = nodes.map((n) => {
+    const mapped = nodes.map((n) => {
       const tag = String(n.tag || '');
       const stripped = tag.replace(LEADING_FLAG_RE, '').trim();
       if (!stripped || stripped === tag) return n;
       changed++;
       return { ...n, tag: stripped };
     });
-    return { nodes: next, changed };
+    const uniq = ensureUniqueTags(nodes, mapped);
+    return { nodes: uniq.nodes, changed, renameMap: uniq.renameMap };
   }
 
   if (op.kind === 'strip-ech') {
@@ -237,14 +259,15 @@ export function applyBatchNodeOperator(
     const compiled = compileSingBoxRegex(op.pattern);
     if (!compiled.regex || compiled.error) return { nodes, changed: 0, error: compiled.error || '无效正则' };
     const globalRe = new RegExp(compiled.regex.source, compiled.regex.flags.includes('g') ? compiled.regex.flags : compiled.regex.flags + 'g');
-    const next = nodes.map((n) => {
+    const mapped = nodes.map((n) => {
       const tag = String(n.tag || '');
       const renamed = tag.replace(globalRe, op.replacement).trim();
       if (!renamed || renamed === tag) return n;
       changed++;
       return { ...n, tag: renamed };
     });
-    return { nodes: next, changed };
+    const uniq = ensureUniqueTags(nodes, mapped);
+    return { nodes: uniq.nodes, changed, renameMap: uniq.renameMap };
   }
 
   if (op.kind === 'regex-delete') {
@@ -317,7 +340,11 @@ export function exportNodeToShareUri(ob: Record<string, any>): string | null {
   if (!ob || typeof ob !== 'object') return null;
   const typ = String(ob.type || '').toLowerCase();
   const srv = String(ob.server || '').trim();
-  const port = Number(ob.server_port) || 0;
+  let port = Number(ob.server_port) || 0;
+  if (!port && typ === 'hysteria2' && Array.isArray(ob.server_ports) && ob.server_ports.length > 0) {
+    const mPort = /^(\d+)/.exec(String(ob.server_ports[0]).trim());
+    if (mPort) port = Number(mPort[1]);
+  }
   const tag = encodeURIComponent(String(ob.tag || typ));
   if (!srv || !port) return null;
   const hostPort = `${formatHostForUri(srv)}:${port}`;
@@ -443,7 +470,6 @@ export function autoGenerateCountryGroupsInConfig(
   const outbounds: any[] = Array.isArray(cfg.outbounds) ? cfg.outbounds : [];
   const existingTags = new Set(outbounds.map((o) => String(o?.tag || '')));
   const hasProviders = (Array.isArray(cfg.providers) && cfg.providers.length > 0) || (Array.isArray(cfg.outbound_providers) && cfg.outbound_providers.length > 0);
-  const DEFAULT_EXCLUDE = '(?i)官网|剩余|到期|套餐|流量|重置|Expire|Traffic';
 
   let next = rawConfig;
   const createdTags: string[] = [];
@@ -478,9 +504,11 @@ export function autoGenerateCountryGroupsInConfig(
 
   if (createdTags.length > 0 && primaryGroupTag) {
     const { data: c2 } = parseJsonc<any>(next);
-    const pIdx = (Array.isArray(c2?.outbounds) ? c2.outbounds : []).findIndex((o: any) => o?.tag === primaryGroupTag && Array.isArray(o.outbounds));
+    const pIdx = (Array.isArray(c2?.outbounds) ? c2.outbounds : []).findIndex(
+      (o: any) => o?.tag === primaryGroupTag && (o?.type === 'selector' || o?.type === 'urltest')
+    );
     if (pIdx !== -1) {
-      const cur: string[] = c2.outbounds[pIdx].outbounds;
+      const cur: string[] = Array.isArray(c2.outbounds[pIdx].outbounds) ? c2.outbounds[pIdx].outbounds : [];
       const merged = [...cur, ...createdTags.filter((t) => !cur.includes(t))];
       next = patchJsonc(next, ['outbounds', pIdx, 'outbounds'], merged);
     }

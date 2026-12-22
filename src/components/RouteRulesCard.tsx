@@ -44,6 +44,8 @@ export const RouteRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
   const [mVal, setMVal] = useState('');
   const [netFilter, setNetFilter] = useState<'' | 'tcp' | 'udp'>('');
   const [target, setTarget] = useState(targets[0] || 'direct');
+  const validTargets = new Set([...targets, '__reject__', '__drop__', '__hijack_dns__']);
+  const effectiveTarget = validTargets.has(target) ? target : (targets[0] || '__reject__');
   const [atTop, setAtTop] = useState(true);
   const [filterKw, setFilterKw] = useState('');
   const [all, setAll] = useState(false);
@@ -66,7 +68,7 @@ export const RouteRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
         return;
       }
       rule.port = ports;
-    } else if (mKey === 'clash_mode' && vals.length === 1) {
+    } else if (mKey === 'clash_mode') {
       rule.clash_mode = vals[0];
     } else {
       rule[mKey] = vals;
@@ -76,15 +78,15 @@ export const RouteRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
       rule.network = netFilter;
     }
 
-    if (target === '__reject__') {
+    if (effectiveTarget === '__reject__') {
       rule.action = 'reject';
-    } else if (target === '__drop__') {
+    } else if (effectiveTarget === '__drop__') {
       rule.action = 'reject';
       rule.method = 'drop';
-    } else if (target === '__hijack_dns__') {
+    } else if (effectiveTarget === '__hijack_dns__') {
       rule.action = 'hijack-dns';
     } else {
-      rule.outbound = target;
+      rule.outbound = effectiveTarget;
     }
 
     const di = rules.findIndex((r) => r?.clash_mode === 'Direct');
@@ -136,7 +138,7 @@ export const RouteRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
           </div>
           <div className="field">
             <label>目标出站 / 动作</label>
-            <select className="select" value={target} onChange={(e) => setTarget(e.target.value)}>
+            <select className="select" value={effectiveTarget} onChange={(e) => setTarget(e.target.value)}>
               {targets.map((t) => <option key={t} value={t}>→ {t}</option>)}
               <option value="__reject__">action: reject（标准拒绝）</option>
               <option value="__drop__">action: reject + drop（静默丢包）</option>
@@ -197,7 +199,7 @@ export const RouteRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
             <div style={{ minWidth: 0, flex: 1 }}>
               <span className="badge badge-muted mono">#{i + 1}</span>{' '}
               <span className={`badge ${r?.action === 'reject' ? 'badge-rose' : r?.outbound ? 'badge-emerald' : 'badge-purple'}`}>
-                {r?.outbound ? `→ ${r.outbound}` : `action:${r?.action || 'route'}${r?.method ? `(${r.method})` : ''}`}
+                {r?.outbound ? `→ ${r.outbound}` : `action: ${r?.action || 'route'}${r?.method ? `(${r.method})` : ''}`}
               </span>{' '}
               <span className="mono muted" style={{ wordBreak: 'break-all' }}>{descRule(r)}</span>
             </div>

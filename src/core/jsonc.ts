@@ -78,7 +78,7 @@ function detectIndentAt(text: string, offset: number, fallbackDepth: number): st
 }
 
 function formatJsonValue(value: unknown, indent: string, eol: string): string {
-  const raw = JSON.stringify(value, null, 2);
+  const raw = JSON.stringify(value, null, 2) ?? 'null';
   const lines = raw.split('\n');
   if (lines.length <= 1) return raw;
   return lines.map((ln, idx) => (idx === 0 ? ln : indent + ln)).join(eol);
@@ -109,6 +109,10 @@ function insertRawIntoArray(
       const indent = text.slice(tLineStart, target.offset);
       return text.slice(0, tLineStart) + `${indent}${rawValue},${trailingComment}${eol}` + text.slice(tLineStart);
     }
+    if (trailingComment) {
+      const indent = detectIndentAt(text, target.offset, arrayPath.length + 1);
+      return text.slice(0, target.offset) + `${rawValue},${trailingComment}${eol}${indent}` + text.slice(target.offset);
+    }
     return text.slice(0, target.offset) + `${rawValue}, ` + text.slice(target.offset);
   }
 
@@ -118,7 +122,8 @@ function insertRawIntoArray(
   const lastEnd = last.offset + last.length;
   const arrClose = arrNode.offset + arrNode.length - 1;
   const tail = text.slice(lastEnd, arrClose);
-  const hasComma = /^[ \t]*,/.test(tail);
+  const tailNoComments = tail.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\r\n]*/g, '').trim();
+  const hasComma = tailNoComments.startsWith(',');
   const withComma = hasComma ? text : text.slice(0, lastEnd) + ',' + text.slice(lastEnd);
   const adjClose = arrClose + (hasComma ? 0 : 1);
 

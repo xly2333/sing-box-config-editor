@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -8,9 +9,32 @@ import (
 	"strings"
 )
 
-func isTrustedLoopbackRequest(r *http.Request) bool {
+func extractHostname(hostPort string) string {
+	h := strings.TrimSpace(hostPort)
+	if h == "" {
+		return ""
+	}
+	if parsed, _, err := net.SplitHostPort(h); err == nil {
+		return strings.ToLower(strings.Trim(parsed, "[]"))
+	}
+	return strings.ToLower(strings.Trim(h, "[]"))
+}
+
+func isLoopbackHostname(h string) bool {
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
+}
+
+func (a *appState) isTrustedRequest(r *http.Request) bool {
+	reqHost := extractHostname(r.Host)
+	// Defend against DNS rebinding when bound to loopback
+	if a.isLoopbackListen() && reqHost != "" && !isLoopbackHostname(reqHost) {
+		return false
+	}
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		return true
+	}
+	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" && sfs != "same-origin" && sfs != "none" {
+		return false
 	}
 	orig := strings.TrimSpace(r.Header.Get("Origin"))
 	if orig == "" {
@@ -20,14 +44,16 @@ func isTrustedLoopbackRequest(r *http.Request) bool {
 	if err != nil {
 		return false
 	}
-	h := strings.ToLower(u.Hostname())
-	reqHost := strings.ToLower(strings.Split(r.Host, ":")[0])
-	return h == "127.0.0.1" || h == "localhost" || h == "::1" || (reqHost != "" && h == reqHost)
+	oh := strings.ToLower(strings.Trim(u.Hostname(), "[]"))
+	if a.isLoopbackListen() {
+		return isLoopbackHostname(oh)
+	}
+	return isLoopbackHostname(oh) || (reqHost != "" && oh == reqHost)
 }
 
 func (a *appState) handleAPI(w http.ResponseWriter, r *http.Request) {
-	if !isTrustedLoopbackRequest(r) {
-		sendJSON(w, 403, map[string]any{"error": "Forbidden cross-origin request"})
+	if !a.isTrustedRequest(r) {
+		sendJSON(w, 403, map[string]any{"error": "Forbidden cross-origin or untrusted Host request"})
 		return
 	}
 	p, wd := r.URL.Path, a.getWorkDir()
@@ -63,7 +89,12 @@ func (a *appState) handleAPI(w http.ResponseWriter, r *http.Request) {
 			sendJSON(w, 400, map[string]any{"error": err.Error()})
 			return
 		}
-		nd, err := filepath.Abs(strings.TrimSpace(body.WorkDir))
+		rawDir := strings.TrimSpace(body.WorkDir)
+		if rawDir == "" {
+			sendJSON(w, 400, map[string]any{"error": "目录路径不能为空"})
+			return
+		}
+		nd, err := filepath.Abs(rawDir)
 		fi, err2 := os.Stat(nd)
 		if err != nil || nd == "" || err2 != nil || !fi.IsDir() {
 			sendJSON(w, 400, map[string]any{"error": "目录不存在: " + nd})
@@ -88,8 +119,18 @@ func (a *appState) handleAPI(w http.ResponseWriter, r *http.Request) {
 		a.handleBackups(w, wd)
 	case p == "/api/backups/read" && r.Method == http.MethodGet:
 		nm := filepath.Base(r.URL.Query().Get("name"))
-		b, err := os.ReadFile(filepath.Join(wd, ".editor-backups", nm))
-		if nm == "" || nm == "." || err != nil {
+		if nm == "" || nm == "." || nm == ".." {
+			sendJSON(w, 404, map[string]any{"error": "备份不存在"})
+			return
+		}
+		full := filepath.Join(wd, ".editor-backups", nm)
+		fi, err := os.Stat(full)
+		if err != nil || fi.IsDir() {
+			sendJSON(w, 404, map[string]any{"error": "备份不存在"})
+			return
+		}
+		b, err := os.ReadFile(full)
+		if err != nil {
 			sendJSON(w, 404, map[string]any{"error": "备份不存在"})
 			return
 		}
@@ -115,7 +156,10 @@ func (a *appState) handleAPI(w http.ResponseWriter, r *http.Request) {
 		if body.Action == "" {
 			body.Action = "status"
 		}
-		sendJSON(w, 200, controlService(wd, a.explicitBoxRoot, body.Action, body.ConfigFile))
+		a.svcMu.Lock()
+		res := controlService(wd, a.explicitBoxRoot, body.Action, body.ConfigFile)
+		a.svcMu.Unlock()
+		sendJSON(w, 200, res)
 	case p == "/api/logs" && r.Method == http.MethodGet:
 		a.handleLogs(w, r, wd)
 	case p == "/api/sub/fetch" && r.Method == http.MethodPost:

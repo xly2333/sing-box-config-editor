@@ -49,12 +49,19 @@ func (a *appState) serveStatic(w http.ResponseWriter, r *http.Request) {
 }
 
 func detectDefaultWorkDir(explicitDir string) string {
+	explicitDir = strings.TrimSpace(explicitDir)
+	if explicitDir != "" {
+		if abs, err := filepath.Abs(explicitDir); err == nil {
+			return abs
+		}
+		return explicitDir
+	}
 	exePath, _ := os.Executable()
 	exeDir := ""
 	if exePath != "" {
 		exeDir = filepath.Dir(exePath)
 	}
-	cands := []string{explicitDir, "/data/adb/box/sing-box", "/data/adb/box4/sing-box"}
+	cands := []string{"/data/adb/box/sing-box", "/data/adb/box4/sing-box"}
 	if exeDir != "" {
 		cands = append(cands, exeDir, filepath.Join(exeDir, "sing-box"), filepath.Join(filepath.Dir(exeDir), "sing-box"), filepath.Dir(exeDir))
 	}
@@ -73,36 +80,54 @@ func detectDefaultWorkDir(explicitDir string) string {
 			}
 		}
 	}
-	if strings.TrimSpace(explicitDir) != "" {
-		if abs, err := filepath.Abs(explicitDir); err == nil {
-			return abs
-		}
-	}
 	if wd, err := os.Getwd(); err == nil && wd != "" {
 		return wd
 	}
 	return "."
 }
 
+func isExistingInstance(baseURL string) bool {
+	client := &http.Client{Timeout: 800 * time.Millisecond}
+	resp, err := client.Get(baseURL + "/api/env")
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode == 200
+}
+
 func main() {
-	host, port, dir, boxRoot := "127.0.0.1", 9099, os.Getenv("SINGBOX_DIR"), os.Getenv("BOX_ROOT")
+	boxRootEnv := os.Getenv("BOX4_ROOT")
+	if boxRootEnv == "" {
+		boxRootEnv = os.Getenv("BOX_ROOT")
+	}
+	host, port, dir, boxRoot := "127.0.0.1", 9099, os.Getenv("SINGBOX_DIR"), boxRootEnv
 	autoOpen, noOpen := runtime.GOOS == "windows", false
 	argv := os.Args[1:]
 	for i := 0; i < len(argv); i++ {
 		switch argv[i] {
 		case "--port", "-p":
 			if i+1 < len(argv) {
-				if p, err := strconv.Atoi(argv[i+1]); err == nil && p > 0 {
+				if p, err := strconv.Atoi(argv[i+1]); err == nil && p > 0 && p <= 65535 {
 					port = p
 				}
 				i++
 			}
 		case "--host", "-H":
-			if i+1 < len(argv) { host = argv[i+1]; i++ }
+			if i+1 < len(argv) {
+				host = argv[i+1]
+				i++
+			}
 		case "--dir", "-d":
-			if i+1 < len(argv) { dir = argv[i+1]; i++ }
+			if i+1 < len(argv) {
+				dir = argv[i+1]
+				i++
+			}
 		case "--box-root":
-			if i+1 < len(argv) { boxRoot = argv[i+1]; i++ }
+			if i+1 < len(argv) {
+				boxRoot = argv[i+1]
+				i++
+			}
 		case "--open":
 			autoOpen = true
 		case "--no-open":
@@ -116,12 +141,12 @@ func main() {
 	if err != nil {
 		log.Fatalf("embed dist error: %v", err)
 	}
-	st := &appState{workDir: detectDefaultWorkDir(dir), explicitBoxRoot: boxRoot, webFS: webFS}
+	st := &appState{workDir: detectDefaultWorkDir(dir), explicitBoxRoot: boxRoot, listenHost: host, webFS: webFS}
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	url := fmt.Sprintf("http://%s", addr)
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		if runtime.GOOS == "windows" && autoOpen && !noOpen {
+		if runtime.GOOS == "windows" && autoOpen && !noOpen && isExistingInstance(url) {
 			openBrowser(url)
 			return
 		}
@@ -138,5 +163,10 @@ func main() {
 		}
 		st.serveStatic(w, r)
 	})
-	log.Fatal(http.Serve(ln, mux))
+	srv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	log.Fatal(srv.Serve(ln))
 }

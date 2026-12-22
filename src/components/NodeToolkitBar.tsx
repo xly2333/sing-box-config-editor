@@ -11,7 +11,7 @@ interface Props {
   title: string;
   nodes: Record<string, any>[];
   detourCandidates: string[];
-  onReplaceAllNodes: (nextNodes: Record<string, any>[]) => void;
+  onReplaceAllNodes: (nextNodes: Record<string, any>[], renameMap?: Record<string, string>) => void;
   onCreateTemplateNode: (tplNode: Record<string, any>) => void;
   onNotify: (msg: string, ok?: boolean) => void;
 }
@@ -46,7 +46,7 @@ export const NodeToolkitBar: React.FC<Props> = ({
       onNotify(`${label}：无匹配或无需变更`);
       return;
     }
-    onReplaceAllNodes(res.nodes);
+    onReplaceAllNodes(res.nodes, res.renameMap);
     onNotify(`${label}完成（共处理 ${res.changed} 个节点）`);
   };
 
@@ -71,8 +71,7 @@ export const NodeToolkitBar: React.FC<Props> = ({
         <div className="row">
           <span className="muted">{title}：</span>
           <select
-            className="select mono"
-            style={{ width: 'auto', padding: '4px 8px', fontSize: 12 }}
+            className="select mono w-auto input-compact"
             value={tplId}
             onChange={(e) => setTplId(e.target.value as ProtocolTemplateId)}
           >
@@ -96,7 +95,7 @@ export const NodeToolkitBar: React.FC<Props> = ({
           {nodes.length > 0 && (
             <>
               <button type="button" className="btn btn-xs" onClick={() => runOp({ kind: 'add-flag' }, '智能加国旗 Emoji')}>
-                🇺🇳 加国旗
+                加国旗
               </button>
               <button type="button" className="btn btn-xs" onClick={() => runOp({ kind: 'strip-flag' }, '移除国旗 Emoji')}>
                 去国旗

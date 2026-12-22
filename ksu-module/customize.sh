@@ -12,7 +12,9 @@ else
   ui_print "! 未检测到 /data/adb/box/sing-box/config.json，可在 WebUI 中自定义路径"
 fi
 
-if [ -f "/data/adb/box/scripts/box.config" ]; then
+if [ -f "/data/adb/box/scripts/tproxy.conf" ]; then
+  ui_print "- 已检测到 box4magisk 配置: /data/adb/box/scripts/tproxy.conf"
+elif [ -f "/data/adb/box/scripts/box.config" ]; then
   ui_print "- 已检测到 box4magisk 配置: /data/adb/box/scripts/box.config"
 elif [ -f "/data/adb/box/settings.ini" ]; then
   ui_print "- 已检测到 Box for Root 配置: /data/adb/box/settings.ini"

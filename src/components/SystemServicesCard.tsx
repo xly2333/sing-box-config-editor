@@ -17,6 +17,9 @@ export const SystemServicesCard: React.FC<Props> = ({ rawConfig, analysis, onUpd
 
   const [newHcTag, setNewHcTag] = useState('');
   const [newHcDetour, setNewHcDetour] = useState(analysis.primaryProxyTag || 'direct');
+  const effectiveHcDetour = analysis.outboundTags.includes(newHcDetour)
+    ? newHcDetour
+    : (analysis.primaryProxyTag || analysis.outboundTags[0] || 'direct');
 
   const setPath = (path: (string | number)[], val: unknown) => {
     onUpdateConfig(patchJsonc(rawConfig, path, val));
@@ -67,7 +70,7 @@ export const SystemServicesCard: React.FC<Props> = ({ rawConfig, analysis, onUpd
       onNotify('该 http_client tag 已存在', false);
       return;
     }
-    const obj: Record<string, any> = { tag, version: 2, detour: newHcDetour || 'direct' };
+    const obj: Record<string, any> = { tag, version: 2, detour: effectiveHcDetour || 'direct' };
     if (analysis.dnsServerTags[0]) {
       obj.domain_resolver = { server: analysis.dnsServerTags[0], strategy: 'prefer_ipv4' };
     }
@@ -83,7 +86,7 @@ export const SystemServicesCard: React.FC<Props> = ({ rawConfig, analysis, onUpd
     <>
       <div className="card">
         <div className="card-header">
-          <h2 className="card-title">核心实验特性、缓存、面板密钥 & 日志系统</h2>
+          <h2 className="card-title">核心特性、日志与面板</h2>
         </div>
 
         <div className="grid-2">
@@ -113,7 +116,7 @@ export const SystemServicesCard: React.FC<Props> = ({ rawConfig, analysis, onUpd
               <div className="muted">启用 cache.db 记忆策略组选择与缓存</div>
             </div>
             <label className="toggle">
-              <input type="checkbox" checked={cfg.experimental?.cache_file?.enabled !== false} onChange={(e) => setPath(['experimental', 'cache_file', 'enabled'], e.target.checked)} />
+              <input type="checkbox" checked={Boolean(cfg.experimental?.cache_file?.enabled)} onChange={(e) => setPath(['experimental', 'cache_file', 'enabled'], e.target.checked)} />
               <span className="toggle-slider" />
             </label>
           </div>
@@ -152,7 +155,7 @@ export const SystemServicesCard: React.FC<Props> = ({ rawConfig, analysis, onUpd
               <label>内存上限 (debug.memory_limit) & DNS 缓存容量</label>
               <div className="row">
                 <input className="input mono" style={{ flex: 1 }} placeholder="400MB" value={cfg.experimental?.debug?.memory_limit || ''} onChange={(e) => setPath(['experimental', 'debug', 'memory_limit'], e.target.value.trim() || undefined)} />
-                <input type="number" className="input mono" style={{ width: 92 }} value={cfg.dns?.cache_capacity ?? 16384} onChange={(e) => setPath(['dns', 'cache_capacity'], Number(e.target.value) || undefined)} />
+                <input type="number" className="input mono" style={{ width: 92 }} placeholder="16384" value={cfg.dns?.cache_capacity ?? ''} onChange={(e) => setPath(['dns', 'cache_capacity'], e.target.value === '' ? undefined : Number(e.target.value))} />
               </div>
             </div>
           </div>
@@ -205,18 +208,18 @@ export const SystemServicesCard: React.FC<Props> = ({ rawConfig, analysis, onUpd
             </div>
             <div className="field">
               <label>缓存文件路径 (cache_file.path)</label>
-              <input className="input mono" placeholder="cache.db" value={cfg.experimental?.cache_file?.path || 'cache.db'} onChange={(e) => setPath(['experimental', 'cache_file', 'path'], e.target.value || 'cache.db')} />
+              <input className="input mono" placeholder="cache.db" value={cfg.experimental?.cache_file?.path ?? ''} onChange={(e) => setPath(['experimental', 'cache_file', 'path'], e.target.value || undefined)} />
             </div>
           </div>
           {nativeApiIdx !== -1 && (
             <div className="grid-3">
               <div className="field">
                 <label>原生 API 监听地址 (services.listen)</label>
-                <input className="input mono" value={services[nativeApiIdx]?.listen || '127.0.0.1'} onChange={(e) => setPath(['services', nativeApiIdx, 'listen'], e.target.value)} />
+                <input className="input mono" placeholder="127.0.0.1" value={services[nativeApiIdx]?.listen ?? ''} onChange={(e) => setPath(['services', nativeApiIdx, 'listen'], e.target.value)} />
               </div>
               <div className="field">
                 <label>原生 API 端口 (listen_port)</label>
-                <input type="number" className="input mono" value={services[nativeApiIdx]?.listen_port ?? 9999} onChange={(e) => setPath(['services', nativeApiIdx, 'listen_port'], Number(e.target.value) || 9999)} />
+                <input type="number" className="input mono" placeholder="9999" value={services[nativeApiIdx]?.listen_port ?? ''} onChange={(e) => setPath(['services', nativeApiIdx, 'listen_port'], e.target.value === '' ? undefined : Number(e.target.value))} />
               </div>
               <div className="field">
                 <label>原生 API 密钥 (secret)</label>
@@ -229,7 +232,7 @@ export const SystemServicesCard: React.FC<Props> = ({ rawConfig, analysis, onUpd
 
       <div className="card">
         <div className="card-header">
-          <h2 className="card-title">NTP 时间同步 & HTTP 下载客户端池（ntp / http_clients）</h2>
+          <h2 className="card-title">NTP 校时与 HTTP 客户端</h2>
           <label className="check-pill">
             <input type="checkbox" checked={Boolean(cfg.ntp?.enabled)} onChange={(e) => handleToggleNtp(e.target.checked)} />
             启用内置 NTP 校时
@@ -240,13 +243,13 @@ export const SystemServicesCard: React.FC<Props> = ({ rawConfig, analysis, onUpd
           <div className="grid-3">
             <div className="field">
               <label>NTP 服务器 (ntp.server)</label>
-              <input className="input mono" value={cfg.ntp.server || 'ntp.aliyun.com'} onChange={(e) => setPath(['ntp', 'server'], e.target.value)} />
+              <input className="input mono" placeholder="ntp.aliyun.com" value={cfg.ntp.server ?? ''} onChange={(e) => setPath(['ntp', 'server'], e.target.value)} />
             </div>
             <div className="field">
               <label>同步间隔 (ntp.interval) & 端口</label>
               <div className="row">
-                <input className="input mono" style={{ flex: 1 }} value={cfg.ntp.interval || '30m0s'} onChange={(e) => setPath(['ntp', 'interval'], e.target.value)} />
-                <input type="number" className="input mono" style={{ width: 84 }} value={cfg.ntp.server_port ?? 123} onChange={(e) => setPath(['ntp', 'server_port'], Number(e.target.value) || 123)} />
+                <input className="input mono" style={{ flex: 1 }} placeholder="30m0s" value={cfg.ntp.interval ?? ''} onChange={(e) => setPath(['ntp', 'interval'], e.target.value)} />
+                <input type="number" className="input mono" style={{ width: 84 }} placeholder="123" value={cfg.ntp.server_port ?? ''} onChange={(e) => setPath(['ntp', 'server_port'], e.target.value === '' ? undefined : Number(e.target.value))} />
               </div>
             </div>
             <div className="field">
@@ -263,7 +266,7 @@ export const SystemServicesCard: React.FC<Props> = ({ rawConfig, analysis, onUpd
             <strong>HTTP 下载客户端池（http_clients，用于订阅与规则集更新）</strong>
             <div className="row">
               <input className="input mono" style={{ width: 135, padding: '4px 8px' }} placeholder="新 tag (如 proxy)" value={newHcTag} onChange={(e) => setNewHcTag(e.target.value)} />
-              <select className="select mono" style={{ width: 140, padding: '4px 8px' }} value={newHcDetour} onChange={(e) => setNewHcDetour(e.target.value)}>
+              <select className="select mono" style={{ width: 140, padding: '4px 8px' }} value={effectiveHcDetour} onChange={(e) => setNewHcDetour(e.target.value)}>
                 {analysis.outboundTags.map((t) => <option key={t} value={t}>→ {t}</option>)}
               </select>
               <button className="btn btn-xs btn-primary" onClick={handleAddHttpClient}>+ 新增客户端</button>

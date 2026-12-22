@@ -16,9 +16,9 @@ interface Props {
   rawConfig: string;
   analysis: ConfigAnalysis;
   providerFiles: Record<string, ParsedProviderFile>;
-  onUpdateConfig: (nextRaw: string) => void;
+  onUpdateConfig: (updater: string | ((prev: string) => string)) => void;
   onProviderFetched?: (tag: string, parsed: ParsedProviderFile) => void;
-  onSaveLocalProvider: (relPath: string, outbounds: Record<string, any>[]) => Promise<void>;
+  onSaveLocalProvider: (relPath: string, outbounds: Record<string, any>[]) => Promise<boolean>;
   onNotify: (msg: string, ok?: boolean) => void;
 }
 
@@ -74,7 +74,7 @@ export const ProvidersTab: React.FC<Props> = ({
     return undefined;
   };
 
-  const handleFetchSub = async (p: any, baseConfig?: string) => {
+  const handleFetchSub = async (p: any) => {
     if (!bridge?.fetchSubscription || !p?.url) return;
     setFetchingTag(p.tag);
     try {
@@ -86,7 +86,6 @@ export const ProvidersTab: React.FC<Props> = ({
       });
       if (!r.ok || !r.content) { onNotify(r.error || '拉取失败', false); return; }
       onProviderFetched?.(p.tag, parseProviderFile(r.content));
-      if (baseConfig) onUpdateConfig(baseConfig);
       onNotify(`已更新「${p.tag}」：${r.format}，共 ${r.nodeCount} 个节点`);
     } catch (e: any) {
       onNotify(`拉取异常: ${e?.message || e}`, false);
@@ -119,6 +118,7 @@ export const ProvidersTab: React.FC<Props> = ({
           fmt = r.format || 'subscription';
         } else {
           const resp = await fetch(opts.prov.url);
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
           const conv = convertAnyInputToNodes(await resp.text());
           nodes = conv.outbounds;
           fmt = conv.format;
@@ -127,7 +127,7 @@ export const ProvidersTab: React.FC<Props> = ({
         if (opts.tagPrefix) {
           nodes = nodes.map((n) => ({ ...n, tag: `${opts.tagPrefix}${n.tag || n.type}` }));
         }
-        onUpdateConfig(addInlineNodesToConfig(rawConfig, nodes, opts.attachGroups));
+        onUpdateConfig((prev) => addInlineNodesToConfig(prev, nodes, opts.attachGroups));
         onNotify(`已从远程订阅 (${fmt}) 拉取 ${nodes.length} 个内联节点${opts.attachGroups.length ? `并挂载到 ${opts.attachGroups.join('、')}` : ''}`);
       } catch (e: any) {
         onNotify(`远程拉取失败: ${e?.message || e}`, false);
@@ -137,11 +137,10 @@ export const ProvidersTab: React.FC<Props> = ({
       return;
     }
 
-    const nextCfg = addProviderToConfig(rawConfig, opts.prov, opts.attachGroups, true);
-    onUpdateConfig(nextCfg);
+    onUpdateConfig((prev) => addProviderToConfig(prev, opts.prov, opts.attachGroups, true));
     onNotify(`已添加订阅「${opts.prov.tag}」${opts.attachGroups.length ? `（绑定 ${opts.attachGroups.length} 个策略组）` : ''}`);
     if (opts.fetchNow && opts.prov.type === 'remote') {
-      await handleFetchSub(opts.prov, nextCfg);
+      await handleFetchSub(opts.prov);
     }
   };
 
@@ -149,16 +148,16 @@ export const ProvidersTab: React.FC<Props> = ({
     <>
       <div className="subnav-bar">
         <button className={`subnav-pill ${subView === 'all' ? 'active' : ''}`} onClick={() => setSubView('all')}>
-          全部模块
+          全部
         </button>
         <button className={`subnav-pill ${subView === 'groups' ? 'active' : ''}`} onClick={() => setSubView('groups')}>
-          🧭 策略组编排 ({groupOutbounds.length})
+          策略组 ({groupOutbounds.length})
         </button>
         <button className={`subnav-pill ${subView === 'providers' ? 'active' : ''}`} onClick={() => setSubView('providers')}>
-          📡 外部订阅源 ({providers.length})
+          订阅源 ({providers.length})
         </button>
         <button className={`subnav-pill ${subView === 'nodes' ? 'active' : ''}`} onClick={() => setSubView('nodes')}>
-          ⚡ 节点池 & 算子 ({analysis.inlineNodes.length})
+          节点池 ({analysis.inlineNodes.length})
         </button>
       </div>
 
@@ -210,6 +209,7 @@ export const ProvidersTab: React.FC<Props> = ({
           primaryProxyTag={analysis.primaryProxyTag}
           schemaFlavor={analysis.schemaFlavor}
           httpClients={analysis.httpClientTags}
+          outboundTags={candidateOutbounds}
           onClose={() => setShowAddProv(false)}
           onSubmit={(opts) => void handleAddProviderSubmit(opts)}
         />
@@ -217,11 +217,14 @@ export const ProvidersTab: React.FC<Props> = ({
       {showAddGroup && (
         <AddGroupModal
           providerTags={providers.map((p) => p.tag).filter(Boolean)}
+          providerFieldKey={pKey}
           candidateOutbounds={candidateOutbounds}
+          inlineNodeTags={analysis.inlineNodes.map((n) => n.tag)}
+          directTag={analysis.directTags[0] || 'direct'}
           onClose={() => setShowAddGroup(false)}
           onSubmit={(g) => {
             setShowAddGroup(false);
-            onUpdateConfig(addOutboundGroupToConfig(rawConfig, g));
+            onUpdateConfig((prev) => addOutboundGroupToConfig(prev, g));
             onNotify(`已新建策略组「${g.tag}」`);
           }}
         />

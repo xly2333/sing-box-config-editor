@@ -1,6 +1,6 @@
 {
   "name": "sing-box-config-editor",
-  "version": "1.7.1",
+  "version": "1.7.2",
   "private": true,
   "type": "module",
   "description": "Universal sing-box (1.11-1.15 / xireiki / box4) lossless JSONC config editor & multi-format converter for Windows, Android Root & Browser",
@@ -13,6 +13,7 @@
     "build:ksu": "vite build && node scripts/build-ksu.mjs",
     "package": "tsc --noEmit && vite build && node scripts/build-go.mjs && node scripts/build-ksu.mjs && node scripts/build-release.mjs",
     "verify": "node scripts/verify.mjs",
+    "verify:browser": "node scripts/verify-browser.mjs",
     "start": "node server/server.mjs --port 9099"
   },
   "dependencies": {
@@ -24,6 +25,7 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",
+    "playwright-core": "^1.66.1",
     "typescript": "^5.7.2",
     "vite": "^6.1.0"
   }

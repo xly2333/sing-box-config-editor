@@ -13,7 +13,7 @@ interface Props {
   rawConfig: string;
   analysis: ConfigAnalysis;
   localRuleSets: Record<string, any>;
-  onSaveLocalRuleSet: (tag: string, data: any) => Promise<void>;
+  onSaveLocalRuleSet: (tag: string, data: any) => Promise<boolean>;
   onUpdateConfig: (nextRaw: string) => void;
   onNotify: (msg: string, ok?: boolean) => void;
 }
@@ -62,7 +62,6 @@ function isSimpleEditableHeadlessRule(r: any): boolean {
   const isoKeys = keys.filter((k) => (ISOLATED_FIELDS as string[]).includes(k));
   if (hasDom && isoKeys.length === 0) return true;
   if (!hasDom && isoKeys.length === 1) return true;
-  if (hasDom && isoKeys.length === 1 && isoKeys[0] === 'ip_cidr') return true;
   return false;
 }
 
@@ -89,13 +88,20 @@ export const RulesTab: React.FC<Props> = ({
   const [addField, setAddField] = useState<RuleField>('domain_suffix');
   const [bulkInput, setBulkInput] = useState('');
   const [savingLocal, setSavingLocal] = useState(false);
+  const [expandedFields, setExpandedFields] = useState<Record<string, boolean>>({});
 
   const [simDomain, setSimDomain] = useState('openai.com');
   const [simMode, setSimMode] = useState(analysis.clashModes[0] || 'Rule');
+  const effectiveSimMode = analysis.clashModes.includes(simMode) ? simMode : (analysis.clashModes[0] || 'Rule');
   const [simQtype, setSimQtype] = useState<'A' | 'AAAA'>('A');
   const [simIpVer, setSimIpVer] = useState<4 | 6>(4);
   const [simNet, setSimNet] = useState<'tcp' | 'udp'>('tcp');
   const [showMatrix, setShowMatrix] = useState(false);
+
+  const activeRuleSetPath = useMemo(() => {
+    const found = analysis.expandedRuleSets.find((r) => r.tag === activeTag);
+    return found?.path || `./source/${activeTag}.json`;
+  }, [analysis.expandedRuleSets, activeTag]);
 
   const currentDoc = localRuleSets[activeTag] || { version: 1, rules: [] };
 
@@ -129,7 +135,7 @@ export const RulesTab: React.FC<Props> = ({
     return { editableMap: merged, passthroughRules: passthrough };
   }, [currentDoc]);
 
-  const persistRuleMap = async (nextMap: Record<RuleField, string[]>) => {
+  const persistRuleMap = async (nextMap: Record<RuleField, string[]>): Promise<boolean> => {
     const nextRules: Record<string, any>[] = [];
 
     const domObj: Record<string, string[]> = {};
@@ -159,7 +165,7 @@ export const RulesTab: React.FC<Props> = ({
     };
     setSavingLocal(true);
     try {
-      await onSaveLocalRuleSet(activeTag, nextDoc);
+      return await onSaveLocalRuleSet(activeTag, nextDoc);
     } finally {
       setSavingLocal(false);
     }
@@ -174,9 +180,10 @@ export const RulesTab: React.FC<Props> = ({
         nextMap[k] = [...(nextMap[k] || []), ...parsed.buckets[k]];
       }
     }
-    setBulkInput('');
-    await persistRuleMap(nextMap);
-    onNotify(`已自动识别并写入 ${parsed.count} 条分流规则`);
+    const ok = await persistRuleMap(nextMap);
+    if (ok) {
+      setBulkInput('');
+    }
   };
 
   const handleRemoveItem = async (field: RuleField, val: string) => {
@@ -196,13 +203,13 @@ export const RulesTab: React.FC<Props> = ({
     if (!analysis.parsed || !simDomain.trim()) return null;
     return simulateDomainMatch(analysis.parsed, {
       domain: simDomain,
-      clashMode: simMode,
+      clashMode: effectiveSimMode,
       queryType: simQtype,
       ipVersion: simIpVer,
       network: simNet,
       localRules: localRuleSets
     });
-  }, [analysis.parsed, simDomain, simMode, simQtype, simIpVer, simNet, localRuleSets]);
+  }, [analysis.parsed, simDomain, effectiveSimMode, simQtype, simIpVer, simNet, localRuleSets]);
 
   const dnsRulesCount = Array.isArray(analysis.parsed?.dns?.rules) ? analysis.parsed.dns.rules.length : 0;
   const routeRulesCount = Array.isArray(analysis.parsed?.route?.rules) ? analysis.parsed.route.rules.length : 0;
@@ -211,19 +218,19 @@ export const RulesTab: React.FC<Props> = ({
     <>
       <div className="subnav-bar">
         <button className={`subnav-pill ${subView === 'all' ? 'active' : ''}`} onClick={() => setSubView('all')}>
-          全部模块
+          全部
         </button>
         <button className={`subnav-pill ${subView === 'local' ? 'active' : ''}`} onClick={() => setSubView('local')}>
-          🔥 本地热规则 ({localTags.length})
+          本地规则 ({localTags.length})
         </button>
         <button className={`subnav-pill ${subView === 'dns' ? 'active' : ''}`} onClick={() => setSubView('dns')}>
-          🧬 DNS 服务 & 规则 ({dnsRulesCount})
+          DNS ({dnsRulesCount})
         </button>
         <button className={`subnav-pill ${subView === 'route' ? 'active' : ''}`} onClick={() => setSubView('route')}>
-          🛣️ 路由 & 规则集 ({routeRulesCount})
+          路由与规则集 ({routeRulesCount})
         </button>
         <button className={`subnav-pill ${subView === 'sim' ? 'active' : ''}`} onClick={() => setSubView('sim')}>
-          🎯 命中模拟器
+          命中模拟器
         </button>
       </div>
 
@@ -232,22 +239,22 @@ export const RulesTab: React.FC<Props> = ({
           <div className="card-header">
             <h2 className="card-title">
               本地自定义分流规则
-              <span className="badge badge-emerald">保存后热生效 · 无损 v{currentDoc.version || 1}</span>
+              <span className="badge badge-emerald">热生效 · v{currentDoc.version || 1}</span>
               {passthroughRules.length > 0 && (
-                <span className="badge badge-purple">已保留 {passthroughRules.length} 条复合规则</span>
+                <span className="badge badge-muted">保留 {passthroughRules.length} 条复合规则</span>
               )}
             </h2>
             <div className="segmented">
               {localTags.map((tag) => (
                 <button key={tag} className={activeTag === tag ? 'active' : ''} onClick={() => setSelectedTag(tag)}>
-                  {tag === 'proxy' ? '🚀 强制代理 (proxy)' : tag === 'direct' ? '🟢 强制直连 (direct)' : tag === 'block' ? '🚫 屏蔽拦截 (block)' : tag}
+                  {tag === 'proxy' ? '强制代理 (proxy)' : tag === 'direct' ? '强制直连 (direct)' : tag === 'block' ? '屏蔽拦截 (block)' : tag}
                 </button>
               ))}
             </div>
           </div>
 
           <div className="muted">
-            对应文件：<span className="mono">./source/{activeTag}.json</span>（自动分离域名/IP/端口/包名独立规则项，避免多字段误变 AND 条件）
+            文件：<span className="mono">{activeRuleSetPath}</span>（自动分离域名/IP/端口/包名规则项，避免误组合成 AND 条件）
           </div>
 
           <div className="grid-2">
@@ -288,14 +295,20 @@ export const RulesTab: React.FC<Props> = ({
                 <span className="stat-label">{FIELD_LABELS[field]} ({editableMap[field]?.length || 0})</span>
                 {editableMap[field]?.length ? (
                   <div className="chip-list">
-                    {editableMap[field].slice(0, 60).map((val) => (
+                    {(expandedFields[field] ? editableMap[field] : editableMap[field].slice(0, 60)).map((val) => (
                       <span key={val} className="chip mono">
                         {val}
-                        <button title="删除" onClick={() => void handleRemoveItem(field, val)}>×</button>
+                        <button title="删除" disabled={savingLocal} onClick={() => void handleRemoveItem(field, val)}>×</button>
                       </span>
                     ))}
                     {editableMap[field].length > 60 && (
-                      <span className="badge badge-muted">… 共 {editableMap[field].length} 条</span>
+                      <button
+                        type="button"
+                        className="btn btn-xs"
+                        onClick={() => setExpandedFields((prev) => ({ ...prev, [field]: !prev[field] }))}
+                      >
+                        {expandedFields[field] ? '收起' : `展开全部 (${editableMap[field].length})`}
+                      </button>
                     )}
                   </div>
                 ) : (
@@ -324,9 +337,9 @@ export const RulesTab: React.FC<Props> = ({
       {(subView === 'all' || subView === 'sim') && (
         <div className="card">
           <div className="card-header">
-            <h2 className="card-title">DNS & 路由全栈命中模拟器（支持 TCP/UDP · IPv4/IPv6 · 端口 · 包名）</h2>
+            <h2 className="card-title">DNS 与路由命中模拟器</h2>
             <button className="btn btn-sm" onClick={() => setShowMatrix((v) => !v)}>
-              {showMatrix ? '收起全景矩阵' : '5 类场景分流矩阵自检'}
+              {showMatrix ? '收起场景矩阵' : '5 类场景矩阵自检'}
             </button>
           </div>
 
@@ -343,7 +356,7 @@ export const RulesTab: React.FC<Props> = ({
             <div className="field">
               <label>Clash 模式 & 传输层协议</label>
               <div className="row">
-                <select className="select flex-1" value={simMode} onChange={(e) => setSimMode(e.target.value)}>
+                <select className="select flex-1" value={effectiveSimMode} onChange={(e) => setSimMode(e.target.value)}>
                   {analysis.clashModes.map((m) => <option key={m} value={m}>{m}</option>)}
                 </select>
                 <select className="select flex-1" value={simNet} onChange={(e) => setSimNet(e.target.value as 'tcp' | 'udp')}>
