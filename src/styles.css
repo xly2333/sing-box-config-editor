@@ -271,6 +271,7 @@ body {
   .topbar { padding-left: 12px; padding-right: 12px; gap: 6px; }
   .topbar-actions { width: 100%; justify-content: flex-start; margin-left: 0; }
   .select.topbar-select { flex: 1 1 110px; max-width: none; min-width: 96px; }
+  .topbar .topbar-version { display: none; }
 }
 
 .layout-body { display: flex; flex: 1; min-height: 0; }

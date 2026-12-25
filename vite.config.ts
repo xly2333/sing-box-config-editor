@@ -25,9 +25,8 @@ export default defineConfig({
           if (id.includes('node_modules/jsonc-parser')) {
             return 'vendor-jsonc';
           }
-          if (id.includes('/src/core/')) {
-            return 'core-engine';
-          }
+          // src/core is split by Rollup along real import edges: first screen only pulls analyzer + jsonc,
+          // converters / presets / node ops ride with the lazy tabs that use them
           return undefined;
         }
       }

@@ -1,5 +1,4 @@
 import { normalizeUtf8Lf } from '../core/jsonc';
-import { convertAnyInputToNodes } from '../core/subConvert';
 import {
   ksuControlService,
   ksuDetectBox4,
@@ -271,6 +270,7 @@ export class KsuBridge implements PlatformBridge {
       for (const ln of hdrTxt.split(/\r?\n/)) {
         if (/^subscription-userinfo\s*:/i.test(ln)) uiLine = ln.slice(ln.indexOf(':') + 1).trim();
       }
+      const { convertAnyInputToNodes } = await import('../core/subConvert');
       const conv = convertAnyInputToNodes(rawBody);
       if (conv.outbounds.length === 0) return { ok: false, error: '未解析出有效节点' };
       let meta: SubscriptionMeta | null = null;

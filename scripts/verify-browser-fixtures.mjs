@@ -155,6 +155,50 @@ export async function measureVisibleLayout(page, label, extraSelectors = []) {
       }
     }
 
+    // 1c. De-slop: colour is reserved for the one primary action; tinted semantic action buttons must stay rare
+    const tinted = [...document.querySelectorAll('.btn:not(.btn-primary):not(.btn-danger-solid)')].filter((b) => {
+      if (!(b instanceof HTMLElement) || !b.offsetParent) return false;
+      const m = getComputedStyle(b).backgroundColor.match(/[\d.]+/g);
+      if (!m) return false;
+      const [r, g, bl, a = 1] = m.map(Number);
+      return a > 0.05 && Math.max(r, g, bl) - Math.min(r, g, bl) > 24;
+    });
+    if (tinted.length > 3) {
+      violations.push({
+        kind: 'deslop-tinted-buttons',
+        detail: `${tinted.length} tinted action buttons (>3): ${tinted.slice(0, 4).map((b) => b.innerText.trim()).join(' / ')} -> use neutral .btn; colour only for .btn-primary / state`
+      });
+    }
+
+    // 1d. Buttons that carry a text label must show it at every width (user cannot tell icons apart)
+    for (const b of document.querySelectorAll('.btn, .nav-btn, .subnav-pill')) {
+      if (!(b instanceof HTMLElement) || !b.offsetParent) continue;
+      if ((b.textContent || '').trim() && !(b.innerText || '').trim()) {
+        violations.push({ kind: 'button-label-hidden', detail: `label "${b.textContent.trim().slice(0, 20)}" hidden at ${window.innerWidth}px -> keep button text visible, do not collapse to icon-only` });
+      }
+    }
+
+    // 1e. Issue rows: severity icon stays on the title's first line and the fix button stays beside the title
+    for (const row of document.querySelectorAll('.issue-item > .row-between')) {
+      if (!(row instanceof HTMLElement) || !row.offsetParent || !row.firstElementChild) continue;
+      const head = row.firstElementChild;
+      const top = head.getBoundingClientRect().top;
+      const btn = row.querySelector(':scope > .btn');
+      if (btn && btn.getBoundingClientRect().top > top + 6) {
+        violations.push({ kind: 'issue-button-wrapped', detail: `fix button wrapped under "${head.textContent.trim().slice(0, 24)}" -> keep .issue-item row nowrap` });
+      }
+      const ico = head.querySelector('.issue-ico');
+      const tn = [...head.childNodes].find((n) => n.nodeType === 3 && n.textContent.trim());
+      if (ico && tn) {
+        const range = document.createRange();
+        range.selectNodeContents(tn);
+        const firstLine = range.getClientRects()[0];
+        if (firstLine && firstLine.top > ico.getBoundingClientRect().top + 6) {
+          violations.push({ kind: 'issue-icon-orphan', detail: `severity icon alone on its own line before "${tn.textContent.trim().slice(0, 24)}"` });
+        }
+      }
+    }
+
     const isVis = (el) => {
       if (!el || !(el instanceof HTMLElement)) return false;
       if (typeof el.checkVisibility === 'function') {

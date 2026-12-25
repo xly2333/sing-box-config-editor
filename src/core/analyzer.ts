@@ -1,5 +1,5 @@
 import { parseJsonc } from './jsonc';
-import { PROXY_OUTBOUND_TYPES } from './subConvert';
+import { PROXY_OUTBOUND_TYPES } from './outboundTypes';
 import {
   collectRuleConditions,
   detectLocalProxyUrl,

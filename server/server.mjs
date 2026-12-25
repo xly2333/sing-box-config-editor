@@ -1,6 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import {
   APP_VERSION, DIST_DIR, PROJECT_ROOT, atomicWrite, backupDir,
   isWindows, listWorkspaceConfigFiles, pruneBackups,
@@ -122,7 +123,10 @@ const MIME = {
   '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon'
 };
 
-function serveStatic(res, pathname) {
+const GZIP_EXT = new Set(['.html', '.js', '.mjs', '.css', '.json', '.webmanifest', '.svg']);
+const gzCache = new Map();
+
+function serveStatic(res, pathname, acceptEncoding = '') {
   let decoded = '/';
   try { decoded = decodeURIComponent(pathname || '/'); } catch {
     res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('Bad Request'); return;
@@ -143,11 +147,22 @@ function serveStatic(res, pathname) {
   }
   const ext = path.extname(filePath).toLowerCase();
   const isAsset = filePath.startsWith(path.join(distRoot, 'assets') + path.sep);
+  const st = fs.statSync(filePath);
+  const gzip = GZIP_EXT.has(ext) && st.size >= 1024 && /\bgzip\b/.test(acceptEncoding);
   res.writeHead(200, {
     'Content-Type': MIME[ext] || 'application/octet-stream',
     'Cache-Control': isAsset ? 'public, max-age=31536000, immutable' : 'no-cache',
+    'Vary': 'Accept-Encoding',
+    ...(gzip ? { 'Content-Encoding': 'gzip' } : {}),
     'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer'
   });
+  if (gzip) {
+    const key = `${filePath}|${st.mtimeMs}|${st.size}`;
+    let body = gzCache.get(key);
+    if (!body) { body = zlib.gzipSync(fs.readFileSync(filePath), { level: 9 }); gzCache.set(key, body); }
+    res.end(body);
+    return;
+  }
   const stream = fs.createReadStream(filePath);
   stream.on('error', () => { if (!res.headersSent) res.writeHead(500); res.end(); });
   stream.pipe(res);
@@ -293,7 +308,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (pathname === '/api/logs' && req.method === 'GET') return handleLogsRoute(url, res, workDir, args.boxRoot, sendJson);
     if (pathname.startsWith('/api/')) return sendJson(res, 404, { error: 'API endpoint not found' });
-    serveStatic(res, pathname);
+    serveStatic(res, pathname, String(req.headers['accept-encoding'] || ''));
   } catch (err) {
     sendJson(res, err?.statusCode || 500, { error: err?.message || String(err) });
   }

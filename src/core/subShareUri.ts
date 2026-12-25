@@ -1,8 +1,6 @@
-export const PROXY_OUTBOUND_TYPES = new Set([
-  'vless', 'vmess', 'trojan', 'shadowsocks', 'shadowsocksr',
-  'hysteria', 'hysteria2', 'tuic', 'anytls', 'wireguard',
-  'ssh', 'socks', 'http', 'shadowtls', 'tor', 'naive'
-]);
+import { PROXY_OUTBOUND_TYPES } from './outboundTypes';
+
+export { PROXY_OUTBOUND_TYPES };
 
 export function safeDecodeUri(s: string): string {
   try {

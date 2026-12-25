@@ -45,7 +45,7 @@ func (a *appState) serveStatic(w http.ResponseWriter, r *http.Request) {
 	} else {
 		w.Header().Set("Cache-Control", "no-cache")
 	}
-	_, _ = w.Write(data)
+	writeStaticBody(w, r, rel, data)
 }
 
 func detectDefaultWorkDir(explicitDir string) string {

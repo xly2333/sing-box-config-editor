@@ -9,6 +9,7 @@ npm run typecheck
 go test -v ./cmd/sb-edit
 npm run verify
 npm run build; npm run build:go; npm run verify:browser
+npm run verify:perf
 ```
 
 ## 项目防重犯规则表
@@ -20,6 +21,10 @@ npm run build; npm run build:go; npm run verify:browser
 | 交差前跑通类型、Go 单测、核心逻辑与真浏览器全流程并肉眼核对截图 | `npm run typecheck` + `go test ./cmd/sb-edit` + `npm run verify` + `npm run verify:browser` |
 | 刷新状态或保存 `tproxy.conf` 不得静默清空未保存 `config.json` 草稿 | `scripts/verify-browser.mjs`（脏草稿存活断言） |
 | 桌面端顶栏单行不遮挡侧边栏、模态框实色不透字、文字 ≥ 12px 且无溢出重叠、无渐变/毛玻璃 | `scripts/verify-browser-fixtures.mjs`（布局量测 + 自测 3 类故障 + `/de-slop` 断言） |
+| 颜色只给主操作与状态：普通动作按钮用中性 `.btn`，单页彩色动作按钮 ≤ 3（`.btn-amber` 已删） | `scripts/verify-browser-fixtures.mjs`（`deslop-tinted-buttons` 断言） |
+| 有文字的按钮任何宽度都要显示文字，不准缩成纯图标（用户看图标认不出功能） | `scripts/verify-browser-fixtures.mjs`（`button-label-hidden` 断言） |
+| 体检条目在 390px 下图标不独占一行、「一键修复」不换到标题下方 | `scripts/verify-browser-fixtures.mjs`（`issue-icon-orphan` / `issue-button-wrapped` 断言） |
+| 首屏预算：移动端（4×CPU + Fast 3G）LCP ≤ 2.5s。首屏不引入转换器/预设等重模块（用动态 `import()`）、不加串行 API（`index.html` 已提前发出 env + config 请求）、不恢复 `core-engine` 手动分包 | `npm run verify:perf` + `go test`（`TestServeStaticGzipsTextAssets`） |
 | 撤销/重做使用原子单状态对象，禁止在 `setState` 更新器内嵌套调其他 `setState` | `scripts/verify-browser.mjs`（单步 Undo/Redo 回归断言） |
 | 落盘统一无 BOM UTF-8 + 纯 LF，且 `source_*.bak` 载入主配置前须经弹窗确认 | `scripts/verify.mjs` + `cmd/sb-edit/sbedit_test.go` + `scripts/verify-browser.mjs` |
 | 禁止原生 `window.confirm/prompt`（Android WebView 会静默吞弹窗），危险确认窗禁止回车误触 | `scripts/verify-browser.mjs`（零原生弹窗 + 危险弹窗回车拦截断言） |

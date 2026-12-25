@@ -1,7 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPlatformBridge } from './adapters/bridge';
 import { analyzeConfig, parseProviderFile } from './core/analyzer';
-import { runConfigQuickFix } from './core/quickFixRunner';
 import { importExternalFile, readCompanionFiles } from './core/workspaceLoader';
 import type {
   BackupEntry,
@@ -22,6 +21,8 @@ const RulesTab = lazy(() => import('./components/RulesTab').then((m) => ({ defau
 const ProvidersTab = lazy(() => import('./components/ProvidersTab').then((m) => ({ default: m.ProvidersTab })));
 const FeaturesTab = lazy(() => import('./components/FeaturesTab').then((m) => ({ default: m.FeaturesTab })));
 const CodeTab = lazy(() => import('./components/CodeTab').then((m) => ({ default: m.CodeTab })));
+// One-click fixes pull in all presets; keep them off the first screen and warm them after load
+const loadQuickFix = () => import('./core/quickFixRunner');
 
 const ACCENTS: AccentId[] = ['default', 'blue', 'sage', 'amber'];
 
@@ -98,6 +99,10 @@ export const App: React.FC = () => {
   const loadWorkspace = useCallback(async (b: PlatformBridge, silent = false, targetFile?: string) => {
     if (!silent) setLoading(true);
     try {
+      const desired = targetFile || activeConfigRef.current || 'config.json';
+      // Read the likely config in parallel with env discovery instead of after it
+      const earlyRead = b.readFile(desired).then((r) => r.content);
+      earlyRead.catch(() => undefined);
       const envInfo = await b.getEnv();
       setEnv(envInfo);
       setImportedBox4(null);
@@ -105,17 +110,21 @@ export const App: React.FC = () => {
         ? envInfo.configFiles
         : (await b.listConfigFiles?.().catch(() => ['config.json'])) || ['config.json'];
       setConfigFiles(discovered);
-      const desired = targetFile || activeConfigRef.current || 'config.json';
       const chosen = discovered.includes(desired) ? desired : (discovered[0] || 'config.json');
       setActiveConfigFile(chosen);
       let cfgText = '';
-      try { cfgText = (await b.readFile(chosen)).content; }
+      try { cfgText = chosen === desired ? await earlyRead : (await b.readFile(chosen)).content; }
       catch (e: any) { notify(`未读取到 ${chosen}：${e?.message || e}`, false); }
       setSavedConfig(cfgText);
       resetHistory(cfgText);
       setCheckResult(null);
-      await applyCompanionFiles(b, cfgText, envInfo.box4);
-      setBackups(await b.listBackups().catch(() => []));
+      // Overview only needs the config itself; show it now and let rule-set / provider files and backups stream in
+      if (!silent) setLoading(false);
+      const [, backupList] = await Promise.all([
+        applyCompanionFiles(b, cfgText, envInfo.box4),
+        b.listBackups().catch(() => [] as BackupEntry[])
+      ]);
+      setBackups(backupList);
     } catch (e: any) {
       notify(`加载工作区失败：${e?.message || e}`, false);
     } finally {
@@ -145,7 +154,7 @@ export const App: React.FC = () => {
       if (!alive) return;
       bridgeRef.current = b;
       setBridge(b);
-      void loadWorkspace(b, false, 'config.json');
+      void loadWorkspace(b, false, 'config.json').then(() => { void loadQuickFix(); });
     });
     return () => { alive = false; };
   }, [loadWorkspace]);
@@ -274,6 +283,7 @@ export const App: React.FC = () => {
       }
       return;
     }
+    const { runConfigQuickFix } = await loadQuickFix();
     const res = runConfigQuickFix(rawConfig, fix, activeBox4);
     if (!res.changed) { notify('当前配置无需修改或未匹配目标项', false); return; }
     updateConfig(res.next);

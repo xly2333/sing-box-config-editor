@@ -79,7 +79,7 @@ export const TailscaleCard: React.FC<Props> = ({ bridge, workDir, activeBox4, ra
         <div className="issue-item issue-warning">
           <div className="row-between">
             <strong>检测到 {cgnatFileName} 绕过 100.0.0.0/8（会吞掉 Tailscale 100.64.0.0/10）</strong>
-            <button className="btn btn-sm btn-amber" disabled={fixBusy} onClick={fixCgnat}>{fixBusy ? '修复中…' : '一键拆分放行'}</button>
+            <button className="btn btn-sm" disabled={fixBusy} onClick={fixCgnat}>{fixBusy ? '修复中…' : '一键拆分放行'}</button>
           </div>
           <div className="muted">自动备份 {cgnatFileName} 并将 100.0.0.0/8 拆分为 100.0.0.0/10 + 100.128.0.0/9。</div>
         </div>

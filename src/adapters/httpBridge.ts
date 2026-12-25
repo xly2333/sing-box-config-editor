@@ -36,8 +36,17 @@ async function reqJsonSafe<T extends { ok?: boolean; error?: string }>(url: stri
 
 export class HttpBridge implements PlatformBridge {
   readonly kind = 'http' as const;
+  private primedEnv: EnvInfo | null;
+  private primedRead: { rel: string; pending: Promise<any> } | null;
+
+  constructor(primedEnv?: EnvInfo, primedRead?: { rel: string; pending: Promise<any> }) {
+    this.primedEnv = primedEnv ?? null;
+    this.primedRead = primedRead ?? null;
+  }
 
   async getEnv(): Promise<EnvInfo> {
+    const primed = this.primedEnv;
+    if (primed) { this.primedEnv = null; return primed; }
     return reqJson<EnvInfo>('/api/env');
   }
 
@@ -60,6 +69,12 @@ export class HttpBridge implements PlatformBridge {
   }
 
   async readFile(rel: string): Promise<{ content: string; bytes: number; mtime: number }> {
+    const primed = this.primedRead;
+    if (primed && primed.rel === rel) {
+      this.primedRead = null;
+      const hit = await primed.pending;
+      if (hit && typeof hit.content === 'string') return hit;
+    }
     return reqJson(`/api/fs/read?rel=${encodeURIComponent(rel)}`);
   }
 

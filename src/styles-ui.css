@@ -171,6 +171,7 @@
 
 .btn-primary .muted { color: inherit; opacity: 0.78; }
 
+/* State-only tint (e.g. installed preset); never for plain actions */
 .btn-emerald {
   background: var(--emerald-bg);
   border-color: transparent;
@@ -206,17 +207,6 @@
 .btn-danger-solid:hover:not(:disabled) {
   background: var(--rose-solid-hover);
   border-color: transparent;
-}
-
-.btn-amber {
-  background: var(--amber-bg);
-  border-color: transparent;
-  color: var(--amber);
-}
-
-.btn-amber:hover:not(:disabled) {
-  background: var(--amber-bg);
-  border-color: var(--amber);
 }
 
 .input, .select, .textarea {
@@ -304,9 +294,10 @@
 .field { display: flex; flex-direction: column; gap: 4px; }
 .field label { font-size: var(--fs-xs); color: var(--text-muted); font-weight: 500; }
 
+/* Flat inner blocks: tint only, no outline (cards stay one level deep) */
 .stat-box, .sub-card {
   background: var(--bg-input);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   padding: 9px 12px;
   display: flex;
@@ -324,17 +315,18 @@
   gap: 8px;
   padding: 7px 11px;
   background: var(--bg-input);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   flex-wrap: wrap;
 }
 
 .rule-row:hover { border-color: var(--border-strong); }
 
+/* Single status signal: the left bar; no extra outline or severity pill */
 .issue-item {
   padding: 9px 12px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-left: 3px solid var(--border);
   background: var(--bg-input);
   display: flex;
@@ -345,6 +337,16 @@
 .issue-error { border-left-color: var(--rose); }
 .issue-warning { border-left-color: var(--amber); }
 .issue-info { border-left-color: var(--info); }
+.issue-error .issue-ico { color: var(--rose); }
+.issue-warning .issue-ico { color: var(--amber); }
+.issue-info .issue-ico { color: var(--info); }
+
+/* Keep icon beside the title and the fix button beside the text block, even at 390px */
+.issue-item > .row-between { flex-wrap: nowrap; align-items: flex-start; }
+.issue-item > .row-between > :first-child { flex: 1; min-width: 0; }
+.issue-item > .row-between > .btn { flex-shrink: 0; }
+.issue-title { flex-wrap: nowrap; align-items: flex-start; }
+.issue-title .issue-ico { margin-top: 0.2em; }
 
 .segmented {
   display: inline-flex;

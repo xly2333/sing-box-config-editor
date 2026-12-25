@@ -147,7 +147,7 @@ export const ProvidersSourceCard: React.FC<Props> = ({
                 <div className="row">
                   <span className="muted mono">{p.path}</span>
                   {p.type === 'remote' && bridge?.fetchSubscription && (
-                    <button className="btn btn-emerald btn-xs" disabled={fetchingTag === p.tag} onClick={() => void onFetchSub(p)}>
+                    <button className="btn btn-xs" disabled={fetchingTag === p.tag} onClick={() => void onFetchSub(p)}>
                       {fetchingTag === p.tag ? '拉取中…' : '立即更新'}
                     </button>
                   )}

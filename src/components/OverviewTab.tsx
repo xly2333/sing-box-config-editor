@@ -183,7 +183,7 @@ export const OverviewTab: React.FC<Props> = ({
         )}
 
         <div className="row">
-          <button className="btn btn-emerald" disabled={svcBusy || env?.adapter === 'offline'} onClick={() => void runService('start')}>
+          <button className="btn" disabled={svcBusy || env?.adapter === 'offline'} onClick={() => void runService('start')}>
             <Play className="ico-sm" strokeWidth={1.75} />
             启动服务
           </button>
@@ -195,7 +195,7 @@ export const OverviewTab: React.FC<Props> = ({
             <Square className="ico-sm" strokeWidth={1.75} />
             停止服务
           </button>
-          <button className="btn btn-amber" disabled={svcBusy || env?.adapter === 'offline'} onClick={() => void runService('recover')} title="撤回透明代理/NRPT规则并停止内核，立即恢复直连网络">
+          <button className="btn" disabled={svcBusy || env?.adapter === 'offline'} onClick={() => void runService('recover')} title="撤回透明代理/NRPT规则并停止内核，立即恢复直连网络">
             <LifeBuoy className="ico-sm" strokeWidth={1.75} />
             紧急恢复网络
           </button>
@@ -256,15 +256,16 @@ export const OverviewTab: React.FC<Props> = ({
           analysis.issues.map((issue) => (
             <div key={issue.id} className={`issue-item issue-${issue.severity}`}>
               <div className="row-between">
-                <strong className="row">
-                  <span className={`badge ${issue.severity === 'error' ? 'badge-rose' : issue.severity === 'warning' ? 'badge-amber' : 'badge-sky'}`}>
-                    {issue.severity === 'error' ? <AlertCircle className="ico-sm" strokeWidth={1.75} /> : issue.severity === 'warning' ? <AlertTriangle className="ico-sm" strokeWidth={1.75} /> : <Info className="ico-sm" strokeWidth={1.75} />}
-                    {issue.severity === 'error' ? '错误' : issue.severity === 'warning' ? '警告' : '提示'}
-                  </span>
+                <strong className="row issue-title">
+                  {issue.severity === 'error'
+                    ? <AlertCircle className="ico-sm issue-ico" strokeWidth={1.75} aria-label="错误" />
+                    : issue.severity === 'warning'
+                      ? <AlertTriangle className="ico-sm issue-ico" strokeWidth={1.75} aria-label="警告" />
+                      : <Info className="ico-sm issue-ico" strokeWidth={1.75} aria-label="提示" />}
                   {issue.title}
                 </strong>
                 {issue.fixable && (
-                  <button className="btn btn-sm btn-amber" onClick={() => onQuickFix(issue.fixable!)}>
+                  <button className="btn btn-sm" onClick={() => onQuickFix(issue.fixable!)}>
                     <Wrench className="ico-sm" strokeWidth={1.75} />
                     一键修复
                   </button>
@@ -309,9 +310,7 @@ export const OverviewTab: React.FC<Props> = ({
                 : logs.content) || '（无匹配日志）'}
             </div>
           </>
-        ) : (
-          <div className="muted">点击右上角「加载日志」查看最近 160 行运行输出。</div>
-        )}
+        ) : null}
       </div>
     </>
   );

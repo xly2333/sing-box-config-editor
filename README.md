@@ -10,7 +10,9 @@
 - `http://127.0.0.1:9999` — sing-box 原生 API 面板
 - `http://127.0.0.1:9099` — **`sb-edit` 配置修改器**（支持 PWA「添加到主屏幕」作为独立全屏 App）
 
-## 核心特性（`v1.7.3`）
+## 核心特性（`v1.7.4`）
+
+- **去 AI 味极简收口与首屏 LCP 性能提速（v1.7.4）**：卡内块去描边留底色、普通动作按钮收敛为中性色（颜色专留主按钮/危险确认/状态）、体检条目去重复徽章并收紧移动端单行对齐，同时保留全部按钮文字说明；`index.html` 预热并发拉取 `/api/env` 与 `config.json`、总览优先首屏渲染、按需懒加载转换/预设模块并启用 Go/Node 静态资源 gzip 压缩（模拟移动 4×CPU + Fast 3G 首屏 LCP 从 7.65s 降至 2.27s），新增 `npm run verify:perf` 与多项布局防回归断言。
 
 - **原生面板 + Zashboard 融合视觉与 Lucide 图标体系（v1.7.3）**：对齐 sing-box 原生面板（`:9999`）中性暖灰表面（`#181818 / #1e1e1e / #292929` 与浅色 `#f0f0f0 / #fafafa / #ffffff`）、低饱和莫兰迪语义色、柔和圆角及黑白单色默认主强调，顶栏新增 4 套 Accent 强调色循环切换（单色 / 海蓝 / 鼠尾草 / 琥珀）；融合 Zashboard 紧凑信息密度、凹槽浮起分段滑块与移动端底部 Dock，全站接入 `lucide-react`（1.75px 线性图标）。
 
@@ -44,14 +46,14 @@
 
 | 发行包 | 适用平台 | 说明 |
 | :--- | :--- | :--- |
-| `sb-edit-android-arm64-v1.7.3.zip` | **Android Root（box4 / KernelSU / Magisk / APatch）** | **推荐**：单文件 Go 二进制（免刷模块、免重启），含 `ctl.sh` 与 `install.sh` 一键安装并配置开机自启 |
-| `sing-box-edit-windows-amd64-v1.7.3.exe` | **Windows 桌面端（64 位）** | **推荐**：单文件零依赖（无需 Node.js），双击无黑窗自动打开 `http://127.0.0.1:9099` |
-| `sing-box-edit-ksu-v1.7.3.zip` | Android KernelSU / APatch / Magisk (WebUI-X) | 纯静态 WebUI 模块，零后台进程 |
-| `sing-box-edit-portable-v1.7.3.zip` | Linux / macOS / Node.js 桌面 | 便携版（需 Node.js 18+） |
-| `sing-box-edit-web-static-v1.7.3.zip` | 任意浏览器 / 静态托管 | 纯离线静态页面，支持导入/转换各类配置与 `box.zip` |
+| `sb-edit-android-arm64-v1.7.4.zip` | **Android Root（box4 / KernelSU / Magisk / APatch）** | **推荐**：单文件 Go 二进制（免刷模块、免重启），含 `ctl.sh` 与 `install.sh` 一键安装并配置开机自启 |
+| `sing-box-edit-windows-amd64-v1.7.4.exe` | **Windows 桌面端（64 位）** | **推荐**：单文件零依赖（无需 Node.js），双击无黑窗自动打开 `http://127.0.0.1:9099` |
+| `sing-box-edit-ksu-v1.7.4.zip` | Android KernelSU / APatch / Magisk (WebUI-X) | 纯静态 WebUI 模块，零后台进程 |
+| `sing-box-edit-portable-v1.7.4.zip` | Linux / macOS / Node.js 桌面 | 便携版（需 Node.js 18+） |
+| `sing-box-edit-web-static-v1.7.4.zip` | 任意浏览器 / 静态托管 | 纯离线静态页面，支持导入/转换各类配置与 `box.zip` |
 
 ### Android Root 免模块一键安装
-1. 解压 `sb-edit-android-arm64-v1.7.3.zip` 到手机任意目录（如 `/sdcard/Download/sb-edit`）；
+1. 解压 `sb-edit-android-arm64-v1.7.4.zip` 到手机任意目录（如 `/sdcard/Download/sb-edit`）；
 2. 在 Root 终端执行：
    ```sh
    su -c 'sh /sdcard/Download/sb-edit/install.sh'
@@ -59,7 +61,7 @@
 3. 手机浏览器直接打开 **`http://127.0.0.1:9099`**。
 
 ### Windows 桌面使用
-- 将 `sing-box-edit-windows-amd64-v1.7.3.exe` 放进你的 `sing-box` 目录，双击即可无黑窗启动并打开 `http://127.0.0.1:9099`。
+- 将 `sing-box-edit-windows-amd64-v1.7.4.exe` 放进你的 `sing-box` 目录，双击即可无黑窗启动并打开 `http://127.0.0.1:9099`。
 
 ---
 

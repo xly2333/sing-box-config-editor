@@ -117,7 +117,7 @@ export const NodeToolkitBar: React.FC<Props> = ({
               <button type="button" className="btn btn-xs" onClick={() => void handleExport(true)}>
                 导出 Base64
               </button>
-              <button type="button" className="btn btn-xs btn-amber" onClick={() => setShowBatch((v) => !v)}>
+              <button type="button" className="btn btn-xs" onClick={() => setShowBatch((v) => !v)}>
                 {showBatch ? '收起高级算子' : 'Sub-Store 批量算子'}
               </button>
             </>

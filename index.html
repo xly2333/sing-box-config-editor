@@ -11,6 +11,18 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" type="image/svg+xml" href="./icon.svg" />
     <title>sing-box 配置修改器</title>
+    <script>
+      // Start the env probe and default config read while the app bundle downloads (HTTP backends only; KSU uses its own bridge)
+      (function () {
+        if ((window.ksu && typeof window.ksu.exec === 'function') || location.protocol.indexOf('http') !== 0) return;
+        var j = function (r) { return r.ok ? r.json() : null; };
+        var none = function () { return null; };
+        window.__sbEarly = {
+          env: fetch('/api/env').then(j).catch(none),
+          cfg: fetch('/api/fs/read?rel=config.json').then(j).catch(none)
+        };
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

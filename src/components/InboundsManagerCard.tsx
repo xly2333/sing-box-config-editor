@@ -125,7 +125,7 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
       <div className="row">
         {activeBox4 && (
           <button
-            className="btn btn-sm btn-emerald"
+            className="btn btn-sm"
             onClick={() => { onUpdateConfig(syncBox4Inbound(rawConfig, activeBox4)); onNotify('已按 box4 配置自动对齐入站与端口'); }}
           >
             按 box4 对齐 ({activeBox4.proxyMethod})
@@ -288,7 +288,7 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
                           }}
                         />
                         {analysis.expandedRuleSets.some((r) => r.tag === 'cnip') && !parseCsvList(String(ebpfBypassRs)).includes('cnip') && (
-                          <button type="button" className="btn btn-xs btn-emerald" onClick={() => setInb(idx, ['local', 'bypass_rule_set'], [...parseCsvList(String(ebpfBypassRs)), 'cnip'])}>
+                          <button type="button" className="btn btn-xs" onClick={() => setInb(idx, ['local', 'bypass_rule_set'], [...parseCsvList(String(ebpfBypassRs)), 'cnip'])}>
                             + cnip
                           </button>
                         )}

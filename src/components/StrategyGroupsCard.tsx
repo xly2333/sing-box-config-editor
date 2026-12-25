@@ -183,7 +183,7 @@ export const StrategyGroupsCard: React.FC<Props> = ({
         </h2>
         <div className="row">
           {outbounds.some((o) => o?.type === 'urltest' && o?.include) && (
-            <button className="btn btn-sm btn-amber" onClick={handleConvertAllRegionalManual} title="保留全局自动测速组，将所有带地区过滤的测速组转为手动 selector 并关闭订阅后台测速">
+            <button className="btn btn-sm" onClick={handleConvertAllRegionalManual} title="保留全局自动测速组，将所有带地区过滤的测速组转为手动 selector 并关闭订阅后台测速">
               地区组一键改手动（省流）
             </button>
           )}

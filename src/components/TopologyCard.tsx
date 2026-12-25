@@ -125,7 +125,7 @@ export const TopologyCard: React.FC<Props> = ({ analysis, onNavigate }) => {
             <div className="chip-list">
               {items.length > 0 ? (
                 items.map((it, idx) => (
-                  <span key={idx} className="badge badge-muted mono">
+                  <span key={idx} className="badge badge-muted">
                     {it}
                   </span>
                 ))

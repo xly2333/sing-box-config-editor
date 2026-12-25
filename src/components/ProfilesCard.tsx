@@ -104,7 +104,7 @@ export const ProfilesCard: React.FC<Props> = ({ bridge, workDir, activeConfigFil
             <div key={p.name} className="sub-card">
               <div className="row-between"><strong>{p.name}</strong><span className="muted mono">{(p.bytes / 1024).toFixed(1)} KB</span></div>
               <div className="row">
-                <button className="btn btn-emerald btn-xs" disabled={busy} onClick={() => void activate(p.name)}>
+                <button className="btn btn-xs" disabled={busy} onClick={() => void activate(p.name)}>
                   <Check className="ico-sm" strokeWidth={1.75} />
                   切换生效
                 </button>

@@ -63,7 +63,7 @@ export const AppHeader: React.FC<Props> = ({
           <Box className="ico" strokeWidth={1.9} />
         </span>
         <span className="topbar-title">{lang === 'en' ? 'sing-box Config Editor' : 'sing-box 配置修改器'}</span>
-        <span className="badge badge-muted mono">{__APP_VERSION__}</span>
+        <span className="badge badge-muted mono topbar-version">{__APP_VERSION__}</span>
         <span className={`badge ${envBadgeCls}`}>{envLabel}</span>
       </div>
       <div className="topbar-actions">

@@ -1,7 +1,9 @@
 import { analyzeConfig, parseProviderFile } from './analyzer';
 import { parseJsonc } from './jsonc';
-import { convertExternalConfigToSingBox, extractZipWorkspace } from './subConvert';
 import type { Box4ConfigInfo, ParsedProviderFile, PlatformBridge } from './types';
+
+// Converters / zip reader are only needed on import, so they load on demand
+const loadConverters = () => import('./subConvert');
 
 export async function readCompanionFiles(
   b: PlatformBridge,
@@ -12,8 +14,7 @@ export async function readCompanionFiles(
   if (!cfgText) return { localRuleSets: {}, providerFiles: {} };
   const ana = analyzeConfig(cfgText, b4);
   const localMap: Record<string, any> = {};
-  await Promise.all(
-    ana.expandedRuleSets
+  const localJobs = ana.expandedRuleSets
       .filter((rs) => rs.type === 'local' && rs.format === 'source' && rs.path)
       .map(async (rs) => {
         const rel = rs.path!.replace(/^\.\//, '');
@@ -26,14 +27,15 @@ export async function readCompanionFiles(
         } catch {
           localMap[rs.tag] = { version: 1, rules: [] };
         }
-      })
-  );
+      });
 
   const pKey = ana.providerFieldKey;
   const provList: any[] = Array.isArray(ana.parsed?.[pKey]) ? ana.parsed[pKey] : [];
   const provMap: Record<string, ParsedProviderFile> = {};
-  await Promise.all(
-    provList.map(async (p) => {
+  // Rule sets and providers are independent: fetch them in one parallel batch
+  await Promise.all([
+    ...localJobs,
+    ...provList.map(async (p) => {
       if (!p?.tag || !p?.path) return;
       const rel = String(p.path).replace(/^\.\//, '');
       try {
@@ -45,7 +47,7 @@ export async function readCompanionFiles(
         provMap[p.tag] = { meta: null, nodes: [] };
       }
     })
-  );
+  ]);
 
   return { localRuleSets: localMap, providerFiles: provMap };
 }
@@ -62,6 +64,7 @@ export async function importExternalFile(
   }
 ): Promise<void> {
   try {
+    const { convertExternalConfigToSingBox, extractZipWorkspace } = await loadConverters();
     if (file.name.toLowerCase().endsWith('.zip')) {
       const buf = await file.arrayBuffer();
       const bundle = await extractZipWorkspace(buf);

@@ -267,7 +267,7 @@ export const FeaturesTab: React.FC<Props> = ({
               </h2>
               {!analysis.antiCheatSafe && (
                 <button
-                  className="btn btn-sm btn-amber"
+                  className="btn btn-sm"
                   onClick={() => { onUpdateConfig(applyAntiCheatShield(rawConfig)); onNotify('已锁定 strict_route=false 与 find_process=false'); }}
                 >
                   一键开启保护

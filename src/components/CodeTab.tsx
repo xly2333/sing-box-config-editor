@@ -161,7 +161,6 @@ export const CodeTab: React.FC<Props> = ({
             ) : (
               <span className="badge badge-rose">{analysis.syntaxErrors.length} 处语法错误</span>
             )}
-            {isDirty && <span className="badge badge-amber">有未保存修改</span>}
           </div>
           <div className="segmented">
             <button className={view === 'edit' ? 'active' : ''} onClick={() => setView('edit')}>
@@ -185,9 +184,9 @@ export const CodeTab: React.FC<Props> = ({
               <RotateCcw className="ico-sm" strokeWidth={1.75} />
               撤销未保存改动
             </button>
-            <button className="btn btn-sm" onClick={() => fileInputRef.current?.click()}>
+            <button className="btn btn-sm" title="支持 sing-box JSONC / Clash / Xray / SIP008 / Base64 / 分享链接 / box.zip" onClick={() => fileInputRef.current?.click()}>
               <Upload className="ico-sm" strokeWidth={1.75} />
-              导入配置 / Clash / Xray / box.zip
+              导入配置
             </button>
             <button className="btn btn-sm" onClick={handleExport}>
               <Download className="ico-sm" strokeWidth={1.75} />
@@ -252,7 +251,7 @@ export const CodeTab: React.FC<Props> = ({
             {analysis.syntaxErrors.map((e, i) => (
               <div key={i} className="row-between">
                 <span className="mono">第 {e.line} 行 第 {e.col} 列：{e.message}</span>
-                <button className="btn btn-xs btn-amber" onClick={() => jumpToLine(e.line)}>点击定位</button>
+                <button className="btn btn-xs" onClick={() => jumpToLine(e.line)}>点击定位</button>
               </div>
             ))}
           </div>
@@ -335,7 +334,7 @@ export const CodeTab: React.FC<Props> = ({
                         {isCompanion ? '伴生规则备份' : '主配置备份'}
                       </span>
                     </div>
-                    <button className="btn btn-sm btn-amber" onClick={() => void onRestoreBackup(b.name)}>载入草稿</button>
+                    <button className="btn btn-sm" onClick={() => void onRestoreBackup(b.name)}>载入草稿</button>
                   </div>
                   <span className="muted">{(b.bytes / 1024).toFixed(1)} KB</span>
                 </div>
