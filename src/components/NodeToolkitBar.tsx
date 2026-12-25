@@ -1,3 +1,4 @@
+import { Plus } from 'lucide-react';
 import React, { useState } from 'react';
 import {
   applyBatchNodeOperator,
@@ -81,13 +82,13 @@ export const NodeToolkitBar: React.FC<Props> = ({
           </select>
           <button
             type="button"
-            className="btn btn-xs btn-primary"
+            className="btn btn-xs"
             onClick={() => {
               const hit = NODE_PROTOCOL_TEMPLATES.find((t) => t.id === tplId) || NODE_PROTOCOL_TEMPLATES[0];
               onCreateTemplateNode(hit.create());
             }}
           >
-            + 按协议模板新建
+            <Plus className="ico-sm" strokeWidth={1.75} />按协议模板新建
           </button>
         </div>
 

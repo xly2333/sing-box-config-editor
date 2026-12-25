@@ -1,3 +1,4 @@
+import { Plus } from 'lucide-react';
 import React, { useMemo, useState } from 'react';
 import { filterNodesByPattern } from '../core/analyzer';
 import {
@@ -190,15 +191,16 @@ export const StrategyGroupsCard: React.FC<Props> = ({
           <button className="btn btn-sm" onClick={() => handleAutoGenCountryGroups('selector')} title="扫描节点池自动补齐缺失的国家/地区手动策略组">
             自动生成国家手动组
           </button>
-          <button className="btn btn-primary btn-sm" onClick={onOpenAddGroup}>+ 新建策略组</button>
+          <button className="btn btn-sm" onClick={onOpenAddGroup}><Plus className="ico-sm" strokeWidth={1.75} />新建策略组</button>
         </div>
       </div>
 
-      <div className="chip-list">
+      <div className="segmented" role="group" aria-label="策略组">
         {groupOutbounds.map(({ o, idx }) => (
           <button
             key={o.tag}
-            className={`btn btn-sm ${idx === activeGroupIdx ? 'btn-primary' : ''}`}
+            aria-pressed={idx === activeGroupIdx}
+            className={idx === activeGroupIdx ? 'active' : ''}
             onClick={() => { setSelectedGroupIdx(idx); setChildToAdd(''); }}
           >
             {o.tag} <span className="muted">({o.type})</span>
@@ -352,7 +354,7 @@ export const StrategyGroupsCard: React.FC<Props> = ({
                   {availableChildrenToAdd.map((c) => <option key={c} value={c}>{c}</option>)}
                 </select>
                 <button
-                  className="btn btn-xs btn-primary"
+                  className="btn btn-xs"
                   disabled={!effectiveChildToAdd}
                   onClick={() => {
                     if (effectiveChildToAdd) {
@@ -361,7 +363,7 @@ export const StrategyGroupsCard: React.FC<Props> = ({
                     }
                   }}
                 >
-                  + 加入
+                  <Plus className="ico-sm" strokeWidth={1.75} />加入
                 </button>
               </div>
             )}

@@ -1,3 +1,4 @@
+import { Plus } from 'lucide-react';
 import React from 'react';
 import { isGroupUsingProvider, removeProviderFromConfig, setProviderGroupBinding } from '../core/configOps';
 import { patchJsonc } from '../core/jsonc';
@@ -114,7 +115,7 @@ export const ProvidersSourceCard: React.FC<Props> = ({
               )}
             </>
           )}
-          <button className="btn btn-primary btn-sm" onClick={onOpenAddProv}>+ 添加订阅</button>
+          <button className="btn btn-sm" onClick={onOpenAddProv}><Plus className="ico-sm" strokeWidth={1.75} />添加订阅</button>
         </div>
       </div>
 

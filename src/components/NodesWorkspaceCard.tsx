@@ -1,3 +1,4 @@
+import { Plus } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
 import { addInlineNodesToConfig, batchUpdateInlineNodesInConfig, removeInlineNodeFromConfig, updateInlineNodeInConfig } from '../core/configOps';
 import { convertAnyInputToNodes } from '../core/subConvert';
@@ -204,8 +205,8 @@ export const NodesWorkspaceCard: React.FC<Props> = ({
                   onChange={(e) => setInlineFilter(e.target.value)}
                 />
               )}
-              <button className="btn btn-primary btn-sm" disabled={fetchingInline} onClick={onOpenAddProv}>
-                {fetchingInline ? '拉取中…' : '+ 从远程订阅拉取'}
+              <button className="btn btn-sm" disabled={fetchingInline} onClick={onOpenAddProv}>
+                {!fetchingInline && <Plus className="ico-sm" strokeWidth={1.75} />}{fetchingInline ? '拉取中…' : '从远程订阅拉取'}
               </button>
             </div>
           </div>

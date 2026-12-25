@@ -1,3 +1,4 @@
+import { Plus } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { insertJsoncArrayItem, patchJsonc, removeJsoncArrayItem } from '../core/jsonc';
 import { switchPlatformInbounds, syncBox4Inbound } from '../core/presets';
@@ -115,7 +116,7 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
           <select className="select mono" style={{ width: 118, padding: '4px 8px' }} value={newType} onChange={(e) => setNewType(e.target.value)}>
             {INBOUND_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
           </select>
-          <button className="btn btn-sm btn-primary" onClick={handleAddInbound}>+ 新增入站</button>
+          <button className="btn btn-sm" onClick={handleAddInbound}><Plus className="ico-sm" strokeWidth={1.75} />新增入站</button>
         </div>
       </div>
 

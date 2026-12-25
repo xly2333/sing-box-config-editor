@@ -22,6 +22,9 @@ npm run verify:perf
 | 刷新状态或保存 `tproxy.conf` 不得静默清空未保存 `config.json` 草稿 | `scripts/verify-browser.mjs`（脏草稿存活断言） |
 | 桌面端顶栏单行不遮挡侧边栏、模态框实色不透字、文字 ≥ 12px 且无溢出重叠、无渐变/毛玻璃 | `scripts/verify-browser-fixtures.mjs`（布局量测 + 自测 3 类故障 + `/de-slop` 断言） |
 | 颜色只给主操作与状态：普通动作按钮用中性 `.btn`，单页彩色动作按钮 ≤ 3（`.btn-amber` 已删） | `scripts/verify-browser-fixtures.mjs`（`deslop-tinted-buttons` 断言） |
+| 每屏只留一个页面级 `.btn-primary`（顶栏保存与弹窗确认除外）；「新增/添加」类按钮用中性 `.btn`；选中态用 `.segmented .active` | `scripts/verify-browser-deslop.mjs`（`deslop-primary-crowd`，含自测） |
+| 按钮里不用 `+` / `✓` / `▸` 文字符号冒充图标，改用 Lucide `Plus` / `Check` / `ChevronRight` | `scripts/verify-browser-deslop.mjs`（`deslop-glyph-icon`，含自测） |
+| 体检条目按 错误 → 警告 → 提示 排序，超 5 条折叠 | `scripts/verify-browser-deslop.mjs`（`issue-order`）+ `verify-browser.mjs`（折叠/展开断言） |
 | 有文字的按钮任何宽度都要显示文字，不准缩成纯图标（用户看图标认不出功能） | `scripts/verify-browser-fixtures.mjs`（`button-label-hidden` 断言） |
 | 体检条目在 390px 下图标不独占一行、「一键修复」不换到标题下方 | `scripts/verify-browser-fixtures.mjs`（`issue-icon-orphan` / `issue-button-wrapped` 断言） |
 | 首屏预算：移动端（4×CPU + Fast 3G）LCP ≤ 2.5s。首屏不引入转换器/预设等重模块（用动态 `import()`）、不加串行 API（`index.html` 已提前发出 env + config 请求）、不恢复 `core-engine` 手动分包 | `npm run verify:perf` + `go test`（`TestServeStaticGzipsTextAssets`） |

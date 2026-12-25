@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { measureDeslop, runDeslopSelfTest } from './verify-browser-deslop.mjs';
 
 export const SAMPLE_CONFIG = `{
   "log": { "level": "error", "timestamp": true },
@@ -364,6 +365,7 @@ export async function runMeasurementSelfTest(page) {
     throw new Error(`Layout measurement self-test FAILED to detect all 3 faults! Detected: ${Array.from(kinds).join(', ')}`);
   }
   console.log(`[self-test] Layout measurement detected all 3 injected faults (${Array.from(kinds).join(', ')}) over ${faulted.measuredCount} elements: PASS`);
+  await runDeslopSelfTest(page);
 }
 
 export function attachPageMonitors(page, state) {
@@ -386,6 +388,7 @@ export async function snapAndMeasure(page, shotDir, filename, label, state) {
   await page.screenshot({ path: path.join(shotDir, filename), fullPage: true });
   state.shots.push(filename);
   const m = await measureVisibleLayout(page, label);
+  m.violations.push(...(await measureDeslop(page)));
   if (m.violations.length > 0) {
     state.addFinding(`[LAYOUT:${label}] ${m.violations.length} violation(s): ${JSON.stringify(m.violations.slice(0, 4))}`);
   }

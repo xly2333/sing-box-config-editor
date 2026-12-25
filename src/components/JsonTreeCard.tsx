@@ -1,3 +1,4 @@
+import { ChevronDown, ChevronRight, Plus } from 'lucide-react';
 import React, { useMemo, useState } from 'react';
 import { insertJsoncArrayItem, patchJsonc, removeJsoncArrayItem } from '../core/jsonc';
 
@@ -138,7 +139,7 @@ export const JsonTreeCard: React.FC<Props> = ({ rawConfig, parsed, onUpdateConfi
                 onChange={(e) => onUpdateConfig(patchJsonc(rawConfig, path, e.target.value))}
               />
             )}
-            <button className="btn btn-xs" title="删除此字段" onClick={handleDeleteSelf}>删</button>
+            <button className="btn btn-xs" title="删除此字段" onClick={handleDeleteSelf}>删除</button>
           </div>
         </div>
       );
@@ -157,7 +158,7 @@ export const JsonTreeCard: React.FC<Props> = ({ rawConfig, parsed, onUpdateConfi
             style={{ fontWeight: 500 }}
             onClick={() => toggleOpen(pathKey)}
           >
-            {isOpen ? '▾' : '▸'} {path.length === 0 ? <><span className="mono">$</span> (顶层配置根对象)</> : `${parentIsArray ? `[${label}]` : label}${tagHint}`}{' '}
+            {isOpen ? <ChevronDown className="ico-sm" strokeWidth={1.75} /> : <ChevronRight className="ico-sm" strokeWidth={1.75} />}{path.length === 0 ? <><span className="mono">$</span> (顶层配置根对象)</> : `${parentIsArray ? `[${label}]` : label}${tagHint}`}{' '}
             <span className="muted mono">{isArr ? `[${entriesCount}]` : `{${entriesCount}}`}</span>
           </button>
           <div className="row">
@@ -169,10 +170,10 @@ export const JsonTreeCard: React.FC<Props> = ({ rawConfig, parsed, onUpdateConfi
                 setAddingAt(addingAt === pathKey ? null : pathKey);
               }}
             >
-              {isArr ? '+ 追加项' : '+ 新增键'}
+              <Plus className="ico-sm" strokeWidth={1.75} />{isArr ? '追加项' : '新增键'}
             </button>
             {path.length > 0 && (
-              <button type="button" className="btn btn-xs btn-rose" onClick={handleDeleteSelf}>删</button>
+              <button type="button" className="btn btn-xs btn-rose" onClick={handleDeleteSelf}>删除</button>
             )}
           </div>
         </div>
@@ -222,7 +223,7 @@ export const JsonTreeCard: React.FC<Props> = ({ rawConfig, parsed, onUpdateConfi
                   onChange={(e) => setNewValStr(e.target.value)}
                 />
               ) : null}
-              <button className="btn btn-xs btn-primary" onClick={() => commitAdd(path, isArr, isArr ? val.length : 0)}>写入</button>
+              <button className="btn btn-xs" onClick={() => commitAdd(path, isArr, isArr ? val.length : 0)}>写入</button>
               <button className="btn btn-xs" onClick={() => setAddingAt(null)}>取消</button>
             </div>
           </div>

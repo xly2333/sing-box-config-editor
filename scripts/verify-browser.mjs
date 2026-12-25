@@ -89,6 +89,10 @@ async function runSuite() {
     const fixBtns = page.getByRole('button', { name: '一键修复' });
     const initIssueCount = await fixBtns.count();
     if (initIssueCount < 3) addFinding(`[Overview] Expected >=3 fixable issues on fixture, got ${initIssueCount}`);
+    const issueRows = page.locator('.issue-item');
+    const folded = await issueRows.count();
+    await page.getByRole('button', { name: /显示其余/ }).click();
+    if (folded !== 5 || (await issueRows.count()) <= folded) addFinding(`[Overview] Issue list fold/expand broken (${folded} -> ${await issueRows.count()})`);
     await fixBtns.first().click();
     await page.waitForTimeout(200);
     if (!(await page.locator('.topbar .badge-amber', { hasText: '未保存' }).isVisible())) {
@@ -176,7 +180,7 @@ async function runSuite() {
     await snap(page, '04-desktop-providers-dark.png', 'desktop-providers-dark');
 
     // Open AddGroupModal -> assert opaque background + Escape dismiss
-    await page.getByRole('button', { name: /\+ 新建策略组/ }).click();
+    await page.getByRole('button', { name: /新建策略组/ }).click();
     await page.waitForSelector('.modal-box');
     const modalAlpha = await page.evaluate(() => {
       const el = document.querySelector('.modal-box');

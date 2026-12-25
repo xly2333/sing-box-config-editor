@@ -1,3 +1,4 @@
+import { Plus } from 'lucide-react';
 import React, { useMemo, useState } from 'react';
 import { addDnsRuleToConfig, moveDnsRuleInConfig, removeDnsRuleFromConfig } from '../core/configOps';
 import { insertJsoncArrayItem, patchJsonc } from '../core/jsonc';
@@ -221,7 +222,7 @@ export const DnsRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateCon
             onChange={(e) => setMVal(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter') handleAddDnsRule(); }}
           />
-          <button className="btn btn-primary btn-sm" onClick={handleAddDnsRule}>+ 添加 DNS 规则</button>
+          <button className="btn btn-sm" onClick={handleAddDnsRule}><Plus className="ico-sm" strokeWidth={1.75} />添加 DNS 规则</button>
         </div>
       </div>
 
@@ -254,7 +255,7 @@ export const DnsRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateCon
         <div className="row-between">
           <strong>静态 Hosts 映射（{hostsIdx !== -1 ? dnsServers[hostsIdx]?.tag || 'hosts' : '未创建'}）</strong>
           {hostsIdx === -1 && (
-            <button className="btn btn-xs btn-primary" onClick={handleInitHostsServer}>+ 创建 hosts_fix 服务</button>
+            <button className="btn btn-xs" onClick={handleInitHostsServer}><Plus className="ico-sm" strokeWidth={1.75} />创建 hosts_fix 服务</button>
           )}
         </div>
         {hostsIdx !== -1 && (

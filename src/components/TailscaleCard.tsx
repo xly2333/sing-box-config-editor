@@ -96,7 +96,7 @@ export const TailscaleCard: React.FC<Props> = ({ bridge, workDir, activeBox4, ra
         <div className="switch-row"><div><strong>accept_routes</strong><div className="muted">接受子网路由</div></div><label className="toggle"><input type="checkbox" checked={accR} onChange={(e) => setAccR(e.target.checked)} /><span className="toggle-slider" /></label></div>
         <div className="switch-row"><div><strong>system_interface</strong><div className="muted">Android 透明代理建议关闭</div></div><label className="toggle"><input type="checkbox" checked={sysIf} onChange={(e) => setSysIf(e.target.checked)} /><span className="toggle-slider" /></label></div>
       </div>
-      <div className="row"><button className="btn btn-primary btn-sm" onClick={applyTs}>{ts ? '应用 Tailscale 修改' : '一键启用 Tailscale'}</button></div>
+      <div className="row"><button className="btn btn-sm" onClick={applyTs}>{ts ? '应用 Tailscale 修改' : '一键启用 Tailscale'}</button></div>
       {ebpf && (
         <div className="sub-card">
           <div className="row-between"><strong>ebpf-in 绕过排除网段 (bypass_exclude)</strong><span className="badge badge-sky">Android</span></div>

@@ -151,28 +151,26 @@ export const FeaturesTab: React.FC<Props> = ({
           <div className="card">
             <div className="card-header">
               <h2 className="card-title">IPv6 策略一键联动</h2>
-              <span className="badge badge-sky">
-                当前：{analysis.ipv6Mode === 'direct-only' ? '仅直连双栈 · 代理禁 v6' : analysis.ipv6Mode === 'disabled' ? '纯 IPv4' : analysis.ipv6Mode === 'dual-stack' ? '全双栈' : '自定义'}
-              </span>
+              {!['direct-only', 'disabled', 'dual-stack'].includes(analysis.ipv6Mode) && <span className="badge badge-muted">当前：自定义</span>}
             </div>
             <div className="muted">
               无损适配单/双栈 <span className="mono">fakeip</span>、对象式 <span className="mono">domain_resolver</span>、<span className="mono">tun.address</span> 及游戏独立 AAAA 规则。
             </div>
-            <div className="row">
+            <div className="segmented" role="group" aria-label="IPv6">
               <button
-                className={`btn ${analysis.ipv6Mode === 'direct-only' ? 'btn-primary' : ''}`}
+                className={`${analysis.ipv6Mode === 'direct-only' ? 'active' : ''}`}
                 onClick={() => { onUpdateConfig(applyIpv6Mode(rawConfig, 'direct-only')); onNotify('已切换为【仅直连双栈 · 代理禁 v6】'); }}
               >
                 仅直连双栈 · 代理禁 v6（推荐）
               </button>
               <button
-                className={`btn ${analysis.ipv6Mode === 'disabled' ? 'btn-primary' : ''}`}
+                className={`${analysis.ipv6Mode === 'disabled' ? 'active' : ''}`}
                 onClick={() => { onUpdateConfig(applyIpv6Mode(rawConfig, 'disabled')); onNotify('已切换为【纯 IPv4（自动清理 FakeIP v6）】'); }}
               >
                 纯 IPv4（禁用 IPv6）
               </button>
               <button
-                className={`btn ${analysis.ipv6Mode === 'dual-stack' ? 'btn-primary' : ''}`}
+                className={`${analysis.ipv6Mode === 'dual-stack' ? 'active' : ''}`}
                 onClick={() => { onUpdateConfig(applyIpv6Mode(rawConfig, 'dual-stack')); onNotify('已切换为【全双栈（保留精细分流）】'); }}
               >
                 全双栈（节点支持 IPv6 时用）
@@ -321,7 +319,7 @@ export const FeaturesTab: React.FC<Props> = ({
                     onChange={(e) => setNewGameDomain(e.target.value)}
                     onKeyDown={(e) => { if (e.key === 'Enter') handleAddGameDomain(); }}
                   />
-                  <button className="btn btn-primary btn-sm" onClick={handleAddGameDomain}>多处同步添加</button>
+                  <button className="btn btn-sm" onClick={handleAddGameDomain}>多处同步添加</button>
                 </div>
                 <div className="chip-list">
                   {gameDomainsInfo.domains.map((d) => (

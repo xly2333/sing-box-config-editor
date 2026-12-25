@@ -1,3 +1,4 @@
+import { Check, Plus } from 'lucide-react';
 import React, { useState } from 'react';
 import { addRouteRuleToConfig } from '../core/configOps';
 import { insertJsoncArrayItem, patchJsonc, removeJsoncArrayItem } from '../core/jsonc';
@@ -147,8 +148,8 @@ export const RuleSetsManagerCard: React.FC<Props> = ({ rawConfig, analysis, onUp
           <button className="btn btn-sm" onClick={() => applyMirror('jsdelivr')}>jsDelivr</button>
           <button className="btn btn-sm" onClick={() => applyMirror('gh-proxy')}>gh-proxy</button>
           <button className="btn btn-sm" onClick={() => applyMirror('raw')}>Raw</button>
-          <button className="btn btn-sm btn-primary" onClick={() => setShowAdd((v) => !v)}>
-            {showAdd ? '收起添加' : '+ 新增规则集'}
+          <button className="btn btn-sm" aria-expanded={showAdd} onClick={() => setShowAdd((v) => !v)}>
+            {!showAdd && <Plus className="ico-sm" strokeWidth={1.75} />}{showAdd ? '收起添加' : '新增规则集'}
           </button>
         </div>
       </div>
@@ -278,7 +279,7 @@ export const RuleSetsManagerCard: React.FC<Props> = ({ rawConfig, analysis, onUp
               value={rsLoc}
               onChange={(e) => setRsLoc(e.target.value)}
             />
-            <button className="btn btn-primary btn-sm" onClick={handleAddRuleSet}>确认添加</button>
+            <button className="btn btn-sm" onClick={handleAddRuleSet}>确认添加</button>
           </div>
         </div>
       )}
@@ -302,7 +303,7 @@ export const RuleSetsManagerCard: React.FC<Props> = ({ rawConfig, analysis, onUp
                 onClick={() => handleInstallCuratedPreset(it)}
                 title={`${it.tag}: ${it.url}`}
               >
-                {installed ? '✓ ' : '+ '}{it.label}
+                {installed ? <Check className="ico-sm" strokeWidth={1.75} /> : <Plus className="ico-sm" strokeWidth={1.75} />}{it.label}
               </button>
             );
           })}

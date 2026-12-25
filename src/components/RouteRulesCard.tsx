@@ -1,3 +1,4 @@
+import { Plus } from 'lucide-react';
 import React, { useMemo, useState } from 'react';
 import { addRouteRuleToConfig, moveRouteRuleInConfig, removeRouteRuleFromConfig } from '../core/configOps';
 import type { ConfigAnalysis } from '../core/types';
@@ -189,7 +190,7 @@ export const RouteRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
             onChange={(e) => setMVal(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter') add(); }}
           />
-          <button className="btn btn-primary btn-sm" onClick={add}>+ 添加规则</button>
+          <button className="btn btn-sm" onClick={add}><Plus className="ico-sm" strokeWidth={1.75} />添加规则</button>
         </div>
       </div>
 

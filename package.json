@@ -1,6 +1,6 @@
 {
   "name": "sing-box-config-editor",
-  "version": "1.7.4",
+  "version": "1.7.5",
   "private": true,
   "type": "module",
   "description": "Universal sing-box (1.11-1.15 / xireiki / box4) lossless JSONC config editor & multi-format converter for Windows, Android Root & Browser",

@@ -1,8 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Activity, AlertCircle, AlertTriangle, CheckCircle2, ExternalLink, FolderOpen,
+  Activity, AlertCircle, AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, ExternalLink, FolderOpen,
   Info, LifeBuoy, Play, RefreshCw, RotateCw, ShieldCheck, Square, Terminal, Wrench
 } from 'lucide-react';
+
+// Most severe first; long lists fold after ISSUE_PREVIEW so the log card stays reachable
+const SEVERITY_RANK: Record<string, number> = { error: 0, warning: 1, info: 2 };
+const ISSUE_PREVIEW = 5;
 import { useDialog } from './DialogProvider';
 import { ProfilesCard } from './ProfilesCard';
 import { TopologyCard } from './TopologyCard';
@@ -43,6 +47,7 @@ export const OverviewTab: React.FC<Props> = ({
   const [logFile, setLogFile] = useState<string>('');
   const [loadingLogs, setLoadingLogs] = useState(false);
   const [logFilter, setLogFilter] = useState('');
+  const [showAllIssues, setShowAllIssues] = useState(false);
 
   useEffect(() => {
     if (env?.workDir) setWorkDirInput(env.workDir);
@@ -253,7 +258,10 @@ export const OverviewTab: React.FC<Props> = ({
             <span className="muted">引用完整性、路由顺序、DNS 跨层防折返、面板安全、反作弊与入站对齐均无异常。</span>
           </div>
         ) : (
-          analysis.issues.map((issue) => (
+          [...analysis.issues]
+            .sort((a, b) => (SEVERITY_RANK[a.severity] ?? 3) - (SEVERITY_RANK[b.severity] ?? 3))
+            .slice(0, showAllIssues ? undefined : ISSUE_PREVIEW)
+            .map((issue) => (
             <div key={issue.id} className={`issue-item issue-${issue.severity}`}>
               <div className="row-between">
                 <strong className="row issue-title">
@@ -274,6 +282,12 @@ export const OverviewTab: React.FC<Props> = ({
               <div className="muted">{issue.detail}</div>
             </div>
           ))
+        )}
+        {analysis.issues.length > ISSUE_PREVIEW && (
+          <button className="btn btn-sm issue-more" aria-expanded={showAllIssues} onClick={() => setShowAllIssues((v) => !v)}>
+            {showAllIssues ? <ChevronUp className="ico-sm" strokeWidth={1.75} /> : <ChevronDown className="ico-sm" strokeWidth={1.75} />}
+            {showAllIssues ? '收起' : `显示其余 ${analysis.issues.length - ISSUE_PREVIEW} 条`}
+          </button>
         )}
       </div>
 

@@ -344,7 +344,7 @@
 /* Keep icon beside the title and the fix button beside the text block, even at 390px */
 .issue-item > .row-between { flex-wrap: nowrap; align-items: flex-start; }
 .issue-item > .row-between > :first-child { flex: 1; min-width: 0; }
-.issue-item > .row-between > .btn { flex-shrink: 0; }
+.issue-item > .row-between > .btn { flex-shrink: 0; margin-block: -3px; }
 .issue-title { flex-wrap: nowrap; align-items: flex-start; }
 .issue-title .issue-ico { margin-top: 0.2em; }
 
@@ -379,6 +379,11 @@
   font-weight: 700;
   box-shadow: var(--shadow-pill);
 }
+
+.segmented button:hover:not(.active) { color: var(--text); }
+.segmented button .muted { font-size: inherit; }
+.issue-more,
+.card > .segmented { align-self: flex-start; }
 
 .progress-track {
   width: 100%;

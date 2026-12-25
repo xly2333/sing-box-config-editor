@@ -17,7 +17,9 @@
 - **原生凹槽分段切换**：`.subnav-bar` 与 `.segmented` 采用浅凹槽底 + 浮起卡片式选中滑块（`background: var(--bg-card); box-shadow: var(--shadow-pill)`）。
 - **自定义下拉箭头**：`<select>` 统一使用内联 SVG 细箭头（`--select-arrow`）。
 - **卡片只有一层**：卡内的 `.stat-box / .sub-card / .rule-row / .switch-row / .issue-item` 只用 `--bg-input` 底色区分、不加描边；只有「内层块里再套内层块」时才补 `1px var(--border)` 细线。原因：框套框是最典型的 AI 味，分组先靠留白和底色。
-- **颜色只给主操作和状态**：每屏只保留一个 `.btn-primary`；`.btn-danger-solid` 只用于危险确认弹窗与「停止服务」；`.btn-emerald` 只表达「已安装/已启用」状态；其余动作（一键修复、启动、恢复、批量算子等）一律中性 `.btn`。`.btn-amber` 已删除。原因：整列彩色按钮会淹没真正重要的那个。由 `verify-browser-fixtures.mjs` 的 `deslop-tinted-buttons`（单页 > 3 个彩色动作按钮即失败）拦住。
+- **颜色只给主操作和状态**：每屏只保留一个页面级 `.btn-primary`（顺栏「保存」与弹窗确认不计）：总览「重启应用配置」、分流「添加并生效」、节点订阅「解析并导入节点」、特性「保存 tproxy.conf 设置」、源码「运行 sing-box check」；所有「新增/添加」类按钮一律中性 `.btn`。「当前选中哪一项」（策略组切换、IPv6 模式）用 `.segmented` + `.active`，不用 `.btn-primary`。`.btn-danger-solid` 只用于危险确认弹窗与「停止服务」；`.btn-emerald` 只表达「已安装/已启用」状态。原因：整列白/彩色按钮会淹没真正重要的那个。由 `verify-browser-fixtures.mjs` 的 `deslop-tinted-buttons` 与 `verify-browser-deslop.mjs` 的 `deslop-primary-crowd` 拦住。
+- **图标不用文字符号充当**：按钮里不写 `+ 添加`、`✓ `、`▸/▾`，改用 Lucide `Plus` / `Check` / `ChevronRight`。由 `deslop-glyph-icon` 拦住。
+- **体检列表按严重度排序并折叠**：错误 → 警告 → 提示；超过 5 条时折叠为「显示其余 N 条」，保证运行日志卡片一屏可达。由 `issue-order` 与 `verify-browser.mjs` 折叠/展开断言拦住。
 - **状态只说一遍**：体检条目以左侧 3px 语义色条 + 同色小图标表达严重度，不再叠加「警告/提示」胶囊徽章；卡头已有错误/警告计数。条目行不换行：图标贴着标题首行，「一键修复」始终在标题右侧（390px 下也不掉到第二行）。顶栏已显示「未保存」时，页面内不再重复未保存徽章。
 - **按钮保留文字说明**：有文字的按钮在任何宽度下都不能缩成纯图标（移动端顶栏宁可多折一行）；移动端（≤ 740px）只隐藏版本徽章。原因：用户明确表示光看图标不知道按钮是干什么的（2026-12-25 纠正）。例外：顶栏「撤销 / 重做 / 强调色圆点 / 深浅主题 / 中英切换」保持纯图标，不加文字（用户确认这几个看图标就懂）。
 

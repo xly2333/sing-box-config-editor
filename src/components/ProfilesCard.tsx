@@ -93,7 +93,7 @@ export const ProfilesCard: React.FC<Props> = ({ bridge, workDir, activeConfigFil
       </div>
       <div className="row">
         <input className="input flex-1" placeholder="方案名（如：日常 / 备用机场 / 游戏直连）" value={newName} onChange={(e) => setNewName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void save(); }} />
-        <button className="btn btn-primary btn-sm" disabled={busy || !newName.trim()} onClick={() => void save()}>
+        <button className="btn btn-sm" disabled={busy || !newName.trim()} onClick={() => void save()}>
           <Save className="ico-sm" strokeWidth={1.75} />
           另存当前为方案
         </button>

@@ -1,3 +1,4 @@
+import { Plus } from 'lucide-react';
 import React, { useState } from 'react';
 import { insertJsoncArrayItem, patchJsonc, removeJsoncArrayItem } from '../core/jsonc';
 import type { ConfigAnalysis } from '../core/types';
@@ -269,7 +270,7 @@ export const SystemServicesCard: React.FC<Props> = ({ rawConfig, analysis, onUpd
               <select className="select mono" style={{ width: 140, padding: '4px 8px' }} value={effectiveHcDetour} onChange={(e) => setNewHcDetour(e.target.value)}>
                 {analysis.outboundTags.map((t) => <option key={t} value={t}>→ {t}</option>)}
               </select>
-              <button className="btn btn-xs btn-primary" onClick={handleAddHttpClient}>+ 新增客户端</button>
+              <button className="btn btn-xs" onClick={handleAddHttpClient}><Plus className="ico-sm" strokeWidth={1.75} />新增客户端</button>
             </div>
           </div>
 

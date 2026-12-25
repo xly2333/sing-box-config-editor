@@ -1,3 +1,4 @@
+import { Plus } from 'lucide-react';
 import React, { useState } from 'react';
 import { insertJsoncArrayItem, parseJsonc, patchJsonc, removeJsoncArrayItem } from '../core/jsonc';
 import { DNS_STRATEGIES, type ConfigAnalysis } from '../core/types';
@@ -165,7 +166,7 @@ export const DnsServersCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
         <div className="row-between">
           <strong>FakeIP 虚拟地址池（1.14+ type="fakeip" 服务）</strong>
           {!fakeSrv ? (
-            <button className="btn btn-xs btn-primary" onClick={handleEnableFakeIp}>+ 一键启用 FakeIP 服务</button>
+            <button className="btn btn-xs" onClick={handleEnableFakeIp}><Plus className="ico-sm" strokeWidth={1.75} />一键启用 FakeIP 服务</button>
           ) : (
             <span className="badge badge-emerald mono">tag: {fakeSrv.tag}</span>
           )}
@@ -207,10 +208,10 @@ export const DnsServersCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
           <strong>新增 DNS 服务器</strong>
           <div className="row">
             <span className="muted">常用预设：</span>
-            <button className="btn btn-xs" onClick={() => addServerObj({ type: 'quic', tag: 'alidns-quic', server: '223.5.5.5' })}>+ 阿里 DoQ</button>
-            <button className="btn btn-xs" onClick={() => addServerObj({ type: 'https', tag: 'dnspod-doh', server: '1.12.12.12', path: '/dns-query' })}>+ 腾讯 DoH</button>
-            <button className="btn btn-xs" onClick={() => addServerObj({ type: 'https', tag: 'cf-doh', server: '1.1.1.1', path: '/dns-query', ...(analysis.primaryProxyTag ? { detour: analysis.primaryProxyTag } : {}) })}>+ Cloudflare DoH</button>
-            <button className="btn btn-xs" onClick={() => addServerObj({ type: 'local', tag: 'local-dns' })}>+ 系统 Local</button>
+            <button className="btn btn-xs" onClick={() => addServerObj({ type: 'quic', tag: 'alidns-quic', server: '223.5.5.5' })}><Plus className="ico-sm" strokeWidth={1.75} />阿里 DoQ</button>
+            <button className="btn btn-xs" onClick={() => addServerObj({ type: 'https', tag: 'dnspod-doh', server: '1.12.12.12', path: '/dns-query' })}><Plus className="ico-sm" strokeWidth={1.75} />腾讯 DoH</button>
+            <button className="btn btn-xs" onClick={() => addServerObj({ type: 'https', tag: 'cf-doh', server: '1.1.1.1', path: '/dns-query', ...(analysis.primaryProxyTag ? { detour: analysis.primaryProxyTag } : {}) })}><Plus className="ico-sm" strokeWidth={1.75} />Cloudflare DoH</button>
+            <button className="btn btn-xs" onClick={() => addServerObj({ type: 'local', tag: 'local-dns' })}><Plus className="ico-sm" strokeWidth={1.75} />系统 Local</button>
           </div>
         </div>
         <div className="grid-3">
@@ -240,7 +241,7 @@ export const DnsServersCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
                 <option value="">直连 / 默认</option>
                 {analysis.outboundTags.map((t) => <option key={t} value={t}>{t}</option>)}
               </select>
-              <button className="btn btn-primary btn-sm" onClick={handleAddCustom}>+ 添加</button>
+              <button className="btn btn-sm" onClick={handleAddCustom}><Plus className="ico-sm" strokeWidth={1.75} />添加</button>
             </div>
           </div>
         </div>
