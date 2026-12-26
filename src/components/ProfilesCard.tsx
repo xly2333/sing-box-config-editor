@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Bookmark, Check, Pencil, RefreshCw, Save, Trash2 } from 'lucide-react';
 import type { PlatformBridge, ProfileEntry } from '../core/types';
+import { cleanProfileName } from '../adapters/ksuShell';
+import { configObject } from '../adapters/workspaceConfig';
 import { useDialog } from './DialogProvider';
 
 interface Props {
@@ -8,75 +10,101 @@ interface Props {
   workDir?: string;
   activeConfigFile?: string;
   rawConfig: string;
-  onProfileActivated: (content: string, name: string) => void;
+  onActivateProfile: (name: string) => Promise<void>;
+  saving: boolean;
+  isDirty: boolean;
   onNotify: (msg: string, ok?: boolean) => void;
 }
 
-export const ProfilesCard: React.FC<Props> = ({ bridge, workDir, activeConfigFile = 'config.json', rawConfig, onProfileActivated, onNotify }) => {
+export const ProfilesCard: React.FC<Props> = ({ bridge, workDir, activeConfigFile = 'config.json', rawConfig, saving, isDirty, onActivateProfile, onNotify }) => {
   const { confirm, prompt } = useDialog();
   const [profiles, setProfiles] = useState<ProfileEntry[]>([]);
   const [newName, setNewName] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [working, setWorking] = useState(false);
+  const busy = working || saving;
+  const listId = useRef(0);
+  const lock = useRef(false);
 
   const load = async () => {
     if (!bridge.listProfiles) return;
-    try { setProfiles(await bridge.listProfiles()); } catch { /* ignore */ }
+    const id = ++listId.current;
+    try {
+      const list = await bridge.listProfiles();
+      if (id === listId.current) setProfiles(list);
+    } catch {
+      if (id === listId.current) onNotify('无法读取方案列表', false);
+    }
   };
-  useEffect(() => { void load(); }, [bridge, workDir]);
+  useEffect(() => {
+    void load();
+    return () => { listId.current++; };
+  }, [bridge, workDir]);
   if (!bridge.listProfiles) return null;
 
-  const save = async () => {
-    const nm = newName.trim();
-    if (!nm || !bridge.saveProfile) return;
-    setBusy(true);
-    try {
-      const r = await bridge.saveProfile(nm, rawConfig);
-      if (r.ok) { setNewName(''); onNotify(`已保存配置方案「${r.name}」`); await load(); }
-    } catch (e: any) { onNotify(`保存失败: ${e?.message || e}`, false); }
-    finally { setBusy(false); }
-  };
+  async function run(task: () => Promise<void>) {
+    if (busy || lock.current) return;
+    lock.current = true;
+    setWorking(true);
+    try { await task(); }
+    catch (e: any) { onNotify('方案操作失败：' + e.message, false); }
+    finally { lock.current = false; setWorking(false); }
+  }
 
-  const activate = async (name: string) => {
-    if (!bridge.activateProfile) return;
+  async function available(input: string) {
+    const id = cleanProfileName(input);
+    if (!id) throw new Error('请输入有效的方案名');
+    const list = await bridge.listProfiles!();
+    // Node can resolve a listed ID ending in .json literally. Go normalizes
+    // a new name first, so neither candidate may collide with an existing ID.
+    const candidates = [id.toLowerCase(), input.trim().toLowerCase()];
+    const existing = list.find(p => candidates.includes(p.name.toLowerCase()));
+    if (existing) {
+      onNotify('方案「' + existing.name + '」已存在，请使用其他名称', false);
+      return false;
+    }
+    return true;
+  }
+
+  const save = () => run(async () => {
+    const name = newName.trim();
+    if (!name || !bridge.saveProfile) return;
+    configObject(rawConfig);
+    if (!await available(name)) return;
+    const result = await bridge.saveProfile(name, rawConfig);
+    if (!result.ok) throw new Error('无法保存方案');
+    setNewName('');
+    onNotify('已保存配置方案「' + result.name + '」');
+    await load();
+  });
+
+  const activate = (name: string) => run(async () => {
     const ok = await confirm({
-      title: '切换配置方案',
-      message: `将方案「${name}」写入当前 ${activeConfigFile}？\n切换前会自动执行 sing-box check 预检并备份当前配置。`,
-      confirmLabel: '切换生效'
+      title: '切换配置方案', danger: isDirty, confirmLabel: '切换生效',
+      message: (isDirty ? '当前未保存草稿将被丢弃。\n' : '') +
+        '将方案「' + name + '」写入 ' + activeConfigFile + '？切换前会尝试执行 sing-box check 并备份当前配置。'
     });
-    if (!ok) return;
-    setBusy(true);
-    try {
-      const r = await bridge.activateProfile(name, activeConfigFile);
-      if (!r.ok || r.content === undefined) { onNotify(r.error || '内核预检未通过', false); return; }
-      onProfileActivated(r.content, name);
-      onNotify(`已将方案「${name}」应用到 ${activeConfigFile}，点击「重启应用配置」即可生效`);
-    } catch (e: any) { onNotify(`切换失败: ${e?.message || e}`, false); }
-    finally { setBusy(false); }
-  };
+    if (ok) await onActivateProfile(name);
+  });
 
-  const rename = async (from: string) => {
+  const rename = (from: string) => run(async () => {
     if (!bridge.renameProfile) return;
-    const to = await prompt({
-      title: `重命名方案「${from}」`,
-      defaultValue: from
-    });
-    if (!to || to.trim() === from) return;
-    try { await bridge.renameProfile(from, to.trim()); onNotify(`已重命名为「${to.trim()}」`); await load(); }
-    catch (e: any) { onNotify(`重命名失败: ${e?.message || e}`, false); }
-  };
+    const to = (await prompt({ title: '重命名方案「' + from + '」', defaultValue: from }))?.trim();
+    if (!to || to === from || !await available(to)) return;
+    const result = await bridge.renameProfile(from, to);
+    if (!result.ok) throw new Error('无法重命名方案');
+    onNotify('已重命名为「' + result.name + '」');
+    await load();
+  });
 
-  const remove = async (name: string) => {
-    if (!bridge.deleteProfile) return;
-    const ok = await confirm({
-      title: '删除配置方案',
-      message: `确定永久删除配置方案「${name}」？`,
-      danger: true,
-      confirmLabel: '确认删除'
-    });
-    if (!ok) return;
-    try { await bridge.deleteProfile(name); onNotify(`已删除方案「${name}」`); await load(); }
-    catch (e: any) { onNotify(`删除失败: ${e?.message || e}`, false); }
-  };
+  const remove = (name: string) => run(async () => {
+    if (!bridge.deleteProfile || !await confirm({
+      title: '删除配置方案', message: '确定永久删除配置方案「' + name + '」？',
+      danger: true, confirmLabel: '确认删除'
+    })) return;
+    if (!(await bridge.deleteProfile(name)).ok) throw new Error('无法删除方案');
+    onNotify('已删除方案「' + name + '」');
+    await load();
+  });
 
   return (
     <div className="card">
@@ -92,13 +120,13 @@ export const ProfilesCard: React.FC<Props> = ({ bridge, workDir, activeConfigFil
         </button>
       </div>
       <div className="row">
-        <input className="input flex-1" placeholder="方案名（如：日常 / 备用机场 / 游戏直连）" value={newName} onChange={(e) => setNewName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void save(); }} />
+        <input className="input flex-1" disabled={busy} placeholder="方案名（如：日常 / 备用机场 / 游戏直连）" value={newName} onChange={(e) => setNewName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void save(); }} />
         <button className="btn btn-sm" disabled={busy || !newName.trim()} onClick={() => void save()}>
           <Save className="ico-sm" strokeWidth={1.75} />
           另存当前为方案
         </button>
       </div>
-      {profiles.length === 0 ? <div className="muted">可将当前配置保存为方案，随时一键切换（切换前强制 sing-box check）。</div> : (
+      {profiles.length === 0 ? <div className="muted">可将当前配置保存为方案，随时一键切换（切换前会尝试执行 sing-box check）。</div> : (
         <div className="grid-2">
           {profiles.map((p) => (
             <div key={p.name} className="sub-card">

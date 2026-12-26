@@ -13,6 +13,8 @@ export const TopologyCard: React.FC<Props> = ({ analysis, onNavigate }) => {
   const cfg = analysis.parsed;
   if (!cfg) return null;
 
+  const label = (value: unknown, fallback = '未知') =>
+    typeof value === 'string' || typeof value === 'number' ? String(value) : fallback;
   const inbounds: any[] = Array.isArray(cfg.inbounds) ? cfg.inbounds : [];
   const dnsServers: any[] = Array.isArray(cfg.dns?.servers) ? cfg.dns.servers : [];
   const dnsRules: any[] = Array.isArray(cfg.dns?.rules) ? cfg.dns.rules : [];
@@ -38,7 +40,7 @@ export const TopologyCard: React.FC<Props> = ({ analysis, onNavigate }) => {
       Icon: ArrowDownToLine,
       badge: `${inbounds.length} 个`,
       badgeCls: 'badge-muted',
-      items: inbounds.slice(0, 4).map((i) => `${i.type}${i.listen_port ? `:${i.listen_port}` : ''}`),
+      items: inbounds.slice(0, 4).map((i) => `${label(i?.type)}${i?.listen_port ? `:${label(i.listen_port)}` : ''}`),
       targetTab: 'features'
     },
     {
@@ -50,7 +52,7 @@ export const TopologyCard: React.FC<Props> = ({ analysis, onNavigate }) => {
       items: [
         hasSniff ? 'sniff 嗅探' : '无嗅探',
         `${dnsRules.length} 条 DNS 规则`,
-        `策略: ${cfg.dns?.strategy || '默认'}`
+        `策略: ${label(cfg.dns?.strategy, '默认')}`
       ],
       targetTab: 'rules'
     },
@@ -62,7 +64,7 @@ export const TopologyCard: React.FC<Props> = ({ analysis, onNavigate }) => {
       badgeCls: 'badge-muted',
       items: [
         `${analysis.expandedRuleSets.length} 个规则集`,
-        `兜底: ${cfg.route?.final || '默认'}`
+        `兜底: ${label(cfg.route?.final, '默认')}`
       ],
       targetTab: 'rules'
     },
@@ -72,7 +74,7 @@ export const TopologyCard: React.FC<Props> = ({ analysis, onNavigate }) => {
       Icon: Layers,
       badge: `${groups.length} 组`,
       badgeCls: 'badge-muted',
-      items: groups.slice(0, 4).map((g) => `${g.tag} (${g.type === 'urltest' ? '自动' : '手动'})`),
+      items: groups.slice(0, 4).map((g) => `${label(g.tag)} (${g.type === 'urltest' ? '自动' : '手动'})`),
       targetTab: 'providers'
     },
     {
@@ -84,7 +86,7 @@ export const TopologyCard: React.FC<Props> = ({ analysis, onNavigate }) => {
       items: [
         ...analysis.providerTags.map((p) => `Provider: ${p}`),
         ...(analysis.inlineNodes.length ? [`直写节点 ×${analysis.inlineNodes.length}`] : []),
-        ...endpoints.map((e) => `${e.type}: ${e.tag}`)
+        ...endpoints.map((e) => `${label(e?.type)}: ${label(e?.tag)}`)
       ].slice(0, 4),
       targetTab: 'providers'
     }

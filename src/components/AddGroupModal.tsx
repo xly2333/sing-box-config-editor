@@ -1,4 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import { X } from 'lucide-react';
+import { useModalFocus } from './modalFocus';
+import React, { useState } from 'react';
 import { DEFAULT_EXCLUDE } from '../core/presets';
 
 interface GroupProps {
@@ -16,7 +18,7 @@ export const AddGroupModal: React.FC<GroupProps> = ({
   providerFieldKey = 'providers',
   candidateOutbounds,
   inlineNodeTags = [],
-  directTag = 'direct',
+  directTag,
   onClose,
   onSubmit
 }) => {
@@ -28,7 +30,7 @@ export const AddGroupModal: React.FC<GroupProps> = ({
   const [pickedObs, setPickedObs] = useState<string[]>(() => {
     if (hasProviders) return [];
     if (inlineNodeTags.length > 0) return inlineNodeTags.slice(0, 12);
-    return [];
+    return directTag && candidateOutbounds.includes(directTag) ? [directTag] : [];
   });
   const [include, setInclude] = useState('');
   const [exclude, setExclude] = useState(DEFAULT_EXCLUDE);
@@ -36,24 +38,20 @@ export const AddGroupModal: React.FC<GroupProps> = ({
   const toggleProv = (p: string) => setPickedProvs((prev) => (prev.includes(p) ? prev.filter((x) => x !== p) : [...prev, p]));
   const toggleOb = (o: string) => setPickedObs((prev) => (prev.includes(o) ? prev.filter((x) => x !== o) : [...prev, o]));
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.preventDefault(); onClose(); }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  const dialog = useModalFocus('新建策略组', onClose);
 
   const cleanTag = tag.trim();
   const isDupTag = Boolean(cleanTag) && candidateOutbounds.includes(cleanTag);
 
+  const hasMember = pickedObs.some(t => candidateOutbounds.includes(t))
+    || (hasProviders && (useAll || pickedProvs.some(t => providerTags.includes(t))));
   const submit = () => {
-    if (!cleanTag || isDupTag) return;
+    if (!cleanTag || isDupTag || !hasMember) return;
     const g: Record<string, any> = { type, tag: cleanTag };
-    if (pickedObs.length > 0) g.outbounds = pickedObs;
+    if (pickedObs.length > 0) g.outbounds = pickedObs.filter(t => candidateOutbounds.includes(t));
     if (hasProviders) {
       if (useAll) g.use_all_providers = true;
-      else if (pickedProvs.length > 0) g[providerFieldKey] = pickedProvs;
+      else if (pickedProvs.length > 0) g[providerFieldKey] = pickedProvs.filter(t => providerTags.includes(t));
     }
     if ((useAll || pickedProvs.length > 0) && include.trim()) g.include = include.trim();
     if ((useAll || pickedProvs.length > 0) && exclude.trim()) g.exclude = exclude.trim();
@@ -62,16 +60,13 @@ export const AddGroupModal: React.FC<GroupProps> = ({
       g.interval = '10m';
       g.tolerance = 50;
     }
-    if (!g.use_all_providers && !g[providerFieldKey] && (!g.outbounds || g.outbounds.length === 0)) {
-      g.outbounds = [directTag || candidateOutbounds[0] || 'direct'];
-    }
     onSubmit(g);
   };
 
   return (
     <div className="modal-mask" onClick={onClose}>
-      <div className="modal-box" onClick={(e) => e.stopPropagation()}>
-        <div className="row-between"><h3 className="card-title">新建策略组</h3><button className="btn btn-xs" onClick={onClose}>✕</button></div>
+      <div {...dialog} className="modal-box" onClick={(e) => e.stopPropagation()}>
+        <div className="row-between"><h3 className="card-title">新建策略组</h3><button className="btn btn-xs" aria-label="关闭" onClick={onClose}><X className="ico-sm" strokeWidth={1.75} /></button></div>
         <div className="grid-2">
           <div className="field">
             <label>策略组名称 (tag)</label>
@@ -111,9 +106,10 @@ export const AddGroupModal: React.FC<GroupProps> = ({
             </div>
           </div>
         )}
+        {!hasMember && <div role="alert" className="muted">至少选择一个已有出站或订阅源。</div>}
         <div className="row" style={{ justifyContent: 'flex-end' }}>
           <button className="btn btn-sm" onClick={onClose}>取消</button>
-          <button className="btn btn-primary btn-sm" disabled={!cleanTag || isDupTag} onClick={submit}>确认创建</button>
+          <button className="btn btn-primary btn-sm" disabled={!cleanTag || isDupTag || !hasMember} onClick={submit}>确认创建</button>
         </div>
       </div>
     </div>

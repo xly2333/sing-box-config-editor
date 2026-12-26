@@ -1,4 +1,7 @@
-import { Plus } from 'lucide-react';
+import { StrategyProbe } from './strategyProbe';
+import { toStringArray } from '../core/analyzerHelpers';
+import { isGroup, isTag } from './providerPaths';
+import { ArrowLeft, Plus, X } from 'lucide-react';
 import React, { useMemo, useState } from 'react';
 import { filterNodesByPattern } from '../core/analyzer';
 import {
@@ -33,47 +36,31 @@ export const StrategyGroupsCard: React.FC<Props> = ({
 }) => {
   const { confirm, prompt } = useDialog();
   const pKey = analysis.providerFieldKey;
-  const providers: any[] = Array.isArray(analysis.parsed?.[pKey]) ? analysis.parsed[pKey] : [];
+  const providers: any[] = useMemo(() => Array.isArray(analysis.parsed?.[pKey]) ? analysis.parsed[pKey] : [], [analysis.parsed, pKey]);
   const outbounds: any[] = Array.isArray(analysis.parsed?.outbounds) ? analysis.parsed.outbounds : [];
   const inlineNodes = analysis.inlineNodes;
 
   const groupOutbounds = useMemo(
-    () => outbounds.map((o, idx) => ({ o, idx })).filter(({ o }) => o?.type === 'urltest' || o?.type === 'selector'),
+    () => outbounds.map((o, idx) => ({ o, idx })).filter(({ o }) => isGroup(o)),
     [outbounds]
   );
 
-  const [selectedGroupIdx, setSelectedGroupIdx] = useState<number>(() => {
-    const i = outbounds.findIndex((o) => o?.type === 'urltest' || o?.type === 'selector');
-    return i !== -1 ? i : 0;
-  });
+  const [selectedTag, setSelectedTag] = useState('');
   const [childToAdd, setChildToAdd] = useState('');
 
-  const allProviderNodes = useMemo(() => {
-    const map: Record<string, ProviderNode[]> = {};
-    for (const [tag, pf] of Object.entries(providerFiles)) map[tag] = pf.nodes || [];
-    return map;
-  }, [providerFiles]);
-
-  const activeGroup =
-    outbounds[selectedGroupIdx] && (outbounds[selectedGroupIdx].type === 'urltest' || outbounds[selectedGroupIdx].type === 'selector')
-      ? outbounds[selectedGroupIdx]
-      : groupOutbounds[0]?.o;
-  const activeGroupIdx = activeGroup ? outbounds.indexOf(activeGroup) : -1;
-
+  const selected = groupOutbounds.find(({ o }) => o.tag === selectedTag) ?? groupOutbounds[0];
+  const activeGroup = selected?.o;
+  const activeGroupIdx = selected?.idx ?? -1;
+  const activeStaticChildren = toStringArray(activeGroup?.outbounds);
+  const invalidChildren = activeGroup?.outbounds !== undefined &&
+    (!Array.isArray(activeGroup.outbounds) || !activeGroup.outbounds.every(isTag));
   const activePool = useMemo(() => {
     if (!activeGroup) return [];
-    const grpProvs = Array.isArray(activeGroup.providers)
-      ? activeGroup.providers
-      : Array.isArray(activeGroup.outbound_providers)
-        ? activeGroup.outbound_providers
-        : [];
-    const tags: string[] = activeGroup.use_all_providers ? Object.keys(allProviderNodes) : grpProvs;
-    const fromProvs = tags.flatMap((t) => allProviderNodes[t] || []);
-    if (fromProvs.length > 0) return fromProvs;
-    const staticObs: string[] = Array.isArray(activeGroup.outbounds) ? activeGroup.outbounds : [];
-    const fromInline = inlineNodes.filter((n) => staticObs.includes(n.tag));
-    return fromInline.length > 0 ? fromInline : inlineNodes;
-  }, [activeGroup, allProviderNodes, inlineNodes]);
+    const tags = providers.filter(p => isTag(p?.tag) && isGroupUsingProvider(activeGroup, p.tag)).map(p => p.tag);
+    const nodes = tags.flatMap((t): ProviderNode[] => providerFiles[t]?.nodes ?? []);
+    const members = toStringArray(activeGroup.outbounds);
+    return [...nodes, ...inlineNodes.filter(n => members.includes(n.tag))];
+  }, [activeGroup, providers, providerFiles, inlineNodes]);
 
   const regexPreview = useMemo(
     () => (activeGroup ? filterNodesByPattern(activePool, activeGroup.include, activeGroup.exclude) : { matched: [] }),
@@ -81,11 +68,10 @@ export const StrategyGroupsCard: React.FC<Props> = ({
   );
 
   const candidateOutbounds = useMemo(() => {
-    const tags = outbounds.map((o) => o?.tag).filter((t): t is string => Boolean(t));
+    const tags = outbounds.map((o) => o?.tag).filter(isTag);
     return Array.from(new Set(tags));
   }, [outbounds]);
 
-  const activeStaticChildren: string[] = Array.isArray(activeGroup?.outbounds) ? activeGroup.outbounds : [];
   const availableChildrenToAdd = useMemo(
     () => candidateOutbounds.filter((t) => t !== activeGroup?.tag && !activeStaticChildren.includes(t)),
     [candidateOutbounds, activeGroup?.tag, activeStaticChildren]
@@ -93,7 +79,7 @@ export const StrategyGroupsCard: React.FC<Props> = ({
   const effectiveChildToAdd = availableChildrenToAdd.includes(childToAdd) ? childToAdd : '';
 
   const updateActiveStaticChildren = (nextList: string[]) => {
-    if (activeGroupIdx === -1 || !activeGroup) return;
+    if (activeGroupIdx === -1 || !activeGroup || invalidChildren) return;
     const hasProviders = Boolean(
       activeGroup.use_all_providers ||
       (Array.isArray(activeGroup.providers) && activeGroup.providers.length > 0) ||
@@ -124,6 +110,7 @@ export const StrategyGroupsCard: React.FC<Props> = ({
       return;
     }
     onUpdateConfig(updated);
+    setSelectedTag(nextTag.trim());
     onNotify(`已将策略组重命名为「${nextTag.trim()}」并同步全部引用`);
   };
 
@@ -136,8 +123,10 @@ export const StrategyGroupsCard: React.FC<Props> = ({
       confirmLabel: '确认删除'
     });
     if (!ok) return;
-    onUpdateConfig(removeOutboundGroupFromConfig(rawConfig, activeGroupIdx));
-    setSelectedGroupIdx(0);
+    const next = removeOutboundGroupFromConfig(rawConfig, activeGroupIdx);
+    if (next === rawConfig) return onNotify('未删除，无法安全清理引用，请检查组成员和兜底出站', false);
+    onUpdateConfig(next);
+    setSelectedTag('');
     onNotify(`已删除策略组「${activeGroup.tag}」并清理关联引用`);
   };
 
@@ -201,7 +190,7 @@ export const StrategyGroupsCard: React.FC<Props> = ({
             key={o.tag}
             aria-pressed={idx === activeGroupIdx}
             className={idx === activeGroupIdx ? 'active' : ''}
-            onClick={() => { setSelectedGroupIdx(idx); setChildToAdd(''); }}
+            onClick={() => { setSelectedTag(o.tag); setChildToAdd(''); }}
           >
             {o.tag} <span className="muted">({o.type})</span>
           </button>
@@ -235,7 +224,7 @@ export const StrategyGroupsCard: React.FC<Props> = ({
                         if (activeGroup.providers) next = patchJsonc(next, ['outbounds', activeGroupIdx, 'providers'], undefined);
                         if (activeGroup.outbound_providers) next = patchJsonc(next, ['outbounds', activeGroupIdx, 'outbound_providers'], undefined);
                       } else {
-                        const allTags = providers.map((p) => p?.tag).filter(Boolean);
+                        const allTags = providers.map(p => p?.tag).filter(isTag);
                         if (allTags.length > 0) next = patchJsonc(next, ['outbounds', activeGroupIdx, pKey], allTags);
                       }
                       onUpdateConfig(next);
@@ -253,7 +242,7 @@ export const StrategyGroupsCard: React.FC<Props> = ({
             <div className="field">
               <label>此策略组引用的指定订阅源（可单独勾选部分机场订阅）</label>
               <div className="chip-list">
-                {providers.filter((p) => p?.tag).map((p) => {
+                {providers.filter((p) => isTag(p?.tag) && typeof p.type === 'string').map((p) => {
                   const bound = isGroupUsingProvider(activeGroup, String(p.tag));
                   return (
                     <label key={p.tag} className="check-pill">
@@ -261,7 +250,9 @@ export const StrategyGroupsCard: React.FC<Props> = ({
                         type="checkbox"
                         checked={bound}
                         onChange={(e) => {
-                          onUpdateConfig(setProviderGroupBinding(rawConfig, String(p.tag), String(activeGroup.tag), e.target.checked));
+                          const next = setProviderGroupBinding(rawConfig, p.tag, activeGroup.tag, e.target.checked);
+                          if (next === rawConfig) return onNotify('未更改，请检查策略组能否保留有效成员', false);
+                          onUpdateConfig(next);
                           onNotify(e.target.checked ? `已挂载订阅「${p.tag}」` : `已取消挂载订阅「${p.tag}」`);
                         }}
                       />
@@ -321,33 +312,14 @@ export const StrategyGroupsCard: React.FC<Props> = ({
               </div>
             </div>
           ) : (
-            <div className="grid-2">
-              <div className="grid-2">
-                <div className="field">
-                  <label>测速间隔 (interval)</label>
-                  <input className="input mono" value={activeGroup.interval || ''} placeholder="10m" onChange={(e) => onUpdateConfig(patchJsonc(rawConfig, ['outbounds', activeGroupIdx, 'interval'], e.target.value || undefined))} />
-                </div>
-                <div className="field">
-                  <label>空闲休眠 (idle_timeout)</label>
-                  <input className="input mono" value={activeGroup.idle_timeout || ''} placeholder="30m0s" onChange={(e) => onUpdateConfig(patchJsonc(rawConfig, ['outbounds', activeGroupIdx, 'idle_timeout'], e.target.value || undefined))} />
-                </div>
-              </div>
-              <div className="grid-2">
-                <div className="field">
-                  <label>切换容差 ms (tolerance)</label>
-                  <input type="number" className="input mono" value={activeGroup.tolerance ?? 50} onChange={(e) => onUpdateConfig(patchJsonc(rawConfig, ['outbounds', activeGroupIdx, 'tolerance'], Number(e.target.value)))} />
-                </div>
-                <div className="field">
-                  <label>测速 URL</label>
-                  <input className="input mono" value={activeGroup.url || ''} placeholder="https://www.gstatic.com/generate_204" onChange={(e) => onUpdateConfig(patchJsonc(rawConfig, ['outbounds', activeGroupIdx, 'url'], e.target.value || undefined))} />
-                </div>
-              </div>
-            </div>
+            <StrategyProbe key={activeGroup.tag} activeGroup={activeGroup}
+              update={(field, value) => onUpdateConfig(patchJsonc(rawConfig, ['outbounds', activeGroupIdx, field], value))} />
           )}
 
           <div className="field">
             <label>静态子策略组 / 内联出站列表 (outbounds: {activeStaticChildren.length} 项)</label>
-            {availableChildrenToAdd.length > 0 && (
+            {invalidChildren && <span role="alert" className="muted">子出站列表含无效成员，请在源码中修复。</span>}
+            {!invalidChildren && availableChildrenToAdd.length > 0 && (
               <div className="row">
                 <select className="select mono w-auto input-compact" value={effectiveChildToAdd} onChange={(e) => setChildToAdd(e.target.value)}>
                   <option value="">添加子出站 / 子组…</option>
@@ -367,7 +339,7 @@ export const StrategyGroupsCard: React.FC<Props> = ({
                 </button>
               </div>
             )}
-            {activeStaticChildren.length > 0 && (
+            {!invalidChildren && activeStaticChildren.length > 0 && (
               <div className="chip-list">
                 {activeStaticChildren.map((child, cIdx) => (
                   <span key={child} className="chip mono">
@@ -380,11 +352,11 @@ export const StrategyGroupsCard: React.FC<Props> = ({
                           updateActiveStaticChildren(copy);
                         }}
                       >
-                        ←
+                        <ArrowLeft className="ico-sm" strokeWidth={1.75} />
                       </button>
                     )}
                     <span>{child}</span>
-                    <button title="移除" onClick={() => updateActiveStaticChildren(activeStaticChildren.filter((_, i) => i !== cIdx))}>×</button>
+                    <button title="移除" onClick={() => updateActiveStaticChildren(activeStaticChildren.filter((_, i) => i !== cIdx))}><X className="ico-sm" strokeWidth={1.75} /></button>
                   </span>
                 ))}
               </div>

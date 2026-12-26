@@ -1,14 +1,20 @@
-import React, { useEffect, useState } from 'react';
+import { isRecord } from '../core/analyzerHelpers';
+import { unsigned, validPort, validRange } from './rulesInputs';
+import { X } from 'lucide-react';
+import { useModalFocus } from './modalFocus';
+import React, { useState } from 'react';
 
 interface NodeProps {
   node: Record<string, any>;
   onClose: () => void;
+  reservedTags?: string[];
+  saving?: boolean;
   onSave: (updated: Record<string, any>) => void;
 }
 
 const NO_TLS_TYPES = new Set(['shadowsocks', 'wireguard', 'socks', 'ssh']);
 
-export const EditNodeModal: React.FC<NodeProps> = ({ node, onClose, onSave }) => {
+export const EditNodeModal: React.FC<NodeProps> = ({ node, onClose, onSave, reservedTags = [], saving }) => {
   const typ = String(node.type || '').toLowerCase();
   const isWg = typ === 'wireguard';
   const isSS = typ === 'shadowsocks';
@@ -22,7 +28,9 @@ export const EditNodeModal: React.FC<NodeProps> = ({ node, onClose, onSave }) =>
 
   const [tag, setTag] = useState(String(node.tag || ''));
   const [server, setServer] = useState(String(node.server || ''));
-  const [port, setPort] = useState<string>(node.server_port !== undefined ? String(node.server_port) : '443');
+  const [error, setError] = useState('');
+  const defaultPort = isSsh ? 22 : isSocks ? 1080 : isSS ? 8388 : isWg ? 51820 : 443;
+  const [port, setPort] = useState<string>(node.server_port !== undefined ? String(node.server_port) : String(defaultPort));
 
   const usesUuid = isVless || typ === 'vmess' || isTuic || node.uuid !== undefined;
   const [uuid, setUuid] = useState(String(node.uuid || ''));
@@ -31,7 +39,8 @@ export const EditNodeModal: React.FC<NodeProps> = ({ node, onClose, onSave }) =>
   const [method, setMethod] = useState(String(node.method || '2022-blake3-aes-128-gcm'));
   const [flow, setFlow] = useState(String(node.flow || ''));
   const [congestion, setCongestion] = useState(String(node.congestion_control || 'bbr'));
-  const [wsPath, setWsPath] = useState(String(node.transport?.path || node.transport?.service_name || ''));
+  const trKey = node.transport?.type === 'grpc' ? 'service_name' : 'path';
+  const [wsPath, setWsPath] = useState(String(node.transport?.[trKey] ?? ''));
 
   const [tlsEnabled, setTlsEnabled] = useState(Boolean(node.tls?.enabled));
   const [sni, setSni] = useState(String(node.tls?.server_name || ''));
@@ -51,116 +60,99 @@ export const EditNodeModal: React.FC<NodeProps> = ({ node, onClose, onSave }) =>
   const [wgPub, setWgPub] = useState(String(node.peer_public_key || ''));
   const [wgAddr, setWgAddr] = useState(Array.isArray(node.local_address) ? node.local_address.join(', ') : String(node.local_address || ''));
 
-  const trType = node.transport?.type as string | undefined;
+  const trType = String(node.transport?.type || '');
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.preventDefault(); onClose(); }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  const dialog = useModalFocus('编辑节点', onClose);
 
   const save = () => {
-    const defaultPort = isSsh ? 22 : isSocks ? 1080 : 443;
-    const next: Record<string, any> = {
-      ...node,
-      tag: tag.trim() || node.tag,
-      server: server.trim(),
-      server_port: Number(port) || defaultPort
+    if (!tag.trim()) return setError('请输入节点名');
+    if (reservedTags.includes(tag.trim())) return setError('名称与现有出站、端点或节点重复，请换一个名称');
+    if (!validPort(port.trim())) return setError('端口须为 1–65535 的整数');
+    const ranges = mports.trim() ? mports.trim().split(/,\s*|\s+/).map(v => v.replace('-', ':')) : [];
+    if (isHy2 && ranges.some(v => !validRange(v, true))) return setError('跳跃端口无效，请填写端口或递增范围，如 20000:30000');
+    if ((isHy1 || isHy2) && [upMbps, downMbps].some(v => v && !unsigned(v, 0xffffffff, 1))) {
+      return setError('带宽须为正整数');
+    }
+
+    const next = { ...node };
+    const put = (key: string, value: string, initial = String(node[key] ?? ''), literal = false) => {
+      if (value === initial) return;
+      const text = literal ? value : value.trim();
+      if (text) next[key] = text;
+      else delete next[key];
     };
-
+    put('tag', tag);
+    put('server', server);
+    if (!(isHy2 && ranges.length && node.server_port === undefined && port === String(defaultPort))) {
+      next.server_port = Number(port);
+    }
     if (isWg) {
-      next.private_key = wgPriv.trim();
-      next.peer_public_key = wgPub.trim();
-      const addrs = wgAddr.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
-      if (addrs.length) next.local_address = addrs;
-      onSave(next);
-      return;
+      put('private_key', wgPriv);
+      put('peer_public_key', wgPub);
+      const original = Array.isArray(node.local_address) ? node.local_address.join(', ') : String(node.local_address || '');
+      if (wgAddr !== original) {
+        if (wgAddr.trim()) next.local_address = wgAddr.trim().split(/[,\s]+/);
+        else delete next.local_address;
+      }
+    } else {
+      if (isSsh || isSocks) put(isSsh ? 'user' : 'username', username);
+      if (usesUuid) put('uuid', uuid);
+      if (!usesUuid || isTuic || isSsh || isSocks) put(isHy1 ? 'auth_str' : 'password', password, undefined, true);
+      if (isSS) put('method', method, String(node.method || '2022-blake3-aes-128-gcm'));
+      if (isTuic) put('congestion_control', congestion, String(node.congestion_control || 'bbr'));
+      if (isVless) put('flow', flow);
     }
-
-    if (isSocks) {
-      if (username.trim()) next.username = username.trim(); else delete next.username;
-      if (password) next.password = password; else delete next.password;
-      delete next.tls;
-      onSave(next);
-      return;
-    }
-
-    if (isSsh) {
-      next.user = username.trim() || 'root';
-      if (password) next.password = password; else delete next.password;
-      delete next.tls;
-      onSave(next);
-      return;
-    }
-
-    if (usesUuid) next.uuid = uuid.trim();
-    if (isTuic) {
-      next.password = password;
-      if (congestion.trim()) next.congestion_control = congestion.trim();
-    } else if (isHy1) {
-      next.auth_str = password;
-      if (obfsPw.trim()) next.obfs = obfsPw.trim(); else delete next.obfs;
-      if (upMbps.trim() && Number(upMbps) > 0) next.up_mbps = Number(upMbps); else delete next.up_mbps;
-      if (downMbps.trim() && Number(downMbps) > 0) next.down_mbps = Number(downMbps); else delete next.down_mbps;
-    } else if (!usesUuid) {
-      next.password = password;
-    }
-
-    if (isSS) next.method = method.trim() || 'aes-256-gcm';
-    if (isVless) {
-      if (flow.trim()) next.flow = flow.trim();
-      else delete next.flow;
-    }
-    if (isHy2) {
-      const mp = mports.split(/[,\s]+/).map((s) => s.trim().replace('-', ':')).filter(Boolean);
-      if (mp.length) next.server_ports = mp;
-      else delete next.server_ports;
-      if (obfsPw.trim()) next.obfs = { type: node.obfs?.type || 'salamander', password: obfsPw.trim() };
-      else delete next.obfs;
-      if (upMbps.trim() && Number(upMbps) > 0) next.up_mbps = Number(upMbps); else delete next.up_mbps;
-      if (downMbps.trim() && Number(downMbps) > 0) next.down_mbps = Number(downMbps); else delete next.down_mbps;
-    }
-    if (trType === 'ws' || trType === 'httpupgrade') {
-      next.transport = { ...node.transport, path: wsPath.trim() || '/' };
-    } else if (trType === 'grpc') {
-      next.transport = { ...node.transport, service_name: wsPath.trim() };
-    }
-
-    if (supportsTls) {
-      const wantTls = tlsEnabled || Boolean(realityPub.trim());
-      if (wantTls) {
-        const tlsObj: Record<string, any> = {
-          ...(next.tls || {}),
-          enabled: true,
-          server_name: sni.trim() || server.trim(),
-          insecure: insec
-        };
-        if (utlsFp.trim()) tlsObj.utls = { enabled: true, fingerprint: utlsFp.trim() };
-        else delete tlsObj.utls;
-        if (realityPub.trim()) {
-          if (!tlsObj.utls) tlsObj.utls = { enabled: true, fingerprint: 'chrome' };
-          tlsObj.reality = { enabled: true, public_key: realityPub.trim(), short_id: realitySid.trim() };
-        } else {
-          delete tlsObj.reality;
-        }
-        next.tls = tlsObj;
-      } else {
-        delete next.tls;
+    if (isHy1 || isHy2) {
+      if (isHy2 && mports !== (Array.isArray(node.server_ports) ? node.server_ports.join(', ') : '')) {
+        if (ranges.length) next.server_ports = ranges;
+        else delete next.server_ports;
+      }
+      if (obfsPw !== String(typeof node.obfs === 'string' ? node.obfs : node.obfs?.password || '')) {
+        if (!obfsPw) delete next.obfs;
+        else next.obfs = isHy1 ? obfsPw : { type: 'salamander', ...(isRecord(node.obfs) ? node.obfs : {}), password: obfsPw };
+      }
+      for (const [key, value] of [['up_mbps', upMbps], ['down_mbps', downMbps]]) {
+        if (value === String(node[key] ?? '')) continue;
+        if (value) next[key] = Number(value);
+        else delete next[key];
       }
     }
+    if (wsPath !== String(node.transport?.[trKey] ?? '')) {
+      next.transport = { ...node.transport, [trKey]: wsPath.trim() };
+    }
+    if (supportsTls) {
+      const tls = { ...node.tls };
+      if (tlsEnabled !== Boolean(tls.enabled)) tls.enabled = tlsEnabled;
+      if (insec !== Boolean(tls.insecure)) tls.insecure = insec;
+      if (sni !== String(tls.server_name || '')) {
+        if (sni.trim()) tls.server_name = sni.trim();
+        else delete tls.server_name;
+      }
+      if (utlsFp !== String(tls.utls?.fingerprint || '')) {
+        tls.utls = { enabled: true, ...tls.utls, fingerprint: utlsFp.trim() };
+        if (!utlsFp.trim()) { delete tls.utls.fingerprint; tls.utls.enabled = false; }
+      }
+      if (realityPub !== String(tls.reality?.public_key || '') || realitySid !== String(tls.reality?.short_id || '')) {
+        const reality = { enabled: true, ...tls.reality };
+        if (realityPub.trim()) reality.public_key = realityPub.trim();
+        else { delete reality.public_key; reality.enabled = false; }
+        if (realitySid !== String(reality.short_id || '')) reality.short_id = realitySid.trim();
+        tls.reality = reality;
+      }
+      if (Object.keys(tls).length && (isRecord(node.tls) || tlsEnabled)) next.tls = tls;
+    }
+    setError('');
     onSave(next);
   };
 
   return (
     <div className="modal-mask" onClick={onClose}>
-      <div className="modal-box" onClick={(e) => e.stopPropagation()}>
-        <div className="row-between"><h3 className="card-title">编辑节点 ({node.type})</h3><button className="btn btn-xs" onClick={onClose}>✕</button></div>
+      <div {...dialog} className="modal-box" onClick={(e) => e.stopPropagation()}>
+        <div className="row-between"><h3 className="card-title">编辑节点 ({typ})</h3><button className="btn btn-xs" aria-label="关闭" onClick={onClose}><X className="ico-sm" strokeWidth={1.75} /></button></div>
         <div className="grid-2">
           <div className="field"><label>节点名 (tag)</label><input className="input" value={tag} onChange={(e) => setTag(e.target.value)} /></div>
           <div className="field"><label>服务器 (server)</label><input className="input mono" value={server} onChange={(e) => setServer(e.target.value)} /></div>
-          <div className="field"><label>端口 (server_port)</label><input type="number" className="input mono" value={port} onChange={(e) => setPort(e.target.value)} /></div>
+          <div className="field"><label>端口 (server_port)</label><input inputMode="numeric" className="input mono" value={port} onChange={(e) => setPort(e.target.value)} /></div>
           {isWg ? (
             <>
               <div className="field"><label>本地隧道地址 (local_address)</label><input className="input mono" value={wgAddr} onChange={(e) => setWgAddr(e.target.value)} /></div>
@@ -193,11 +185,11 @@ export const EditNodeModal: React.FC<NodeProps> = ({ node, onClose, onSave }) =>
                 <>
                   {isHy2 && <div className="field"><label>端口跳跃 (server_ports)</label><input className="input mono" placeholder="如 20000:30000" value={mports} onChange={(e) => setMports(e.target.value)} /></div>}
                   <div className="field"><label>{isHy2 ? 'Salamander 混淆密码' : '混淆参数 (obfs)'}</label><input className="input mono" placeholder="留空不启用" value={obfsPw} onChange={(e) => setObfsPw(e.target.value)} /></div>
-                  <div className="field"><label>上行带宽 Mbps (可选)</label><input type="number" className="input mono" value={upMbps} onChange={(e) => setUpMbps(e.target.value)} /></div>
-                  <div className="field"><label>下行带宽 Mbps (可选)</label><input type="number" className="input mono" value={downMbps} onChange={(e) => setDownMbps(e.target.value)} /></div>
+                  <div className="field"><label>上行带宽 Mbps (可选)</label><input inputMode="numeric" className="input mono" value={upMbps} onChange={(e) => setUpMbps(e.target.value)} /></div>
+                  <div className="field"><label>下行带宽 Mbps (可选)</label><input inputMode="numeric" className="input mono" value={downMbps} onChange={(e) => setDownMbps(e.target.value)} /></div>
                 </>
               )}
-              {trType && (
+              {['grpc', 'ws', 'http', 'httpupgrade'].includes(trType) && (
                 <div className="field"><label>{trType === 'grpc' ? 'gRPC ServiceName' : `${trType.toUpperCase()} Path`}</label><input className="input mono" value={wsPath} onChange={(e) => setWsPath(e.target.value)} /></div>
               )}
               {supportsTls && (
@@ -205,11 +197,11 @@ export const EditNodeModal: React.FC<NodeProps> = ({ node, onClose, onSave }) =>
                   <div className="field">
                     <label>TLS 开关</label>
                     <label className="check-pill">
-                      <input type="checkbox" checked={tlsEnabled || Boolean(realityPub.trim())} onChange={(e) => setTlsEnabled(e.target.checked)} />
+                      <input type="checkbox" checked={tlsEnabled} onChange={(e) => setTlsEnabled(e.target.checked)} />
                       启用 TLS (tls.enabled)
                     </label>
                   </div>
-                  {(tlsEnabled || Boolean(realityPub.trim())) && (
+                  {(tlsEnabled) && (
                     <>
                       <div className="field"><label>TLS SNI</label><input className="input mono" value={sni} onChange={(e) => setSni(e.target.value)} /></div>
                       <div className="field"><label>uTLS 指纹 (fingerprint)</label><input className="input mono" placeholder="chrome / firefox / safari" value={utlsFp} onChange={(e) => setUtlsFp(e.target.value)} /></div>
@@ -223,9 +215,10 @@ export const EditNodeModal: React.FC<NodeProps> = ({ node, onClose, onSave }) =>
             </>
           )}
         </div>
+        {error && <div className="muted" role="alert">{error}</div>}
         <div className="row" style={{ justifyContent: 'flex-end' }}>
           <button className="btn btn-sm" onClick={onClose}>取消</button>
-          <button className="btn btn-primary btn-sm" onClick={save}>保存节点</button>
+          <button className="btn btn-primary btn-sm" disabled={saving} onClick={save}>保存节点</button>
         </div>
       </div>
     </div>

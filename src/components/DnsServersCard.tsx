@@ -1,6 +1,9 @@
+import { renameDns } from './dnsReferences';
+import { RuleInput } from './rulesInputs';
+import { isRecord } from '../core/analyzerHelpers';
 import { Plus } from 'lucide-react';
 import React, { useState } from 'react';
-import { insertJsoncArrayItem, parseJsonc, patchJsonc, removeJsoncArrayItem } from '../core/jsonc';
+import { insertJsoncArrayItem, patchJsonc, removeJsoncArrayItem } from '../core/jsonc';
 import { DNS_STRATEGIES, type ConfigAnalysis } from '../core/types';
 import { useDialog } from './DialogProvider';
 
@@ -27,6 +30,10 @@ export const DnsServersCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
   const [newDetour, setNewDetour] = useState('');
   const [expanded, setExpanded] = useState(false);
 
+  if ((cfg.dns !== undefined && !isRecord(cfg.dns)) || (dns.servers !== undefined && !Array.isArray(dns.servers))) {
+    return <div className="card" role="alert">DNS 结构无效，请先在源码中检查 dns 和 servers。</div>;
+  }
+
   const setDnsField = (subPath: (string | number)[], val: unknown) => {
     onUpdateConfig(patchJsonc(rawConfig, ['dns', ...subPath], val));
   };
@@ -38,26 +45,11 @@ export const DnsServersCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
       onNotify('DNS 服务器 tag 不能与已有项重名', false);
       return;
     }
-    let next = patchJsonc(rawConfig, ['dns', 'servers', idx, 'tag'], nextTag);
-    const { data: c2 } = parseJsonc<any>(next);
-    if (c2?.dns?.final === oldTag) next = patchJsonc(next, ['dns', 'final'], nextTag);
-    (Array.isArray(c2?.dns?.rules) ? c2.dns.rules : []).forEach((r: any, ri: number) => {
-      if (r?.server === oldTag) next = patchJsonc(next, ['dns', 'rules', ri, 'server'], nextTag);
-    });
-    (Array.isArray(c2?.dns?.servers) ? c2.dns.servers : []).forEach((s: any, si: number) => {
-      if (s?.domain_resolver === oldTag) next = patchJsonc(next, ['dns', 'servers', si, 'domain_resolver'], nextTag);
-      else if (s?.domain_resolver?.server === oldTag) next = patchJsonc(next, ['dns', 'servers', si, 'domain_resolver', 'server'], nextTag);
-      if (s?.address_resolver === oldTag) next = patchJsonc(next, ['dns', 'servers', si, 'address_resolver'], nextTag);
-    });
-    if (c2?.route?.default_domain_resolver === oldTag) next = patchJsonc(next, ['route', 'default_domain_resolver'], nextTag);
-    else if (c2?.route?.default_domain_resolver?.server === oldTag) next = patchJsonc(next, ['route', 'default_domain_resolver', 'server'], nextTag);
-    for (const rootKey of ['outbounds', 'endpoints', 'http_clients'] as const) {
-      (Array.isArray(c2?.[rootKey]) ? c2[rootKey] : []).forEach((o: any, oi: number) => {
-        if (o?.domain_resolver === oldTag) next = patchJsonc(next, [rootKey, oi, 'domain_resolver'], nextTag);
-        else if (o?.domain_resolver?.server === oldTag) next = patchJsonc(next, [rootKey, oi, 'domain_resolver', 'server'], nextTag);
-      });
+    if (oldTag && servers.some((s, i) => i !== idx && s?.tag === oldTag)) {
+      onNotify('原 DNS 标签重复，请先在源码中消除歧义', false);
+      return;
     }
-    onUpdateConfig(next);
+    onUpdateConfig(renameDns(rawConfig, cfg, idx, oldTag, nextTag));
     onNotify(`已将 DNS 服务器重命名为「${nextTag}」并同步全部引用`);
   };
 
@@ -168,7 +160,7 @@ export const DnsServersCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
           {!fakeSrv ? (
             <button className="btn btn-xs" onClick={handleEnableFakeIp}><Plus className="ico-sm" strokeWidth={1.75} />一键启用 FakeIP 服务</button>
           ) : (
-            <span className="badge badge-emerald mono">tag: {fakeSrv.tag}</span>
+            <span className="badge badge-emerald mono">tag: {typeof fakeSrv.tag === 'string' ? fakeSrv.tag : '未命名'}</span>
           )}
         </div>
         {fakeSrv && (
@@ -249,6 +241,9 @@ export const DnsServersCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
 
       <div className="grid-2">
         {visibleServers.map(({ s, i }) => {
+          if (!isRecord(s) || ['tag', 'type', 'detour'].some(k => s[k] !== undefined && typeof s[k] !== 'string')) {
+            return <div key={i} role="alert">DNS 服务器 #{i + 1} 结构无效，请在源码中修复。</div>;
+          }
           const resSrv = typeof s?.domain_resolver === 'string' ? s.domain_resolver : (s?.domain_resolver?.server || '');
           const isLegacyAddr = !s?.type && typeof s?.address === 'string';
           return (
@@ -298,13 +293,8 @@ export const DnsServersCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
                     {s?.type === 'https' || s?.type === 'h3' ? (
                       <input className="input mono" placeholder="/dns-query" value={s?.path ?? ''} onChange={(e) => setDnsField(['servers', i, 'path'], e.target.value || undefined)} />
                     ) : (
-                      <input
-                        type="number"
-                        className="input mono"
-                        placeholder="默认端口"
-                        value={s?.server_port ?? ''}
-                        onChange={(e) => setDnsField(['servers', i, 'server_port'], e.target.value === '' ? undefined : Number(e.target.value))}
-                      />
+                      <RuleInput kind="port" placeholder="默认端口" value={s.server_port}
+                        onCommit={value => setDnsField(['servers', i, 'server_port'], value)} />
                     )}
                   </div>
                 </div>
@@ -327,8 +317,8 @@ export const DnsServersCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
                       onChange={(e) => {
                         const val = e.target.value;
                         if (!val) setDnsField(['servers', i, 'domain_resolver'], undefined);
-                        else if (typeof s?.domain_resolver === 'object') setDnsField(['servers', i, 'domain_resolver', 'server'], val);
-                        else setDnsField(['servers', i, 'domain_resolver'], { server: val, strategy: 'prefer_ipv4' });
+                        else if (isRecord(s.domain_resolver)) setDnsField(['servers', i, 'domain_resolver', 'server'], val);
+                        else setDnsField(['servers', i, 'domain_resolver'], val);
                       }}
                     >
                       <option value="">无（纯 IP 免解析）</option>

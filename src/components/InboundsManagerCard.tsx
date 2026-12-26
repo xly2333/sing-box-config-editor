@@ -1,7 +1,9 @@
 import { Plus } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { insertJsoncArrayItem, patchJsonc, removeJsoncArrayItem } from '../core/jsonc';
-import { switchPlatformInbounds, syncBox4Inbound } from '../core/presets';
+import { isRecord, toStringArray } from '../core/analyzerHelpers';
+import { InboundPresets } from './inboundPresets';
+import { CheckedInput, fieldText, isPort, parseCsvList } from './featuresInputs';
 import type { Box4ConfigInfo, ConfigAnalysis } from '../core/types';
 
 interface Props {
@@ -13,14 +15,6 @@ interface Props {
 }
 
 const INBOUND_TYPES = ['tun', 'ebpf', 'tproxy', 'redirect', 'mixed', 'socks', 'http', 'direct'];
-
-function parseCsvList(s: string): string[] {
-  return s.split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean);
-}
-
-function parseNumCsvList(s: string): number[] {
-  return parseCsvList(s).map(Number).filter((n) => Number.isInteger(n) && n >= 0);
-}
 
 const CsvInput: React.FC<{
   value: string;
@@ -51,19 +45,15 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
   const inbounds: any[] = Array.isArray(cfg.inbounds) ? cfg.inbounds : [];
   const tproxyIdx = inbounds.findIndex((i) => i?.type === 'tproxy');
 
-  const [tproxyPortInput, setTproxyPortInput] = useState<number>(activeBox4?.tproxyPort || inbounds[tproxyIdx]?.listen_port || 1536);
   const [newType, setNewType] = useState('mixed');
-
-  useEffect(() => {
-    if (activeBox4?.tproxyPort) setTproxyPortInput(activeBox4.tproxyPort);
-  }, [activeBox4?.tproxyPort]);
+  const hasCnip = analysis.expandedRuleSets.some(r => r?.tag === 'cnip');
 
   const setInb = (idx: number, subPath: (string | number)[], val: unknown) => {
     onUpdateConfig(patchJsonc(rawConfig, ['inbounds', idx, ...subPath], val));
   };
 
   const handleAddInbound = () => {
-    const existingTags = new Set(inbounds.map((i) => String(i?.tag || '')));
+    const existingTags = new Set(inbounds.map((i) => fieldText(i?.tag)));
     let tag = `${newType}-in`;
     let seq = 2;
     while (existingTags.has(tag)) tag = `${newType}-in-${seq++}`;
@@ -80,7 +70,6 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
         strict_route: false
       };
     } else if (newType === 'ebpf') {
-      const hasCnip = analysis.expandedRuleSets.some((r) => r.tag === 'cnip');
       obj = {
         type: 'ebpf',
         tag,
@@ -105,6 +94,10 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
     onNotify(`已添加入站「${tag}」(${newType})`);
   };
 
+  if (cfg.inbounds !== undefined && !Array.isArray(cfg.inbounds)) {
+    return <div className="card">inbounds 应为数组，请在 JSONC 树或源码中修正。</div>;
+  }
+
   return (
     <div className="card">
       <div className="card-header">
@@ -120,52 +113,21 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
         </div>
       </div>
 
-      <div className="muted">
-        快捷预设（保留已有 <span className="mono">mixed / socks / http / direct</span> 辅助端口）：
-      </div>
-      <div className="row">
-        {activeBox4 && (
-          <button
-            className="btn btn-sm"
-            onClick={() => { onUpdateConfig(syncBox4Inbound(rawConfig, activeBox4)); onNotify('已按 box4 配置自动对齐入站与端口'); }}
-          >
-            按 box4 对齐 ({activeBox4.proxyMethod})
-          </button>
-        )}
-        <button className="btn btn-sm" onClick={() => { onUpdateConfig(switchPlatformInbounds(rawConfig, 'android-ebpf')); onNotify('已切换为 Android eBPF 入站'); }}>
-          切为 Android eBPF
-        </button>
-        <div className="row">
-          <input
-            type="number"
-            className="input mono"
-            style={{ width: 82, padding: '4px 8px' }}
-            value={tproxyPortInput}
-            onChange={(e) => setTproxyPortInput(Number(e.target.value))}
-          />
-          <button className="btn btn-sm" onClick={() => { onUpdateConfig(switchPlatformInbounds(rawConfig, 'box4-tproxy', tproxyPortInput)); onNotify(`已切换为 TPROXY (:${tproxyPortInput})`); }}>
-            切为 TPROXY
-          </button>
-          <button className="btn btn-sm" onClick={() => { const p = activeBox4?.redirPort || (tproxyPortInput !== 1536 ? tproxyPortInput : 9797); onUpdateConfig(switchPlatformInbounds(rawConfig, 'box4-redirect', p)); onNotify(`已切换为 REDIRECT (:${p})`); }}>
-            切为 REDIRECT
-          </button>
-        </div>
-        <button className="btn btn-sm" onClick={() => { onUpdateConfig(switchPlatformInbounds(rawConfig, 'windows-tun')); onNotify('已切换为 Windows TUN + Mixed 入站'); }}>
-          切为 Windows TUN
-        </button>
-        <button className="btn btn-sm" onClick={() => { onUpdateConfig(switchPlatformInbounds(rawConfig, 'mixed-only')); onNotify('已切换为仅 Mixed 本地入站'); }}>
-          仅 Mixed 本地
-        </button>
-      </div>
+      <InboundPresets rawConfig={rawConfig} activeBox4={activeBox4} port={inbounds[tproxyIdx]?.listen_port}
+        onUpdateConfig={onUpdateConfig} onNotify={onNotify} />
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         {inbounds.map((inb, idx) => {
-          const typ = String(inb?.type || '').toLowerCase();
-          const addrs = Array.isArray(inb?.address) ? inb.address.join(', ') : (inb?.address || '');
-          const exclAddrs = Array.isArray(inb?.route_exclude_address) ? inb.route_exclude_address.join(', ') : '';
-          const ebpfBypassRs = Array.isArray(inb?.local?.bypass_rule_set) ? inb.local.bypass_rule_set.join(', ') : (inb?.local?.bypass_rule_set || '');
-          const ebpfExcl = Array.isArray(inb?.local?.bypass_exclude) ? inb.local.bypass_exclude.join(', ') : '';
-          const ebpfPorts = Array.isArray(inb?.local?.bypass_port) ? inb.local.bypass_port.join(', ') : '';
+          if (!isRecord(inb) || typeof inb.type !== 'string' || !inb.type ||
+            (inb.tag !== undefined && typeof inb.tag !== 'string') ||
+            (inb.type === 'ebpf' && inb.local !== undefined && !isRecord(inb.local))) {
+            return <div key={idx} className="field-error">入站 #{idx + 1} 格式无效，请在 JSONC 树或源码中修正。</div>;
+          }
+          const typ = inb.type.toLowerCase();
+          const addrs = toStringArray(inb.address).join(', ');
+          const exclAddrs = toStringArray(inb.route_exclude_address).join(', ');
+          const ebpfBypassRs = toStringArray(inb.local?.bypass_rule_set).join(', ');
+          const ebpfExcl = toStringArray(inb.local?.bypass_exclude).join(', ');
 
           return (
             <div key={`${inb?.tag || idx}-${idx}`} className="sub-card" style={{ gap: 9 }}>
@@ -173,7 +135,7 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
                 <div className="row">
                   <strong className="mono">{inb?.tag || `#${idx + 1}`}</strong>
                   <span className="badge badge-sky mono">{typ}</span>
-                  {inb?.listen_port && <span className="badge badge-emerald mono">:{inb.listen_port}</span>}
+                  {isPort(fieldText(inb.listen_port)) && <span className="badge badge-emerald mono">:{inb.listen_port}</span>}
                 </div>
                 <button
                   className="btn btn-xs btn-rose"
@@ -191,21 +153,16 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
                   <div className="grid-3">
                     <div className="field">
                       <label>网卡名 (interface_name)</label>
-                      <input className="input mono" placeholder="留空自动 / tun0" value={inb.interface_name || ''} onChange={(e) => setInb(idx, ['interface_name'], e.target.value.trim() || undefined)} />
+                      <input className="input mono" placeholder="留空自动 / tun0" value={fieldText(inb.interface_name)} onChange={(e) => setInb(idx, ['interface_name'], e.target.value.trim() || undefined)} />
                     </div>
                     <div className="field">
                       <label>MTU</label>
-                      <input
-                        type="number"
-                        className="input mono"
-                        placeholder="1400"
-                        value={inb.mtu ?? ''}
-                        onChange={(e) => setInb(idx, ['mtu'], e.target.value === '' ? undefined : Number(e.target.value))}
-                      />
+                      <CheckedInput kind="mtu" label="MTU" optional placeholder="1400" value={inb.mtu}
+                        onCommit={value => setInb(idx, ['mtu'], value)} />
                     </div>
                     <div className="field">
                       <label>协议栈 (stack，1.14+ 建议留空默认)</label>
-                      <select className="select mono" value={inb.stack || ''} onChange={(e) => setInb(idx, ['stack'], e.target.value || undefined)}>
+                      <select className="select mono" value={fieldText(inb.stack)} onChange={(e) => setInb(idx, ['stack'], e.target.value || undefined)}>
                         <option value="">默认内置栈（推荐）</option>
                         <option value="system">system</option>
                         <option value="gvisor">gvisor</option>
@@ -268,7 +225,7 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
                     </label>
                     <div className="field">
                       <label>DNS 接管模式 (local.dns_mode)</label>
-                      <select className="select mono" value={inb.local?.dns_mode || ''} onChange={(e) => setInb(idx, ['local', 'dns_mode'], e.target.value || undefined)}>
+                      <select className="select mono" value={fieldText(inb.local?.dns_mode)} onChange={(e) => setInb(idx, ['local', 'dns_mode'], e.target.value || undefined)}>
                         <option value="">hijack（默认优先劫持 53 端口）</option>
                         <option value="respect_policy">respect_policy（先走旁路策略）</option>
                         <option value="off">off（不劫持 53 端口）</option>
@@ -288,9 +245,9 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
                             setInb(idx, ['local', 'bypass_rule_set'], list.length ? list : undefined);
                           }}
                         />
-                        {analysis.expandedRuleSets.some((r) => r.tag === 'cnip') && !parseCsvList(String(ebpfBypassRs)).includes('cnip') && (
-                          <button type="button" className="btn btn-xs" onClick={() => setInb(idx, ['local', 'bypass_rule_set'], [...parseCsvList(String(ebpfBypassRs)), 'cnip'])}>
-                            + cnip
+                        {hasCnip && !parseCsvList(ebpfBypassRs).includes('cnip') && (
+                          <button type="button" className="btn btn-xs" onClick={() => setInb(idx, ['local', 'bypass_rule_set'], [...parseCsvList(ebpfBypassRs), 'cnip'])}>
+                            <Plus className="ico-sm" strokeWidth={1.75} />cnip
                           </button>
                         )}
                       </div>
@@ -310,18 +267,12 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
                   <div className="grid-2">
                     <div className="field">
                       <label>cgroup_path（留空自动探测根 cgroupv2）</label>
-                      <input className="input mono" placeholder="默认自动探测" value={inb.local?.cgroup_path || ''} onChange={(e) => setInb(idx, ['local', 'cgroup_path'], e.target.value.trim() || undefined)} />
+                      <input className="input mono" placeholder="默认自动探测" value={fieldText(inb.local?.cgroup_path)} onChange={(e) => setInb(idx, ['local', 'cgroup_path'], e.target.value.trim() || undefined)} />
                     </div>
                     <div className="field">
                       <label>绕过端口 (local.bypass_port，逗号分隔)</label>
-                      <CsvInput
-                        placeholder="如 41641, 3478"
-                        value={ebpfPorts}
-                        onCommit={(raw) => {
-                          const nums = parseNumCsvList(raw);
-                          setInb(idx, ['local', 'bypass_port'], nums.length ? nums : undefined);
-                        }}
-                      />
+                      <CheckedInput kind="ports" label="绕过端口" optional placeholder="如 41641, 3478"
+                        value={inb.local?.bypass_port} onCommit={value => setInb(idx, ['local', 'bypass_port'], value)} />
                     </div>
                   </div>
                 </>
@@ -332,15 +283,16 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
                   <div className="grid-3">
                     <div className="field">
                       <label>监听地址 (listen)</label>
-                      <input className="input mono" placeholder="127.0.0.1" value={inb.listen ?? ''} onChange={(e) => setInb(idx, ['listen'], e.target.value)} />
+                      <input className="input mono" placeholder="127.0.0.1" value={fieldText(inb.listen)} onChange={(e) => setInb(idx, ['listen'], e.target.value)} />
                     </div>
                     <div className="field">
                       <label>监听端口 (listen_port)</label>
-                      <input type="number" className="input mono" placeholder="7080" value={inb.listen_port ?? ''} onChange={(e) => setInb(idx, ['listen_port'], e.target.value === '' ? undefined : Number(e.target.value))} />
+                      <CheckedInput kind="port" label="监听端口" placeholder="7080" value={inb.listen_port}
+                        onCommit={value => setInb(idx, ['listen_port'], value)} />
                     </div>
                     <div className="field">
                       <label>传输层 (network)</label>
-                      <select className="select mono" value={inb.network || ''} onChange={(e) => setInb(idx, ['network'], e.target.value || undefined)}>
+                      <select className="select mono" value={fieldText(inb.network)} onChange={(e) => setInb(idx, ['network'], e.target.value || undefined)}>
                         <option value="">TCP + UDP（默认）</option>
                         <option value="tcp">仅 TCP</option>
                         <option value="udp">仅 UDP</option>

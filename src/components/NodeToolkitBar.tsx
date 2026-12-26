@@ -1,8 +1,8 @@
+import { exportShareSubscription, exportShareUri } from '../core/subConvert';
 import { Plus } from 'lucide-react';
 import React, { useState } from 'react';
 import {
   applyBatchNodeOperator,
-  exportNodesToSubscription,
   NODE_PROTOCOL_TEMPLATES,
   type NodeBatchOp,
   type ProtocolTemplateId
@@ -12,13 +12,15 @@ interface Props {
   title: string;
   nodes: Record<string, any>[];
   detourCandidates: string[];
-  onReplaceAllNodes: (nextNodes: Record<string, any>[], renameMap?: Record<string, string>) => void;
+  disabled?: boolean;
+  onReplaceAllNodes: (nextNodes: Record<string, any>[], renameMap?: Record<string, string>) => void | boolean | Promise<boolean>;
   onCreateTemplateNode: (tplNode: Record<string, any>) => void;
   onNotify: (msg: string, ok?: boolean) => void;
 }
 
 export const NodeToolkitBar: React.FC<Props> = ({
   title,
+  disabled,
   nodes,
   detourCandidates,
   onReplaceAllNodes,
@@ -33,7 +35,7 @@ export const NodeToolkitBar: React.FC<Props> = ({
   const [detourTag, setDetourTag] = useState('');
   const [exportPreview, setExportPreview] = useState<string | null>(null);
 
-  const runOp = (op: NodeBatchOp, label: string) => {
+  const runOp = async (op: NodeBatchOp, label: string) => {
     if (nodes.length === 0) {
       onNotify('当前列表暂无节点可操作', false);
       return;
@@ -47,22 +49,24 @@ export const NodeToolkitBar: React.FC<Props> = ({
       onNotify(`${label}：无匹配或无需变更`);
       return;
     }
-    onReplaceAllNodes(res.nodes, res.renameMap);
+    if (disabled || await onReplaceAllNodes(res.nodes, res.renameMap) === false) return;
     onNotify(`${label}完成（共处理 ${res.changed} 个节点）`);
   };
 
   const handleExport = async (asBase64: boolean) => {
-    const res = exportNodesToSubscription(nodes, asBase64);
+    const link = !asBase64 && nodes.length === 1 ? exportShareUri(nodes[0]) : null;
+    const res = link ? { count: 1, text: link } : exportShareSubscription(nodes, asBase64);
     if (!res.count || !res.text) {
       onNotify('暂无可导出为标准 URI 的节点', false);
       return;
     }
     setExportPreview(res.text);
     try {
-      await navigator.clipboard?.writeText(res.text);
+      if (!navigator.clipboard?.writeText) throw new Error();
+      await navigator.clipboard.writeText(res.text);
       onNotify(`已导出并复制 ${res.count} 个节点的${asBase64 ? ' Base64 订阅' : '分享链接'}`);
     } catch {
-      onNotify(`已生成 ${res.count} 个节点的${asBase64 ? ' Base64 订阅' : '分享链接'}，可在下方文本框复制`);
+      onNotify('剪贴板复制失败，请在下方文本框手动复制', false);
     }
   };
 
@@ -83,6 +87,7 @@ export const NodeToolkitBar: React.FC<Props> = ({
           <button
             type="button"
             className="btn btn-xs"
+            disabled={disabled}
             onClick={() => {
               const hit = NODE_PROTOCOL_TEMPLATES.find((t) => t.id === tplId) || NODE_PROTOCOL_TEMPLATES[0];
               onCreateTemplateNode(hit.create());
@@ -95,21 +100,21 @@ export const NodeToolkitBar: React.FC<Props> = ({
         <div className="row">
           {nodes.length > 0 && (
             <>
-              <button type="button" className="btn btn-xs" onClick={() => runOp({ kind: 'add-flag' }, '智能加国旗 Emoji')}>
+              <button type="button" className="btn btn-xs" disabled={disabled} onClick={() => runOp({ kind: 'add-flag' }, '智能加国旗 Emoji')}>
                 加国旗
               </button>
-              <button type="button" className="btn btn-xs" onClick={() => runOp({ kind: 'strip-flag' }, '移除国旗 Emoji')}>
+              <button type="button" className="btn btn-xs" disabled={disabled} onClick={() => runOp({ kind: 'strip-flag' }, '移除国旗 Emoji')}>
                 去国旗
               </button>
               <button
                 type="button"
                 className="btn btn-xs"
                 title="当 DNS 屏蔽 HTTPS/SVCB 记录时，剥离节点 tls.ech 可防止握手失败"
-                onClick={() => runOp({ kind: 'strip-ech' }, '剥离节点 tls.ech')}
+                disabled={disabled} onClick={() => runOp({ kind: 'strip-ech' }, '剥离节点 tls.ech')}
               >
                 去 ECH
               </button>
-              <button type="button" className="btn btn-xs" onClick={() => runOp({ kind: 'sort-name' }, '按名称排序')}>
+              <button type="button" className="btn btn-xs" disabled={disabled} onClick={() => runOp({ kind: 'sort-name' }, '按名称排序')}>
                 排序
               </button>
               <button type="button" className="btn btn-xs" onClick={() => void handleExport(false)}>
@@ -133,7 +138,7 @@ export const NodeToolkitBar: React.FC<Props> = ({
             <div className="row">
               <input className="input mono" style={{ flex: 1, padding: '4px 8px' }} placeholder="匹配正则 (如 (?i)专线)" value={rxFrom} onChange={(e) => setRxFrom(e.target.value)} />
               <input className="input mono" style={{ width: 95, padding: '4px 8px' }} placeholder="替换为" value={rxTo} onChange={(e) => setRxTo(e.target.value)} />
-              <button type="button" className="btn btn-xs" disabled={!rxFrom.trim()} onClick={() => runOp({ kind: 'regex-rename', pattern: rxFrom.trim(), replacement: rxTo }, '正则重命名')}>
+              <button type="button" className="btn btn-xs" disabled={disabled || !rxFrom.trim()} onClick={() => runOp({ kind: 'regex-rename', pattern: rxFrom.trim(), replacement: rxTo }, '正则重命名')}>
                 执行
               </button>
             </div>
@@ -143,7 +148,7 @@ export const NodeToolkitBar: React.FC<Props> = ({
             <label>正则批量剔除无用节点</label>
             <div className="row">
               <input className="input mono" style={{ flex: 1, padding: '4px 8px' }} value={delRx} onChange={(e) => setDelRx(e.target.value)} />
-              <button type="button" className="btn btn-xs btn-rose" disabled={!delRx.trim()} onClick={() => runOp({ kind: 'regex-delete', pattern: delRx.trim() }, '正则剔除节点')}>
+              <button type="button" className="btn btn-xs btn-rose" disabled={disabled || !delRx.trim()} onClick={() => runOp({ kind: 'regex-delete', pattern: delRx.trim() }, '正则剔除节点')}>
                 剔除
               </button>
             </div>
@@ -156,7 +161,7 @@ export const NodeToolkitBar: React.FC<Props> = ({
                 <option value="">（清空 detour 直连拨号）</option>
                 {detourCandidates.map((c) => <option key={c} value={c}>{c}</option>)}
               </select>
-              <button type="button" className="btn btn-xs" onClick={() => runOp({ kind: 'set-detour', detour: detourTag }, detourTag ? `批量设置 detour → ${detourTag}` : '批量清空 detour')}>
+              <button type="button" className="btn btn-xs" disabled={disabled} onClick={() => runOp({ kind: 'set-detour', detour: detourTag }, detourTag ? `批量设置 detour → ${detourTag}` : '批量清空 detour')}>
                 应用
               </button>
             </div>

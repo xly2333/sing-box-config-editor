@@ -3,6 +3,8 @@ import {
   ChevronDown, ChevronUp, Download, FileCode2, GitCompare, History,
   RefreshCw, RotateCcw, ShieldCheck, Upload
 } from 'lucide-react';
+import { normalizeUtf8Lf } from '../core/jsonc';
+import { indentSelection, parseLine } from './codeEditorOps';
 import { computeLineDiff } from '../core/diff';
 import type { BackupEntry, CheckResult, ConfigAnalysis } from '../core/types';
 
@@ -14,6 +16,7 @@ interface Props {
   checkResult: CheckResult | null;
   checking: boolean;
   backups: BackupEntry[];
+  isMainBackup: (name: string) => boolean;
   onUpdateConfig: (nextRaw: string) => void;
   onResetDraft: () => void;
   onRunCheck: () => Promise<void>;
@@ -33,6 +36,7 @@ export const CodeTab: React.FC<Props> = ({
   checkResult,
   checking,
   backups,
+  isMainBackup,
   onUpdateConfig,
   onResetDraft,
   onRunCheck,
@@ -43,22 +47,24 @@ export const CodeTab: React.FC<Props> = ({
 }) => {
   const [view, setView] = useState<'edit' | 'diff'>('edit');
   const [searchQuery, setSearchQuery] = useState('');
-  const [matchCursor, setMatchCursor] = useState(0);
+  const [matchCursor, setMatchCursor] = useState(-1);
   const [jumpLineInput, setJumpLineInput] = useState('');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
   const gutterRef = useRef<HTMLDivElement | null>(null);
 
+  const text = useMemo(() => normalizeUtf8Lf(rawConfig), [rawConfig]);
+  const jumpLine = parseLine(jumpLineInput);
   const isDirty = savedConfig !== rawConfig;
   const diffLines = useMemo(() => (view === 'diff' ? computeLineDiff(savedConfig, rawConfig, 3) : []), [view, savedConfig, rawConfig]);
-  const lineCount = useMemo(() => rawConfig.split('\n').length, [rawConfig]);
+  const lineCount = useMemo(() => text.split('\n').length, [text]);
   const gutterText = useMemo(() => Array.from({ length: lineCount }, (_, i) => i + 1).join('\n'), [lineCount]);
 
   const searchMatches = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return [] as number[];
-    const low = rawConfig.toLowerCase();
+    const low = text.toLowerCase();
     const out: number[] = [];
     let pos = 0;
     while (pos < low.length) {
@@ -69,12 +75,12 @@ export const CodeTab: React.FC<Props> = ({
       if (out.length >= 500) break;
     }
     return out;
-  }, [rawConfig, searchQuery]);
+  }, [text, searchQuery]);
 
   const focusOffsetRange = (startOffset: number, endOffset: number) => {
-    const lineNum = rawConfig.slice(0, startOffset).split('\n').length;
+    const lineNum = text.slice(0, startOffset).split('\n').length;
     setView('edit');
-    requestAnimationFrame(() => {
+    const focus = () => {
       const el = editorRef.current;
       if (!el) return;
       el.focus();
@@ -82,11 +88,14 @@ export const CodeTab: React.FC<Props> = ({
       const nextTop = Math.max(0, (lineNum - 5) * LINE_HEIGHT_PX);
       el.scrollTop = nextTop;
       if (gutterRef.current) gutterRef.current.scrollTop = nextTop;
-    });
+    };
+    if (editorRef.current) focus();
+    else requestAnimationFrame(focus);
   };
 
   const jumpToLine = (targetLine: number) => {
-    const lines = rawConfig.split('\n');
+    if (!Number.isSafeInteger(targetLine) || targetLine <= 0) return;
+    const lines = text.split('\n');
     const clamped = Math.max(1, Math.min(targetLine, lines.length));
     let offset = 0;
     for (let i = 0; i < clamped - 1; i++) {
@@ -97,41 +106,29 @@ export const CodeTab: React.FC<Props> = ({
 
   const stepSearch = (delta: number) => {
     if (searchMatches.length === 0) return;
-    const nextIdx = (matchCursor + delta + searchMatches.length) % searchMatches.length;
+    const nextIdx = matchCursor < 0
+      ? (delta > 0 ? 0 : searchMatches.length - 1)
+      : (matchCursor + delta + searchMatches.length) % searchMatches.length;
     setMatchCursor(nextIdx);
     const start = searchMatches[nextIdx];
     focusOffsetRange(start, start + searchQuery.trim().length);
   };
 
   const handleEditorKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Tab') {
-      e.preventDefault();
-      const el = e.currentTarget;
-      const start = el.selectionStart;
-      const end = el.selectionEnd;
-      if (e.shiftKey) {
-        const lineStart = start > 0 ? rawConfig.lastIndexOf('\n', start - 1) + 1 : 0;
-        if (rawConfig.slice(lineStart, lineStart + 2) === '  ') {
-          const next = rawConfig.slice(0, lineStart) + rawConfig.slice(lineStart + 2);
-          onUpdateConfig(next);
-          requestAnimationFrame(() => {
-            el.selectionStart = Math.max(lineStart, start - 2);
-            el.selectionEnd = Math.max(lineStart, end - 2);
-          });
-        }
-      } else {
-        const next = rawConfig.slice(0, start) + '  ' + rawConfig.slice(end);
-        onUpdateConfig(next);
-        requestAnimationFrame(() => {
-          el.selectionStart = start + 2;
-          el.selectionEnd = start + 2;
-        });
-      }
-    }
+    if (e.key !== 'Tab') return;
+    e.preventDefault();
+    const el = e.currentTarget;
+    const next = indentSelection(el.value, el.selectionStart, el.selectionEnd, e.shiftKey);
+    if (next.text === el.value) return;
+    const direction = el.selectionDirection;
+    onUpdateConfig(next.text);
+    queueMicrotask(() => {
+      if (el.isConnected && el.value === next.text) el.setSelectionRange(next.start, next.end, direction);
+    });
   };
 
   const handleExport = () => {
-    const blob = new Blob([rawConfig], { type: 'application/json;charset=utf-8' });
+    const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -156,7 +153,9 @@ export const CodeTab: React.FC<Props> = ({
               <FileCode2 className="ico" strokeWidth={1.75} />
               {activeConfigFile}（无损 JSONC）
             </h2>
-            {analysis.syntaxErrors.length === 0 ? (
+            {!analysis.parsed && !analysis.syntaxErrors.length ? (
+              <span className="badge badge-rose">需要有效的 JSONC 对象</span>
+            ) : analysis.syntaxErrors.length === 0 ? (
               <span className="badge badge-emerald">语法正常 · {lineCount} 行</span>
             ) : (
               <span className="badge badge-rose">{analysis.syntaxErrors.length} 处语法错误</span>
@@ -208,7 +207,7 @@ export const CodeTab: React.FC<Props> = ({
                 style={{ width: 165, padding: '4px 9px' }}
                 placeholder="搜索源码关键词…"
                 value={searchQuery}
-                onChange={(e) => { setSearchQuery(e.target.value); setMatchCursor(0); }}
+                onChange={(e) => { setSearchQuery(e.target.value); setMatchCursor(-1); }}
                 onKeyDown={(e) => { if (e.key === 'Enter') stepSearch(e.shiftKey ? -1 : 1); }}
               />
               {searchQuery.trim() && (
@@ -225,20 +224,20 @@ export const CodeTab: React.FC<Props> = ({
                 </>
               )}
               <input
-                type="number"
+                type="text" inputMode="numeric" aria-invalid={!!jumpLineInput && !jumpLine}
                 className="input mono"
                 style={{ width: 84, padding: '4px 8px' }}
                 placeholder="行号"
                 value={jumpLineInput}
                 onChange={(e) => setJumpLineInput(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && Number(jumpLineInput) > 0) jumpToLine(Number(jumpLineInput));
+                  if (e.key === 'Enter' && jumpLine) jumpToLine(jumpLine);
                 }}
               />
               <button
                 className="btn btn-xs"
-                disabled={!(Number(jumpLineInput) > 0)}
-                onClick={() => jumpToLine(Number(jumpLineInput))}
+                disabled={!jumpLine}
+                onClick={() => jumpLine && jumpToLine(jumpLine)}
               >
                 跳行
               </button>
@@ -258,8 +257,8 @@ export const CodeTab: React.FC<Props> = ({
         )}
 
         {checkResult && (
-          <div className={`issue-item ${checkResult.ok ? 'issue-info' : 'issue-error'}`}>
-            <strong>{checkResult.ok ? 'sing-box check 通过' : 'sing-box check 报错'}</strong>
+          <div className={`issue-item ${checkResult.skipped || checkResult.ok ? 'issue-info' : 'issue-error'}`}>
+            <strong>{checkResult.skipped ? '已跳过 sing-box check' : checkResult.ok ? 'sing-box check 通过' : 'sing-box check 报错'}</strong>
             <div className="terminal" style={{ maxHeight: 160 }}>{checkResult.output}</div>
           </div>
         )}
@@ -273,7 +272,7 @@ export const CodeTab: React.FC<Props> = ({
               ref={editorRef}
               className="code-editor-area"
               spellCheck={false}
-              value={rawConfig}
+              value={text}
               onKeyDown={handleEditorKeyDown}
               onScroll={(e) => {
                 if (gutterRef.current) gutterRef.current.scrollTop = e.currentTarget.scrollTop;
@@ -324,14 +323,14 @@ export const CodeTab: React.FC<Props> = ({
         ) : (
           <div className="grid-2">
             {backups.map((b) => {
-              const isCompanion = /^(?:source|ruleset)[_/]/i.test(b.name);
+              const isCompanion = !isMainBackup(b.name);
               return (
                 <div key={b.name} className="stat-box">
                   <div className="row-between">
                     <div className="row" style={{ minWidth: 0 }}>
                       <span className="mono" style={{ wordBreak: 'break-all' }}>{b.name}</span>
                       <span className={`badge ${isCompanion ? 'badge-muted' : 'badge-sky'}`}>
-                        {isCompanion ? '伴生规则备份' : '主配置备份'}
+                        {isCompanion ? '伴生规则备份或未知来源' : '主配置备份'}
                       </span>
                     </div>
                     <button className="btn btn-sm" onClick={() => void onRestoreBackup(b.name)}>载入草稿</button>

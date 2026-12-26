@@ -17,9 +17,15 @@
         if ((window.ksu && typeof window.ksu.exec === 'function') || location.protocol.indexOf('http') !== 0) return;
         var j = function (r) { return r.ok ? r.json() : null; };
         var none = function () { return null; };
+        function warm(url) {
+          var ctrl = new AbortController();
+          var timer = setTimeout(function () { ctrl.abort(); }, 8000);
+          return fetch(url, { signal: ctrl.signal }).then(j).catch(none)
+            .finally(function () { clearTimeout(timer); });
+        }
         window.__sbEarly = {
-          env: fetch('/api/env').then(j).catch(none),
-          cfg: fetch('/api/fs/read?rel=config.json').then(j).catch(none)
+          env: warm('/api/env'),
+          cfg: warm('/api/fs/read?rel=config.json')
         };
       })();
     </script>

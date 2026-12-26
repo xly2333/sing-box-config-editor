@@ -1,4 +1,6 @@
-import { Plus } from 'lucide-react';
+import { isRecord } from '../core/analyzerHelpers';
+import { useRuleFilter, validPort, validRange } from './rulesInputs';
+import { ArrowDown, ArrowUp, Plus } from 'lucide-react';
 import React, { useMemo, useState } from 'react';
 import { addRouteRuleToConfig, moveRouteRuleInConfig, removeRouteRuleFromConfig } from '../core/configOps';
 import type { ConfigAnalysis } from '../core/types';
@@ -38,8 +40,8 @@ function descRule(r: any): string {
 export const RouteRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateConfig, onNotify }) => {
   const rules: any[] = Array.isArray(analysis.parsed?.route?.rules) ? analysis.parsed.route.rules : [];
   const targets: string[] = [
-    ...(Array.isArray(analysis.parsed?.outbounds) ? analysis.parsed.outbounds.map((o: any) => o?.tag).filter(Boolean) : []),
-    ...(Array.isArray(analysis.parsed?.endpoints) ? analysis.parsed.endpoints.map((e: any) => e?.tag).filter(Boolean) : [])
+    ...(Array.isArray(analysis.parsed?.outbounds) ? analysis.parsed.outbounds.map((o: any) => o?.tag).filter((t: unknown) => typeof t === 'string') : []),
+    ...(Array.isArray(analysis.parsed?.endpoints) ? analysis.parsed.endpoints.map((e: any) => e?.tag).filter((t: unknown) => typeof t === 'string') : [])
   ];
   const [mKey, setMKey] = useState('domain_suffix');
   const [mVal, setMVal] = useState('');
@@ -48,7 +50,7 @@ export const RouteRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
   const validTargets = new Set([...targets, '__reject__', '__drop__', '__hijack_dns__']);
   const effectiveTarget = validTargets.has(target) ? target : (targets[0] || '__reject__');
   const [atTop, setAtTop] = useState(true);
-  const [filterKw, setFilterKw] = useState('');
+  const [filterKw, setFilterKw] = useRuleFilter(rules.length);
   const [all, setAll] = useState(false);
 
   const ruleSetTags = useMemo(() => analysis.expandedRuleSets.map((r) => r.tag), [analysis.expandedRuleSets]);
@@ -63,12 +65,13 @@ export const RouteRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
 
     const rule: Record<string, any> = {};
     if (mKey === 'port') {
-      const ports = vals.map(Number).filter((n) => Number.isInteger(n) && n > 0 && n <= 65535);
-      if (ports.length === 0) {
-        onNotify('端口号须为 1–65535 之间的整数', false);
-        return;
-      }
-      rule.port = ports;
+      const bad = vals.find(v => !validPort(v));
+      if (bad) return onNotify(`端口「${bad}」无效，请输入 1–65535 的整数，整批未添加`, false);
+      rule.port = vals.map(Number);
+    } else if (mKey === 'port_range') {
+      const bad = vals.find(v => !validRange(v));
+      if (bad) return onNotify(`端口范围「${bad}」无效，请按 80:443 的格式填写`, false);
+      rule.port_range = vals;
     } else if (mKey === 'clash_mode') {
       rule.clash_mode = vals[0];
     } else {
@@ -103,6 +106,11 @@ export const RouteRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
     if (!kw) return all ? full : full.slice(0, 14);
     return full.filter(({ r }) => JSON.stringify(r).toLowerCase().includes(kw));
   }, [rules, filterKw, all]);
+
+  const section = analysis.parsed?.route;
+  if (section !== undefined && (!isRecord(section) || (section.rules !== undefined && !Array.isArray(section.rules)))) {
+    return <div className="card" role="alert">route 规则结构无效，请先在源码中修复。</div>;
+  }
 
   return (
     <div className="card">
@@ -205,9 +213,9 @@ export const RouteRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
               <span className="mono muted" style={{ wordBreak: 'break-all' }}>{descRule(r)}</span>
             </div>
             <div className="row">
-              <button className="btn btn-xs" disabled={i === 0} onClick={() => onUpdateConfig(moveRouteRuleInConfig(rawConfig, i, i - 1))}>↑</button>
-              <button className="btn btn-xs" disabled={i === rules.length - 1} onClick={() => onUpdateConfig(moveRouteRuleInConfig(rawConfig, i, i + 1))}>↓</button>
-              <button className="btn btn-xs" onClick={() => onUpdateConfig(removeRouteRuleFromConfig(rawConfig, i))}>删</button>
+              <button className="btn btn-xs" disabled={i === 0} onClick={() => onUpdateConfig(moveRouteRuleInConfig(rawConfig, i, i - 1))} title="上移"><ArrowUp className="ico-sm" strokeWidth={1.75} /></button>
+              <button className="btn btn-xs" disabled={i === rules.length - 1} onClick={() => onUpdateConfig(moveRouteRuleInConfig(rawConfig, i, i + 1))} title="下移"><ArrowDown className="ico-sm" strokeWidth={1.75} /></button>
+              <button className="btn btn-xs" onClick={() => onUpdateConfig(removeRouteRuleFromConfig(rawConfig, i))}>删除</button>
             </div>
           </div>
         ))}

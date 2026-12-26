@@ -1,4 +1,6 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+
+import { X } from 'lucide-react';
 
 interface ConfirmOptions {
   title?: string;
@@ -25,14 +27,7 @@ interface DialogContextValue {
 const DialogContext = createContext<DialogContextValue | null>(null);
 
 export function useDialog(): DialogContextValue {
-  const ctx = useContext(DialogContext);
-  if (!ctx) {
-    return {
-      confirm: async (opts) => window.confirm(typeof opts === 'string' ? opts : opts.message),
-      prompt: async (opts, def) => window.prompt(typeof opts === 'string' ? opts : opts.title, typeof opts === 'string' ? def : opts.defaultValue)
-    };
-  }
-  return ctx;
+  return useContext(DialogContext) ?? { confirm: async () => false, prompt: async () => null };
 }
 
 type ActiveModal =
@@ -44,131 +39,117 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [inputVal, setInputVal] = useState('');
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  const confirm = useCallback((raw: ConfirmOptions | string): Promise<boolean> => {
-    const opts: ConfirmOptions = typeof raw === 'string' ? { message: raw } : raw;
-    return new Promise<boolean>((resolve) => {
-      setModal((prev) => {
-        if (prev) {
-          if (prev.kind === 'confirm') prev.resolve(false);
-          else prev.resolve(null);
-        }
-        return { kind: 'confirm', opts, resolve };
-      });
-    });
+  const pending = useRef<ActiveModal | null>(null);
+  const mounted = useRef(true);
+  const previous = useRef<HTMLElement | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const title = useId();
+
+  const settle = useCallback((value: string | boolean | null) => {
+    const active = pending.current;
+    pending.current = null;
+    if (active?.kind === 'confirm') active.resolve(value === true);
+    else active?.resolve(typeof value === 'string' ? value : null);
   }, []);
 
-  const prompt = useCallback((raw: PromptOptions | string, defaultValue = ''): Promise<string | null> => {
-    const opts: PromptOptions = typeof raw === 'string' ? { title: raw, defaultValue } : raw;
-    setInputVal(opts.defaultValue ?? '');
-    return new Promise<string | null>((resolve) => {
-      setModal((prev) => {
-        if (prev) {
-          if (prev.kind === 'confirm') prev.resolve(false);
-          else prev.resolve(null);
-        }
-        return { kind: 'prompt', opts, resolve };
-      });
-    });
-  }, []);
-
-  useEffect(() => {
-    if (!modal) return;
-    if (modal.kind === 'prompt') {
-      requestAnimationFrame(() => {
-        inputRef.current?.focus();
-        inputRef.current?.select();
-      });
+  const open = useCallback((next: ActiveModal) => {
+    if (!pending.current && !previous.current && document.activeElement instanceof HTMLElement) {
+      previous.current = document.activeElement;
     }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        if (modal.kind === 'confirm') modal.resolve(false);
-        else modal.resolve(null);
-        setModal(null);
-      } else if (e.key === 'Enter' && modal.kind === 'confirm' && !modal.opts.danger) {
-        const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
-        if (activeTag === 'BUTTON') return;
-        e.preventDefault();
-        modal.resolve(true);
-        setModal(null);
-      }
+    settle(null);
+    pending.current = next;
+    if (!mounted.current) return settle(null);
+    setInputVal(next.kind === 'prompt' ? next.opts.defaultValue ?? '' : '');
+    setModal(next);
+  }, [settle]);
+
+  const ctxValue = useMemo<DialogContextValue>(() => ({
+    confirm: raw => new Promise(resolve => open({
+      kind: 'confirm', opts: typeof raw === 'string' ? { message: raw } : raw, resolve
+    })),
+    prompt: (raw, defaultValue) => new Promise(resolve => open({
+      kind: 'prompt', opts: typeof raw === 'string' ? { title: raw, defaultValue } : raw, resolve
+    }))
+  }), [open]);
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      settle(null);
+      previous.current?.focus();
+      previous.current = null;
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [modal]);
+  }, [settle]);
 
-  const ctxValue = useMemo(() => ({ confirm, prompt }), [confirm, prompt]);
+  const danger = modal?.kind === 'confirm' && modal.opts.danger;
+  useLayoutEffect(() => {
+    const panel = box.current;
+    if (!modal || !panel) {
+      if (!pending.current) {
+        previous.current?.focus();
+        previous.current = null;
+      }
+      return;
+    }
+    const first = inputRef.current ?? panel.querySelector<HTMLElement>(danger ? '.cancel' : '.btn-primary')!;
+    first.focus();
+    inputRef.current?.select();
+    const contain = (e: FocusEvent) => {
+      if (!panel.contains(e.target as Node)) first.focus();
+    };
+    document.addEventListener('focusin', contain);
+    return () => document.removeEventListener('focusin', contain);
+  }, [modal, danger]);
 
-  const closeConfirm = (result: boolean) => {
-    if (modal?.kind === 'confirm') modal.resolve(result);
+  const close = (submit = false) => {
+    if (pending.current !== modal) return;
+    settle(submit ? modal?.kind === 'prompt' ? inputVal : true : null);
     setModal(null);
   };
 
-  const closePrompt = (submit: boolean) => {
-    if (modal?.kind === 'prompt') {
-      modal.resolve(submit ? inputVal : null);
+  const capture = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    } else if (e.key === 'Enter' && (danger || e.target === inputRef.current)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!danger) close(true);
+    } else if (e.key === 'Tab') {
+      const controls = Array.from(box.current!.querySelectorAll<HTMLElement>('button,input'));
+      const i = controls.indexOf(document.activeElement as HTMLElement);
+      e.preventDefault();
+      controls[(i + (e.shiftKey ? -1 : 1) + controls.length) % controls.length].focus();
     }
-    setModal(null);
   };
 
   return (
     <DialogContext.Provider value={ctxValue}>
       {children}
       {modal && (
-        <div
-          className="modal-mask"
-          onClick={() => (modal.kind === 'confirm' ? closeConfirm(false) : closePrompt(false))}
-        >
-          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-mask" onClick={() => close()} onKeyDownCapture={capture}>
+          <div className="modal-box" ref={box} role="dialog" aria-modal="true" aria-labelledby={title}
+            onClick={e => e.stopPropagation()}>
             <div className="row-between">
-              <h3 className="card-title">
-                {modal.kind === 'confirm' ? (modal.opts.title || '操作确认') : modal.opts.title}
-              </h3>
-              <button
-                type="button"
-                className="btn btn-xs"
-                onClick={() => (modal.kind === 'confirm' ? closeConfirm(false) : closePrompt(false))}
-              >
-                ✕
+              <h3 id={title} className="card-title">{modal.opts.title || '操作确认'}</h3>
+              <button type="button" className="btn btn-xs" aria-label="关闭" onClick={() => close()}>
+                <X className="ico-sm" strokeWidth={1.75} />
               </button>
             </div>
-
-            {modal.kind === 'confirm' ? (
-              <div style={{ whiteSpace: 'pre-line', color: 'var(--text)' }}>
-                {modal.opts.message}
-              </div>
-            ) : (
-              <div className="field">
-                {modal.opts.message && <label>{modal.opts.message}</label>}
-                <input
-                  ref={inputRef}
-                  className="input mono"
-                  placeholder={modal.opts.placeholder || ''}
-                  value={inputVal}
-                  onChange={(e) => setInputVal(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      closePrompt(true);
-                    }
-                  }}
-                />
-              </div>
+            {modal.opts.message && <div style={{ whiteSpace: 'pre-line' }}>{modal.opts.message}</div>}
+            {modal.kind === 'prompt' && (
+              <input ref={inputRef} className="input mono" aria-labelledby={title}
+                placeholder={modal.opts.placeholder} value={inputVal} onChange={e => setInputVal(e.target.value)} />
             )}
-
             <div className="row" style={{ justifyContent: 'flex-end' }}>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => (modal.kind === 'confirm' ? closeConfirm(false) : closePrompt(false))}
-              >
+              <button type="button" className="btn btn-sm cancel" onClick={() => close()}>
                 {modal.opts.cancelLabel || '取消'}
               </button>
-              <button
-                type="button"
-                className={`btn btn-sm ${modal.kind === 'confirm' && modal.opts.danger ? 'btn-danger-solid' : 'btn-primary'}`}
-                onClick={() => (modal.kind === 'confirm' ? closeConfirm(true) : closePrompt(true))}
-              >
+              <button type="button" className={`btn btn-sm ${danger ? 'btn-danger-solid' : 'btn-primary'}`}
+                onClick={() => close(true)}>
                 {modal.opts.confirmLabel || '确定'}
               </button>
             </div>

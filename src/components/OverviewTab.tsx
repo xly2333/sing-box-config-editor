@@ -19,8 +19,11 @@ interface Props {
   activeConfigFile: string;
   rawConfig: string;
   analysis: ConfigAnalysis;
-  onProfileActivated: (content: string, name: string) => void;
-  onRefreshEnv: (forceReload?: boolean) => Promise<void>;
+  isDirty: boolean;
+  saving: boolean;
+  onActivateProfile: (name: string) => Promise<void>;
+  onSwitchWorkDir: (dir: string) => Promise<void>;
+  onRefreshEnv: () => Promise<void>;
   onQuickFix: (fix: NonNullable<LintIssue['fixable']>) => void;
   onNavigateTab?: (tab: 'overview' | 'rules' | 'providers' | 'features' | 'code') => void;
   onNotify: (msg: string, ok?: boolean) => void;
@@ -34,7 +37,7 @@ export const OverviewTab: React.FC<Props> = ({
   rawConfig,
   analysis,
   onRefreshEnv,
-  onProfileActivated,
+  onActivateProfile, onSwitchWorkDir, isDirty, saving,
   onQuickFix,
   onNavigateTab,
   onNotify
@@ -89,16 +92,6 @@ export const OverviewTab: React.FC<Props> = ({
     }
   };
 
-  const applyWorkDir = async () => {
-    if (!workDirInput.trim()) return;
-    try {
-      await bridge.setWorkDir(workDirInput.trim());
-      onNotify('工作目录已切换，正在重新加载配置');
-      await onRefreshEnv(true);
-    } catch (e: any) {
-      onNotify(`切换失败: ${e?.message || e}`, false);
-    }
-  };
 
   const errCount = analysis.issues.filter((i) => i.severity === 'error').length;
   const warnCount = analysis.issues.filter((i) => i.severity === 'warning').length;
@@ -178,7 +171,7 @@ export const OverviewTab: React.FC<Props> = ({
               {activeBox4.tproxyPort && <span className="badge badge-emerald">TPROXY: {activeBox4.tproxyPort}</span>}
               {activeBox4.redirPort && <span className="badge badge-muted">REDIR: {activeBox4.redirPort}</span>}
               <span className="badge badge-muted">TUN: {activeBox4.tunDevice}</span>
-              {activeBox4.ipv6 !== null && (
+              {typeof activeBox4.ipv6 === 'boolean' && (
                 <span className={`badge ${activeBox4.ipv6 ? 'badge-emerald' : 'badge-amber'}`}>
                   Box4 IPv6: {activeBox4.ipv6 ? '开' : '关'}
                 </span>
@@ -188,19 +181,19 @@ export const OverviewTab: React.FC<Props> = ({
         )}
 
         <div className="row">
-          <button className="btn" disabled={svcBusy || env?.adapter === 'offline'} onClick={() => void runService('start')}>
+          <button className="btn" disabled={saving || svcBusy || env?.adapter === 'offline'} onClick={() => void runService('start')}>
             <Play className="ico-sm" strokeWidth={1.75} />
             启动服务
           </button>
-          <button className="btn btn-primary" disabled={svcBusy || env?.adapter === 'offline'} onClick={() => void runService('restart')}>
+          <button className="btn btn-primary" disabled={saving || svcBusy || env?.adapter === 'offline'} onClick={() => void runService('restart')}>
             <RotateCw className="ico-sm" strokeWidth={1.75} />
             重启应用配置
           </button>
-          <button className="btn btn-danger-solid" disabled={svcBusy || env?.adapter === 'offline'} onClick={() => void runService('stop')}>
+          <button className="btn btn-danger-solid" disabled={saving || svcBusy || env?.adapter === 'offline'} onClick={() => void runService('stop')}>
             <Square className="ico-sm" strokeWidth={1.75} />
             停止服务
           </button>
-          <button className="btn" disabled={svcBusy || env?.adapter === 'offline'} onClick={() => void runService('recover')} title="撤回透明代理/NRPT规则并停止内核，立即恢复直连网络">
+          <button className="btn" disabled={saving || svcBusy || env?.adapter === 'offline'} onClick={() => void runService('recover')} title="撤回透明代理/NRPT规则并停止内核，立即恢复直连网络">
             <LifeBuoy className="ico-sm" strokeWidth={1.75} />
             紧急恢复网络
           </button>
@@ -217,7 +210,7 @@ export const OverviewTab: React.FC<Props> = ({
                 value={workDirInput}
                 onChange={(e) => setWorkDirInput(e.target.value)}
               />
-              <button className="btn" onClick={() => void applyWorkDir()}>
+              <button className="btn" disabled={saving || !workDirInput.trim()} onClick={() => void onSwitchWorkDir(workDirInput)}>
                 <FolderOpen className="ico-sm" strokeWidth={1.75} />
                 切换目录
               </button>
@@ -233,7 +226,7 @@ export const OverviewTab: React.FC<Props> = ({
         workDir={env?.workDir}
         activeConfigFile={activeConfigFile}
         rawConfig={rawConfig}
-        onProfileActivated={onProfileActivated}
+        onActivateProfile={onActivateProfile} isDirty={isDirty} saving={saving}
         onNotify={onNotify}
       />
 

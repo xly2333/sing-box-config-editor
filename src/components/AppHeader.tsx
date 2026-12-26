@@ -72,17 +72,17 @@ export const AppHeader: React.FC<Props> = ({
           title={lang === 'en' ? 'Switch active config file' : '切换当前工作目录下的配置文件'}
           aria-label={lang === 'en' ? 'Active config file' : '当前配置文件'}
           value={activeConfigFile}
-          disabled={loading}
+          disabled={loading || saving}
           onChange={(e) => onSwitchConfigFile(e.target.value)}
         >
           {configFiles.map((cf) => (
             <option key={cf} value={cf}>{cf}</option>
           ))}
         </select>
-        <button className="btn btn-sm" title="Undo (Ctrl+Z)" aria-label="Undo" disabled={!canUndo} onClick={onUndo}>
+        <button className="btn btn-sm" title="Undo (Ctrl+Z)" aria-label="Undo" disabled={loading || !canUndo} onClick={onUndo}>
           <Undo2 className="ico-sm" strokeWidth={1.75} />
         </button>
-        <button className="btn btn-sm" title="Redo (Ctrl+Y)" aria-label="Redo" disabled={!canRedo} onClick={onRedo}>
+        <button className="btn btn-sm" title="Redo (Ctrl+Y)" aria-label="Redo" disabled={loading || !canRedo} onClick={onRedo}>
           <Redo2 className="ico-sm" strokeWidth={1.75} />
         </button>
         <button className="btn btn-sm" title={lang === 'en' ? 'Save As' : '另存为新文件'} disabled={loading || saving} onClick={onSaveAs}>
@@ -92,7 +92,7 @@ export const AppHeader: React.FC<Props> = ({
         <button
           className="btn btn-sm"
           title={lang === 'en' ? 'Import JSONC / Clash / Xray / SIP008 / Base64 / URI / box.zip' : '导入 JSONC / Clash / Xray / SIP008 / Base64 / 分享链接 / box.zip'}
-          disabled={loading}
+          disabled={loading || saving}
           onClick={() => topImportRef.current?.click()}
         >
           <Upload className="ico-sm" strokeWidth={1.75} />
@@ -129,7 +129,7 @@ export const AppHeader: React.FC<Props> = ({
           {theme === 'dark' ? <Sun className="ico-sm" strokeWidth={1.75} /> : <Moon className="ico-sm" strokeWidth={1.75} />}
         </button>
         {isDirty && <span className="badge badge-amber">{lang === 'en' ? 'Unsaved' : '未保存'}</span>}
-        <button className="btn btn-sm" disabled={checking || loading} onClick={onRunCheck}>
+        <button className="btn btn-sm" disabled={checking || loading || saving} onClick={onRunCheck}>
           <ShieldCheck className="ico-sm" strokeWidth={1.75} />
           {checking ? (lang === 'en' ? 'Checking…' : '预检…') : (lang === 'en' ? 'Check' : '预检')}
         </button>

@@ -1,94 +1,40 @@
 import React, { useMemo, useState } from 'react';
-import { FileText, FlaskConical, LayoutGrid, Radio, Split } from 'lucide-react';
+import { FileText, FlaskConical, LayoutGrid, Radio, Split, X } from 'lucide-react';
 import { simulateDomainMatch } from '../core/analyzer';
-import { evaluatePolicyMatrix, parseClassicalRulesText } from '../core/ruleImport';
+import { ALL_FIELDS, FIELD_LABELS, addRules, localSources, readRules, removeRule, useRuleWriter, type RuleField, type RuleFiles } from './rulesLocal';
+import { evaluatePolicyMatrix } from '../core/ruleImport';
 import { DnsRulesCard } from './DnsRulesCard';
 import { DnsServersCard } from './DnsServersCard';
 import { RouteRulesCard } from './RouteRulesCard';
 import { RuleSetsManagerCard } from './RuleSetsManagerCard';
-import type { ConfigAnalysis } from '../core/types';
+import type { ConfigAnalysis, TraceStep } from '../core/types';
+
+const visibleTrace = (step: TraceStep) => step.matched || step.result === '已跳过' || step.summary.startsWith('无法确定');
 
 type RulesSubView = 'all' | 'local' | 'dns' | 'route' | 'sim';
 
-interface Props {
+interface Props extends RuleFiles {
   rawConfig: string;
   analysis: ConfigAnalysis;
-  localRuleSets: Record<string, any>;
-  onSaveLocalRuleSet: (tag: string, data: any) => Promise<boolean>;
   onUpdateConfig: (nextRaw: string) => void;
   onNotify: (msg: string, ok?: boolean) => void;
 }
 
-type RuleField =
-  | 'domain_suffix'
-  | 'domain'
-  | 'domain_keyword'
-  | 'domain_regex'
-  | 'ip_cidr'
-  | 'port'
-  | 'package_name'
-  | 'process_name';
+export const RulesTab: React.FC<Props> = props => <RulesContent key={props.workspaceEpoch} {...props} />;
 
-const ALL_FIELDS: RuleField[] = [
-  'domain_suffix',
-  'domain',
-  'domain_keyword',
-  'domain_regex',
-  'ip_cidr',
-  'port',
-  'package_name',
-  'process_name'
-];
-
-const DOMAIN_FIELDS: RuleField[] = ['domain', 'domain_suffix', 'domain_keyword', 'domain_regex'];
-const ISOLATED_FIELDS: RuleField[] = ['ip_cidr', 'port', 'package_name', 'process_name'];
-
-const FIELD_LABELS: Record<RuleField, string> = {
-  domain_suffix: '域名后缀 (domain_suffix)',
-  domain: '完整域名 (domain)',
-  domain_keyword: '关键词 (domain_keyword)',
-  domain_regex: '域名正则 (domain_regex)',
-  ip_cidr: 'IP CIDR (ip_cidr)',
-  port: '端口 (port)',
-  package_name: 'Android 包名 (package_name)',
-  process_name: '进程名 (process_name)'
-};
-
-function isSimpleEditableHeadlessRule(r: any): boolean {
-  if (!r || typeof r !== 'object' || r.type || r.invert) return false;
-  const keys = Object.keys(r);
-  if (keys.length === 0) return true;
-  if (!keys.every((k) => (ALL_FIELDS as string[]).includes(k))) return false;
-  const hasDom = keys.some((k) => (DOMAIN_FIELDS as string[]).includes(k));
-  const isoKeys = keys.filter((k) => (ISOLATED_FIELDS as string[]).includes(k));
-  if (hasDom && isoKeys.length === 0) return true;
-  if (!hasDom && isoKeys.length === 1) return true;
-  return false;
-}
-
-export const RulesTab: React.FC<Props> = ({
-  rawConfig,
-  analysis,
-  localRuleSets,
-  onSaveLocalRuleSet,
-  onUpdateConfig,
-  onNotify
-}) => {
+const RulesContent: React.FC<Props> = props => {
+  const { rawConfig, analysis, localRuleSets, onUpdateConfig, onNotify } = props;
   const [subView, setSubView] = useState<RulesSubView>('all');
-
-  const localTags = useMemo(() => {
-    const found = analysis.expandedRuleSets
-      .filter((r) => r.type === 'local' && r.format === 'source')
-      .map((r) => r.tag);
-    return found.length > 0 ? found : ['proxy', 'direct', 'block'];
-  }, [analysis.expandedRuleSets]);
-
-  const [selectedTag, setSelectedTag] = useState<string>(localTags[0] || 'proxy');
-  const activeTag = localTags.includes(selectedTag) ? selectedTag : (localTags[0] || 'proxy');
+  const sources = useMemo(() => localSources(analysis), [analysis]);
+  const localTags = sources.map(rs => rs.tag);
+  const [selectedTag, setSelectedTag] = useState('');
+  const active = sources.find(rs => rs.tag === selectedTag) ?? sources[0];
+  const activeTag = active?.tag;
+  const { reason, doc, saving, submit } = useRuleWriter(props, active);
+  const { editableMap, passthroughRules } = useMemo(() => readRules(doc), [doc]);
 
   const [addField, setAddField] = useState<RuleField>('domain_suffix');
   const [bulkInput, setBulkInput] = useState('');
-  const [savingLocal, setSavingLocal] = useState(false);
   const [expandedFields, setExpandedFields] = useState<Record<string, boolean>>({});
 
   const [simDomain, setSimDomain] = useState('openai.com');
@@ -99,100 +45,20 @@ export const RulesTab: React.FC<Props> = ({
   const [simNet, setSimNet] = useState<'tcp' | 'udp'>('tcp');
   const [showMatrix, setShowMatrix] = useState(false);
 
-  const activeRuleSetPath = useMemo(() => {
-    const found = analysis.expandedRuleSets.find((r) => r.tag === activeTag);
-    return found?.path || `./source/${activeTag}.json`;
-  }, [analysis.expandedRuleSets, activeTag]);
-
-  const currentDoc = localRuleSets[activeTag] || { version: 1, rules: [] };
-
-  const { editableMap, passthroughRules } = useMemo(() => {
-    const merged: Record<RuleField, string[]> = {
-      domain_suffix: [],
-      domain: [],
-      domain_keyword: [],
-      domain_regex: [],
-      ip_cidr: [],
-      port: [],
-      package_name: [],
-      process_name: []
-    };
-    const passthrough: any[] = [];
-    const rules = Array.isArray(currentDoc.rules) ? currentDoc.rules : [];
-    for (const r of rules) {
-      if (!isSimpleEditableHeadlessRule(r)) {
-        passthrough.push(r);
-        continue;
-      }
-      for (const k of ALL_FIELDS) {
-        const v = r?.[k];
-        if (typeof v === 'string' || typeof v === 'number') {
-          merged[k].push(String(v));
-        } else if (Array.isArray(v)) {
-          merged[k].push(...v.filter((x: any) => typeof x === 'string' || typeof x === 'number').map(String));
-        }
-      }
-    }
-    return { editableMap: merged, passthroughRules: passthrough };
-  }, [currentDoc]);
-
-  const persistRuleMap = async (nextMap: Record<RuleField, string[]>): Promise<boolean> => {
-    const nextRules: Record<string, any>[] = [];
-
-    const domObj: Record<string, string[]> = {};
-    for (const k of DOMAIN_FIELDS) {
-      const arr = Array.from(new Set((nextMap[k] || []).map((s) => s.trim()).filter(Boolean)));
-      if (arr.length > 0) domObj[k] = arr;
-    }
-    if (Object.keys(domObj).length > 0) nextRules.push(domObj);
-
-    for (const k of ISOLATED_FIELDS) {
-      const arr = Array.from(new Set((nextMap[k] || []).map((s) => s.trim()).filter(Boolean)));
-      if (arr.length === 0) continue;
-      if (k === 'port') {
-        const nums = arr.map((s) => Number(s)).filter((n) => Number.isInteger(n) && n > 0 && n <= 65535);
-        if (nums.length > 0) nextRules.push({ port: nums });
-      } else {
-        nextRules.push({ [k]: arr });
-      }
-    }
-
-    nextRules.push(...passthroughRules);
-
-    const nextDoc = {
-      ...currentDoc,
-      version: currentDoc.version || 1,
-      rules: nextRules
-    };
-    setSavingLocal(true);
-    try {
-      return await onSaveLocalRuleSet(activeTag, nextDoc);
-    } finally {
-      setSavingLocal(false);
-    }
-  };
-
   const handleBulkAdd = async () => {
-    const parsed = parseClassicalRulesText(bulkInput, addField);
-    if (parsed.count === 0) return;
-    const nextMap: Record<RuleField, string[]> = { ...editableMap };
-    for (const k of ALL_FIELDS) {
-      if (parsed.buckets[k].length > 0) {
-        nextMap[k] = [...(nextMap[k] || []), ...parsed.buckets[k]];
+    if (reason) return;
+    try {
+      if (await submit(addRules(bulkInput, addField))) {
+        setBulkInput(prev => prev === bulkInput ? '' : prev);
       }
-    }
-    const ok = await persistRuleMap(nextMap);
-    if (ok) {
-      setBulkInput('');
+    } catch (e) {
+      onNotify(e instanceof Error ? e.message : '规则集写入失败', false);
     }
   };
 
   const handleRemoveItem = async (field: RuleField, val: string) => {
-    const nextMap: Record<RuleField, string[]> = {
-      ...editableMap,
-      [field]: (editableMap[field] || []).filter((x) => x !== val)
-    };
-    await persistRuleMap(nextMap);
+    try { await submit(removeRule(field, val)); }
+    catch { onNotify('规则集写入失败', false); }
   };
 
   const matrixRows = useMemo(
@@ -245,22 +111,23 @@ export const RulesTab: React.FC<Props> = ({
           <div className="card-header">
             <h2 className="card-title">
               本地自定义分流规则
-              <span className="badge badge-emerald">热生效 · v{currentDoc.version || 1}</span>
+              {!reason && <span className="badge badge-emerald">热生效 · v{String(doc.version || 1)}</span>}
               {passthroughRules.length > 0 && (
                 <span className="badge badge-muted">保留 {passthroughRules.length} 条复合规则</span>
               )}
             </h2>
             <div className="segmented">
               {localTags.map((tag) => (
-                <button key={tag} className={activeTag === tag ? 'active' : ''} onClick={() => setSelectedTag(tag)}>
+                <button key={tag} className={activeTag === tag ? 'active' : ''} onClick={() => { setSelectedTag(tag); setBulkInput(''); }}>
                   {tag === 'proxy' ? '强制代理 (proxy)' : tag === 'direct' ? '强制直连 (direct)' : tag === 'block' ? '屏蔽拦截 (block)' : tag}
                 </button>
               ))}
             </div>
           </div>
 
+          {reason && <div role="alert" className="muted">只读 · {reason}</div>}
           <div className="muted">
-            文件：<span className="mono">{activeRuleSetPath}</span>（自动分离域名/IP/端口/包名规则项，避免误组合成 AND 条件）
+            文件：<span className="mono">{active?.path ?? '未选择'}</span>（自动分离域名/IP/端口/包名规则项，避免误组合成 AND 条件）
           </div>
 
           <div className="grid-2">
@@ -279,17 +146,17 @@ export const RulesTab: React.FC<Props> = ({
                   className="textarea mono flex-1"
                   rows={1}
                   placeholder={addField === 'port' ? '如: 41641 3478' : addField === 'package_name' ? '如: com.miHoYo.Yuanshen' : '例如: example.com 或 DOMAIN-SUFFIX,openai.com,Proxy'}
-                  value={bulkInput}
+                  disabled={!!reason} value={bulkInput}
                   onChange={(e) => setBulkInput(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey && !bulkInput.includes('\n')) {
+                    if (!e.nativeEvent.isComposing && e.key === 'Enter' && !e.shiftKey && !bulkInput.includes('\n')) {
                       e.preventDefault();
                       void handleBulkAdd();
                     }
                   }}
                 />
-                <button className="btn btn-primary" disabled={savingLocal} onClick={() => void handleBulkAdd()}>
-                  {savingLocal ? '写入中…' : '添加并生效'}
+                <button className="btn btn-primary" disabled={!!reason || saving} onClick={() => void handleBulkAdd()}>
+                  {saving ? '写入中…' : '添加并生效'}
                 </button>
               </div>
             </div>
@@ -304,7 +171,7 @@ export const RulesTab: React.FC<Props> = ({
                     {(expandedFields[field] ? editableMap[field] : editableMap[field].slice(0, 60)).map((val) => (
                       <span key={val} className="chip mono">
                         {val}
-                        <button title="删除" disabled={savingLocal} onClick={() => void handleRemoveItem(field, val)}>×</button>
+                        <button title="删除" disabled={!!reason || saving} onClick={() => void handleRemoveItem(field, val)}><X className="ico-sm" strokeWidth={1.75} /></button>
                       </span>
                     ))}
                     {editableMap[field].length > 60 && (
@@ -390,13 +257,13 @@ export const RulesTab: React.FC<Props> = ({
             <div className="grid-2">
               <div className="stat-box">
                 <span className="stat-label">DNS 规则命中轨迹</span>
-                {simResult.dnsTrace.filter((s) => s.matched).length === 0 ? (
+                {simResult.dnsTrace.filter(visibleTrace).length === 0 ? (
                   <div className="muted">纯 IP 输入直达路由层，跳过 DNS 解析</div>
                 ) : (
-                  simResult.dnsTrace.filter((s) => s.matched).map((s) => (
+                  simResult.dnsTrace.filter(visibleTrace).map((s) => (
                     <div key={s.index} className="col-stack">
                       <div>
-                        <span className="badge badge-emerald">命中 #{s.index}</span>{' '}
+                        <span className={s.matched ? 'badge badge-emerald' : 'badge badge-muted'}>{s.matched ? '命中' : '未命中'} #{s.index}</span>{' '}
                         <strong className="mono">{s.result}</strong>
                       </div>
                       <div className="muted mono">{s.summary}</div>
@@ -406,11 +273,11 @@ export const RulesTab: React.FC<Props> = ({
               </div>
               <div className="stat-box">
                 <span className="stat-label">路由规则命中轨迹 ({simNet.toUpperCase()})</span>
-                {simResult.routeTrace.filter((s) => s.matched).map((s) => (
+                {simResult.routeTrace.filter(visibleTrace).map((s) => (
                   <div key={s.index} className="col-stack">
                     <div>
                       <span className={`badge ${s.result.startsWith('outbound') || s.result.includes('reject') ? 'badge-sky' : 'badge-muted'}`}>
-                        #{s.index}
+                        {s.matched ? '命中' : '未命中'} #{s.index}
                       </span>{' '}
                       <strong className="mono">{s.result}</strong>
                     </div>

@@ -1,4 +1,7 @@
-import { Plus } from 'lucide-react';
+import { isRecord } from '../core/analyzerHelpers';
+import { dnsInsertIndex } from './dnsReferences';
+import { useRuleFilter } from './rulesInputs';
+import { ArrowDown, ArrowUp, Plus } from 'lucide-react';
 import React, { useMemo, useState } from 'react';
 import { addDnsRuleToConfig, moveDnsRuleInConfig, removeDnsRuleFromConfig } from '../core/configOps';
 import { insertJsoncArrayItem, patchJsonc } from '../core/jsonc';
@@ -48,7 +51,7 @@ export const DnsRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateCon
   const validTargets = new Set([...serverTags, '__noerror__', '__reject__']);
   const effectiveTarget = validTargets.has(target) ? target : (serverTags[0] || '__noerror__');
   const [posMode, setPosMode] = useState<'before-cn' | 'top' | 'before-final'>('before-cn');
-  const [filterKw, setFilterKw] = useState('');
+  const [filterKw, setFilterKw] = useRuleFilter(dnsRules.length);
   const [showAll, setShowAll] = useState(false);
 
   // Static hosts server editor
@@ -83,26 +86,7 @@ export const DnsRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateCon
       rule.server = effectiveTarget;
     }
 
-    let insertPos = dnsRules.length;
-    if (posMode === 'top') {
-      let p = 0;
-      while (p < dnsRules.length && (dnsRules[p]?.action === 'reject' || dnsRules[p]?.action === 'predefined') && p < 4) p++;
-      insertPos = p;
-    } else if (posMode === 'before-cn') {
-      const cnIdx = dnsRules.findIndex((r) => {
-        const s = JSON.stringify(r);
-        return s.includes('"cn"') || s.includes('".cn"');
-      });
-      if (cnIdx !== -1) insertPos = cnIdx;
-      else {
-        const uncondIdx = dnsRules.findIndex((r) => r && Object.keys(r).length === 1 && typeof r.server === 'string');
-        insertPos = uncondIdx !== -1 ? uncondIdx : dnsRules.length;
-      }
-    } else {
-      const uncondIdx = dnsRules.findIndex((r) => r && Object.keys(r).length === 1 && typeof r.server === 'string');
-      insertPos = uncondIdx !== -1 ? uncondIdx : dnsRules.length;
-    }
-
+    const insertPos = dnsInsertIndex(dnsRules, posMode);
     onUpdateConfig(addDnsRuleToConfig(rawConfig, rule, insertPos));
     setMVal('');
     onNotify(`已插入 DNS 规则 #${insertPos + 1}`);
@@ -146,6 +130,11 @@ export const DnsRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateCon
     if (!kw) return showAll ? all : all.slice(0, 12);
     return all.filter(({ r }) => JSON.stringify(r).toLowerCase().includes(kw));
   }, [dnsRules, filterKw, showAll]);
+
+  const section = analysis.parsed?.dns;
+  if (section !== undefined && (!isRecord(section) || (section.rules !== undefined && !Array.isArray(section.rules)))) {
+    return <div className="card" role="alert">dns 规则结构无效，请先在源码中修复。</div>;
+  }
 
   return (
     <div className="card">
@@ -242,9 +231,9 @@ export const DnsRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateCon
                 <span className="mono muted" style={{ wordBreak: 'break-all' }}>{summarizeDnsRule(r)}</span>
               </div>
               <div className="row">
-                <button className="btn btn-xs" disabled={i === 0} onClick={() => onUpdateConfig(moveDnsRuleInConfig(rawConfig, i, i - 1))}>↑</button>
-                <button className="btn btn-xs" disabled={i === dnsRules.length - 1} onClick={() => onUpdateConfig(moveDnsRuleInConfig(rawConfig, i, i + 1))}>↓</button>
-                <button className="btn btn-xs" onClick={() => onUpdateConfig(removeDnsRuleFromConfig(rawConfig, i))}>删</button>
+                <button className="btn btn-xs" disabled={i === 0} onClick={() => onUpdateConfig(moveDnsRuleInConfig(rawConfig, i, i - 1))} title="上移"><ArrowUp className="ico-sm" strokeWidth={1.75} /></button>
+                <button className="btn btn-xs" disabled={i === dnsRules.length - 1} onClick={() => onUpdateConfig(moveDnsRuleInConfig(rawConfig, i, i + 1))} title="下移"><ArrowDown className="ico-sm" strokeWidth={1.75} /></button>
+                <button className="btn btn-xs" onClick={() => onUpdateConfig(removeDnsRuleFromConfig(rawConfig, i))}>删除</button>
               </div>
             </div>
           );

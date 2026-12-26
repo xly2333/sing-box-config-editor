@@ -1,5 +1,7 @@
 import { ChevronDown, ChevronRight, Plus } from 'lucide-react';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { findNodeAtLocation, parseTree } from 'jsonc-parser';
+import { CheckedInput, jsonNumber } from './featuresInputs';
 import { insertJsoncArrayItem, patchJsonc, removeJsoncArrayItem } from '../core/jsonc';
 
 interface Props {
@@ -15,15 +17,19 @@ function parseTypedInput(kind: NewValKind, raw: string): { ok: boolean; value?: 
   if (kind === 'boolean') return { ok: true, value: raw.trim().toLowerCase() !== 'false' && raw.trim() !== '0' };
   if (kind === 'string') return { ok: true, value: raw };
   if (kind === 'number') {
-    const n = Number(raw);
-    return Number.isFinite(n) ? { ok: true, value: n } : { ok: false, error: '请输入合法数字' };
+    const n = jsonNumber(raw);
+    return n !== undefined ? { ok: true, value: n } : { ok: false, error: '请输入有限的 JSON 数字' };
   }
   if (kind === 'object') return { ok: true, value: {} };
   if (kind === 'array') return { ok: true, value: [] };
   try {
-    return { ok: true, value: JSON.parse(raw) };
-  } catch (e: any) {
-    return { ok: false, error: `JSON 格式错误: ${e?.message || e}` };
+    const value = JSON.parse(raw, (_, v) => {
+      if (typeof v === 'number' && !Number.isFinite(v)) throw new RangeError();
+      return v;
+    });
+    return { ok: true, value };
+  } catch {
+    return { ok: false, error: '请检查 JSON 格式及数字范围' };
   }
 }
 
@@ -35,6 +41,15 @@ export const JsonTreeCard: React.FC<Props> = ({ rawConfig, parsed, onUpdateConfi
   const [newKind, setNewKind] = useState<NewValKind>('boolean');
   const [newValStr, setNewValStr] = useState('true');
 
+  const [arrayRevision, setArrayRevision] = useState(0);
+  const resetAdd = (target: string | null) => {
+    setAddingAt(target);
+    setNewKey('');
+    setNewValStr(newKind === 'boolean' ? 'true' : '');
+  };
+  // Undo and edits in other cards may also change the object at an array index.
+  useEffect(() => { resetAdd(null); }, [rawConfig]);
+
   const kw = filterKw.trim().toLowerCase();
 
   const toggleOpen = (pKey: string) => {
@@ -44,30 +59,38 @@ export const JsonTreeCard: React.FC<Props> = ({ rawConfig, parsed, onUpdateConfi
   const subtreeMatches = useMemo(() => {
     if (!kw || !parsed) return null;
     const matchSet = new Set<string>();
-    const walk = (val: any, pathStr: string): boolean => {
+    const walk = (val: any, path: (string | number)[], pathStr: string): boolean => {
       let hit = pathStr.toLowerCase().includes(kw);
       if (val === null || typeof val !== 'object') {
         if (String(val).toLowerCase().includes(kw)) hit = true;
       } else if (Array.isArray(val)) {
         val.forEach((item, idx) => {
-          if (walk(item, `${pathStr}[${idx}]`)) hit = true;
+          if (walk(item, [...path, idx], `${pathStr}[${idx}]`)) hit = true;
         });
       } else {
         for (const [k, v] of Object.entries(val)) {
-          if (walk(v, pathStr ? `${pathStr}.${k}` : k)) hit = true;
+          if (walk(v, [...path, k], pathStr ? `${pathStr}.${k}` : k)) hit = true;
         }
       }
-      if (hit) matchSet.add(pathStr);
+      if (hit) matchSet.add(JSON.stringify(path));
       return hit;
     };
-    walk(parsed, '');
+    walk(parsed, [], '');
     return matchSet;
   }, [parsed, kw]);
 
   if (!parsed) return null;
 
-  const commitAdd = (parentPath: (string | number)[], isArray: boolean, arrLen: number) => {
-    if (!isArray && !newKey.trim()) {
+  const commitAdd = (parentPath: (string | number)[], parent: Record<string, unknown> | unknown[]) => {
+    const isArray = Array.isArray(parent);
+    const key = newKey.trim();
+    // jsonc-parser can omit __proto__ from the parsed object's own keys.
+    const ast = key === '__proto__' ? parseTree(rawConfig, [], { allowTrailingComma: true }) : undefined;
+    if (!isArray && (Object.hasOwn(parent, key) || (ast && findNodeAtLocation(ast, [...parentPath, key])))) {
+      onNotify('同名键已存在，请直接编辑原字段', false);
+      return;
+    }
+    if (!isArray && !key) {
       onNotify('请输入属性键名', false);
       return;
     }
@@ -77,19 +100,18 @@ export const JsonTreeCard: React.FC<Props> = ({ rawConfig, parsed, onUpdateConfi
       return;
     }
     if (isArray) {
-      onUpdateConfig(insertJsoncArrayItem(rawConfig, parentPath, arrLen, parsedVal.value));
+      onUpdateConfig(insertJsoncArrayItem(rawConfig, parentPath, parent.length, parsedVal.value));
       onNotify(`已向 ${parentPath.join('.') || 'root'} 追加数组项`);
     } else {
-      onUpdateConfig(patchJsonc(rawConfig, [...parentPath, newKey.trim()], parsedVal.value));
-      onNotify(`已写入字段 ${[...parentPath, newKey.trim()].join('.')}`);
+      onUpdateConfig(patchJsonc(rawConfig, [...parentPath, key], parsedVal.value));
+      onNotify(`已写入字段 ${[...parentPath, key].join('.')}`);
     }
-    setAddingAt(null);
-    setNewKey('');
-    setNewValStr(newKind === 'boolean' ? 'true' : '');
+    resetAdd(null);
   };
 
-  const renderNode = (val: any, path: (string | number)[], pathKey: string, depth: number): React.ReactNode => {
-    if (subtreeMatches && pathKey && !subtreeMatches.has(pathKey)) return null;
+  const renderNode = (val: any, path: (string | number)[], depth: number): React.ReactNode => {
+    const pathKey = JSON.stringify(path);
+    if (subtreeMatches && depth && !subtreeMatches.has(pathKey)) return null;
 
     const label = path.length === 0 ? '$ (顶层配置根对象)' : String(path[path.length - 1]);
     const parentIsArray = path.length > 0 && typeof path[path.length - 1] === 'number';
@@ -98,12 +120,19 @@ export const JsonTreeCard: React.FC<Props> = ({ rawConfig, parsed, onUpdateConfi
 
     const handleDeleteSelf = () => {
       if (path.length === 0) return;
+      resetAdd(null);
+      const affected = parentIsArray ? path.slice(0, -1) : path;
+      setOpenPaths(prev => Object.fromEntries(Object.entries(prev).filter(([key]) => {
+        const parts = JSON.parse(key);
+        return (parentIsArray && parts.length === affected.length) || !affected.every((p, i) => parts[i] === p);
+      })));
       if (parentIsArray) {
+        setArrayRevision(n => n + 1);
         onUpdateConfig(removeJsoncArrayItem(rawConfig, path.slice(0, -1), Number(path[path.length - 1])));
       } else {
         onUpdateConfig(patchJsonc(rawConfig, path, undefined));
       }
-      onNotify(`已移除 ${pathKey}`);
+      onNotify(`已移除 ${path.join('.')}`);
     };
 
     if (!isObj && !isArr) {
@@ -112,25 +141,15 @@ export const JsonTreeCard: React.FC<Props> = ({ rawConfig, parsed, onUpdateConfi
           <span className="mono" style={{ fontWeight: 600 }}>
             {parentIsArray ? `[${label}]` : label}
           </span>
-          <div className="row" style={{ flex: 1, justifyContent: 'flex-end' }}>
+          <div className="row">
             {typeof val === 'boolean' ? (
               <label className="toggle">
                 <input type="checkbox" checked={val} onChange={(e) => onUpdateConfig(patchJsonc(rawConfig, path, e.target.checked))} />
                 <span className="toggle-slider" />
               </label>
             ) : typeof val === 'number' ? (
-              <input
-                type="number"
-                className="input mono"
-                style={{ width: 150, padding: '4px 8px' }}
-                value={val}
-                onChange={(e) => {
-                  const s = e.target.value;
-                  if (s === '') return;
-                  const n = Number(s);
-                  if (Number.isFinite(n)) onUpdateConfig(patchJsonc(rawConfig, path, n));
-                }}
-              />
+              <CheckedInput kind="number" label={label} value={val}
+                onCommit={n => onUpdateConfig(patchJsonc(rawConfig, path, n))} />
             ) : (
               <input
                 className="input mono"
@@ -150,7 +169,7 @@ export const JsonTreeCard: React.FC<Props> = ({ rawConfig, parsed, onUpdateConfi
     const isOpen = depth === 0 || Boolean(kw) || Boolean(openPaths[pathKey]);
 
     return (
-      <div key={pathKey || 'root'} className="sub-card" style={{ padding: depth === 0 ? 0 : '8px 10px', border: depth === 0 ? 'none' : undefined, background: depth === 0 ? 'transparent' : undefined }}>
+      <div key={pathKey} className="sub-card json-node" style={depth === 0 ? { padding: 0, border: 'none', background: 'transparent' } : undefined}>
         <div className="row-between">
           <button
             type="button"
@@ -167,7 +186,7 @@ export const JsonTreeCard: React.FC<Props> = ({ rawConfig, parsed, onUpdateConfi
               className="btn btn-xs"
               onClick={() => {
                 setOpenPaths((p) => ({ ...p, [pathKey]: true }));
-                setAddingAt(addingAt === pathKey ? null : pathKey);
+                resetAdd(addingAt === pathKey ? null : pathKey);
               }}
             >
               <Plus className="ico-sm" strokeWidth={1.75} />{isArr ? '追加项' : '新增键'}
@@ -198,7 +217,6 @@ export const JsonTreeCard: React.FC<Props> = ({ rawConfig, parsed, onUpdateConfi
                   const k = e.target.value as NewValKind;
                   setNewKind(k);
                   if (k === 'boolean') setNewValStr('true');
-                  else if (k === 'number') setNewValStr('0');
                   else setNewValStr('');
                 }}
               >
@@ -217,26 +235,26 @@ export const JsonTreeCard: React.FC<Props> = ({ rawConfig, parsed, onUpdateConfi
               ) : newKind !== 'object' && newKind !== 'array' ? (
                 <input
                   className="input mono"
-                  style={{ flex: 1, minWidth: 140, padding: '4px 8px' }}
+                  style={{ flex: '1 1 140px', minWidth: 0, padding: '4px 8px' }}
                   placeholder={newKind === 'json' ? '如 {"enabled":true}' : '输入值'}
                   value={newValStr}
                   onChange={(e) => setNewValStr(e.target.value)}
                 />
               ) : null}
-              <button className="btn btn-xs" onClick={() => commitAdd(path, isArr, isArr ? val.length : 0)}>写入</button>
-              <button className="btn btn-xs" onClick={() => setAddingAt(null)}>取消</button>
+              <button className="btn btn-xs" onClick={() => commitAdd(path, val)}>写入</button>
+              <button className="btn btn-xs" onClick={() => resetAdd(null)}>取消</button>
             </div>
           </div>
         )}
 
         {isOpen && depth < 7 && (() => {
           if (isArr) {
-            const indexed = val.map((child: any, idx: number) => ({ child, idx, key: `${pathKey}[${idx}]` }));
+            const indexed = val.map((child: any, idx: number) => ({ child, idx, key: JSON.stringify([...path, idx]) }));
             const filtered = subtreeMatches ? indexed.filter((it: { key: string }) => subtreeMatches.has(it.key)) : indexed;
             return (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6, paddingLeft: depth === 0 ? 0 : 10 }}>
+              <div key={arrayRevision} style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6, paddingLeft: depth === 0 ? 0 : 'var(--tree-indent)' }}>
                 {filtered.slice(0, 60).map((it: { child: any; idx: number; key: string }) =>
-                  renderNode(it.child, [...path, it.idx], it.key, depth + 1)
+                  renderNode(it.child, [...path, it.idx], depth + 1)
                 )}
                 {filtered.length > 60 && (
                   <div className="muted">匹配结果共 {filtered.length} 项，已展示前 60 项，可用上方关键词继续缩小范围。</div>
@@ -245,8 +263,8 @@ export const JsonTreeCard: React.FC<Props> = ({ rawConfig, parsed, onUpdateConfi
             );
           }
           return (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6, paddingLeft: depth === 0 ? 0 : 10 }}>
-              {Object.entries(val).map(([k, v]) => renderNode(v, [...path, k], pathKey ? `${pathKey}.${k}` : k, depth + 1))}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6, paddingLeft: depth === 0 ? 0 : 'var(--tree-indent)' }}>
+              {Object.entries(val).map(([k, v]) => renderNode(v, [...path, k], depth + 1))}
             </div>
           );
         })()}
@@ -266,7 +284,7 @@ export const JsonTreeCard: React.FC<Props> = ({ rawConfig, parsed, onUpdateConfi
           onChange={(e) => setFilterKw(e.target.value)}
         />
       </div>
-      {renderNode(parsed, [], '', 0)}
+      {renderNode(parsed, [], 0)}
     </div>
   );
 };

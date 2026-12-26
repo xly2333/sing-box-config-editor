@@ -4,7 +4,10 @@ import { addRouteRuleToConfig } from '../core/configOps';
 import { insertJsoncArrayItem, patchJsonc, removeJsoncArrayItem } from '../core/jsonc';
 import { switchRuleSetDownloadChannel, switchRuleSetMirror } from '../core/presets';
 import { CURATED_REMOTE_RULESETS, type CuratedRuleSetItem } from '../core/ruleImport';
-import { DNS_STRATEGIES, type ConfigAnalysis } from '../core/types';
+import { RouteDefaults } from './rulesRouteDefaults';
+import { RuleInput, validDuration } from './rulesInputs';
+import { isRecord } from '../core/analyzerHelpers';
+import { type ConfigAnalysis } from '../core/types';
 
 interface Props {
   rawConfig: string;
@@ -31,13 +34,6 @@ export const RuleSetsManagerCard: React.FC<Props> = ({ rawConfig, analysis, onUp
   const setRouteField = (subPath: (string | number)[], val: unknown) => {
     onUpdateConfig(patchJsonc(rawConfig, ['route', ...subPath], val));
   };
-
-  const defResSrv = typeof route.default_domain_resolver === 'string'
-    ? route.default_domain_resolver
-    : (route.default_domain_resolver?.server || '');
-  const defResStrat = typeof route.default_domain_resolver === 'object'
-    ? (route.default_domain_resolver?.strategy || '')
-    : '';
 
   const applyMirror = (mirror: 'jsdelivr' | 'gh-proxy' | 'raw') => {
     const next = switchRuleSetMirror(rawConfig, mirror);
@@ -113,6 +109,12 @@ export const RuleSetsManagerCard: React.FC<Props> = ({ rawConfig, analysis, onUp
       onNotify('请填写规则集 tag 与 URL / 本地路径', false);
       return;
     }
+    if (new Set(tags).size !== tags.length || analysis.expandedRuleSets.some(rs => tags.includes(rs.tag))) {
+      return onNotify('规则集 tag 重复，请使用不同名称', false);
+    }
+    if (rsType === 'remote' && rsInterval.trim() && !validDuration(rsInterval.trim())) {
+      return onNotify('请输入有效的更新间隔，如 48h', false);
+    }
     const tagField = tags.length === 1 ? tags[0] : tags;
     const item: Record<string, any> = {
       type: rsType,
@@ -135,6 +137,10 @@ export const RuleSetsManagerCard: React.FC<Props> = ({ rawConfig, analysis, onUp
     setShowAdd(false);
     onNotify(`已添加规则集「${tags.join(', ')}」`);
   };
+
+  if ((cfg.route !== undefined && !isRecord(cfg.route)) || (route.rule_set !== undefined && !Array.isArray(route.rule_set))) {
+    return <div className="card" role="alert">路由结构无效，请在源码中检查 route 和 rule_set。</div>;
+  }
 
   return (
     <div className="card">
@@ -163,55 +169,7 @@ export const RuleSetsManagerCard: React.FC<Props> = ({ rawConfig, analysis, onUp
               {analysis.outboundTags.map((t) => <option key={t} value={t}>{t}</option>)}
             </select>
           </div>
-          <div className="field">
-            <label>默认域名解析器 (default_domain_resolver)</label>
-            <div className="row">
-              <select
-                className="select mono"
-                style={{ flex: 1 }}
-                value={defResSrv}
-                onChange={(e) => {
-                  const srv = e.target.value;
-                  if (!srv) setRouteField(['default_domain_resolver'], undefined);
-                  else setRouteField(['default_domain_resolver'], defResStrat ? { server: srv, strategy: defResStrat } : { server: srv, strategy: 'prefer_ipv4' });
-                }}
-              >
-                <option value="">未指定</option>
-                {analysis.dnsServerTags.map((t) => <option key={t} value={t}>{t}</option>)}
-              </select>
-              {defResSrv && (
-                <select
-                  className="select mono"
-                  style={{ width: 118 }}
-                  value={defResStrat}
-                  onChange={(e) => setRouteField(['default_domain_resolver'], { server: defResSrv, ...(e.target.value ? { strategy: e.target.value } : {}) })}
-                >
-                  {DNS_STRATEGIES.map((st) => <option key={st} value={st}>{st || '默认策略'}</option>)}
-                </select>
-              )}
-            </div>
-          </div>
-          <div className="field">
-            <label>双栈回退延迟 (default_fallback_delay) & 标记</label>
-            <div className="row">
-              <input
-                className="input mono"
-                style={{ flex: 1 }}
-                placeholder="如 300ms"
-                value={route.default_fallback_delay || ''}
-                onChange={(e) => setRouteField(['default_fallback_delay'], e.target.value.trim() || undefined)}
-              />
-              <input
-                type="number"
-                className="input mono"
-                style={{ width: 92 }}
-                placeholder="mark"
-                title="route.default_mark"
-                value={route.default_mark ?? ''}
-                onChange={(e) => setRouteField(['default_mark'], e.target.value ? Number(e.target.value) : undefined)}
-              />
-            </div>
-          </div>
+          <RouteDefaults route={route} servers={analysis.dnsServerTags} setRouteField={setRouteField} />
         </div>
 
         <div className="grid-3">
@@ -312,6 +270,9 @@ export const RuleSetsManagerCard: React.FC<Props> = ({ rawConfig, analysis, onUp
 
       <div className="grid-2">
         {rawRuleSets.map((rs, idx) => {
+          if (!isRecord(rs) || typeof rs.type !== 'string') {
+            return <div key={idx} role="alert">规则集 #{idx + 1} 结构无效，请在源码中修复。</div>;
+          }
           const tagLabel = Array.isArray(rs?.tag) ? rs.tag.join(', ') : String(rs?.tag || `#${idx + 1}`);
           const chField = usesHttpClients ? 'http_client' : 'download_detour';
           return (
@@ -349,12 +310,8 @@ export const RuleSetsManagerCard: React.FC<Props> = ({ rawConfig, analysis, onUp
                       <option value="">{chField}: 默认</option>
                       {channelOptions.map((c) => <option key={c} value={c}>{chField}: {c}</option>)}
                     </select>
-                    <input
-                      className="input mono"
-                      placeholder="更新间隔 (如 48h)"
-                      value={rs.update_interval || ''}
-                      onChange={(e) => setRouteField(['rule_set', idx, 'update_interval'], e.target.value || undefined)}
-                    />
+                    <RuleInput kind="duration" placeholder="更新间隔 (如 48h)" value={rs.update_interval}
+                      onCommit={v => setRouteField(['rule_set', idx, 'update_interval'], v)} />
                   </div>
                 </>
               ) : rs?.type === 'local' ? (
@@ -366,9 +323,10 @@ export const RuleSetsManagerCard: React.FC<Props> = ({ rawConfig, analysis, onUp
                   />
                   <select
                     className="select mono"
-                    value={rs.format || 'source'}
+                    value={rs.format || ''}
                     onChange={(e) => setRouteField(['rule_set', idx, 'format'], e.target.value)}
                   >
+                    <option value="" disabled>未指定格式</option>
                     <option value="source">format: source (.json)</option>
                     <option value="binary">format: binary (.srs)</option>
                   </select>

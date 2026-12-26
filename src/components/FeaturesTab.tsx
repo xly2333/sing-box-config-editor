@@ -1,5 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Braces, Cpu, LayoutGrid, Network, Smartphone } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Braces, Cpu, LayoutGrid, Network, Smartphone, X } from 'lucide-react';
+import { FeaturesBox4 } from './featuresBox4';
+import { isRecord } from '../core/analyzerHelpers';
 import { patchJsonc } from '../core/jsonc';
 import {
   applyAntiCheatShield,
@@ -11,12 +13,14 @@ import { InboundsManagerCard } from './InboundsManagerCard';
 import { JsonTreeCard } from './JsonTreeCard';
 import { SystemServicesCard } from './SystemServicesCard';
 import { TailscaleCard } from './TailscaleCard';
-import type { Box4ConfigInfo, Box4ExtraInfo, ConfigAnalysis, EnvInfo, PlatformBridge } from '../core/types';
+import type { Box4ConfigInfo, ConfigAnalysis, EnvInfo, PlatformBridge } from '../core/types';
 
 type FeaturesSubView = 'all' | 'network' | 'mobile' | 'system' | 'tree';
 
 interface Props {
   bridge?: PlatformBridge;
+  expectedWorkDir?: string;
+  workspaceEpoch?: number;
   rawConfig: string;
   env: EnvInfo | null;
   activeBox4: Box4ConfigInfo | null;
@@ -26,7 +30,12 @@ interface Props {
   onNotify: (msg: string, ok?: boolean) => void;
 }
 
-export const FeaturesTab: React.FC<Props> = ({
+export const FeaturesTab: React.FC<Props> = (props) => (
+  <FeatureWorkspace key={JSON.stringify([props.workspaceEpoch, props.expectedWorkDir, props.env?.workDir])} {...props} />
+);
+
+const FeatureWorkspace: React.FC<Props> = ({
+  expectedWorkDir,
   bridge,
   rawConfig,
   env,
@@ -37,73 +46,12 @@ export const FeaturesTab: React.FC<Props> = ({
   onNotify
 }) => {
   const [subView, setSubView] = useState<FeaturesSubView>('all');
-  const cfg = analysis.parsed || {};
+  const cfg = isRecord(analysis.parsed) ? analysis.parsed : {};
   const inbounds: any[] = Array.isArray(cfg.inbounds) ? cfg.inbounds : [];
   const tunIdx = inbounds.findIndex((i) => i?.type === 'tun');
 
   const gameDomainsInfo = useMemo(() => extractGameDomains(cfg), [cfg]);
   const [newGameDomain, setNewGameDomain] = useState('');
-
-  const [b4Extra, setB4Extra] = useState<Box4ExtraInfo | null>(null);
-  const [b4Busy, setB4Busy] = useState(false);
-  const [b4Mode, setB4Mode] = useState<number>(0);
-  const [b4Ipv6, setB4Ipv6] = useState<boolean>(true);
-  const [b4BlockQuic, setB4BlockQuic] = useState<boolean>(false);
-  const [b4Perf, setB4Perf] = useState<boolean>(false);
-  const [b4AppEnable, setB4AppEnable] = useState<boolean>(false);
-  const [b4AppMode, setB4AppMode] = useState<string>('blacklist');
-  const [b4BypassApps, setB4BypassApps] = useState<string>('');
-  const [b4ProxyApps, setB4ProxyApps] = useState<string>('');
-
-  const loadBox4Extra = async () => {
-    if (!bridge?.getBox4Extra) return;
-    try {
-      const ex = await bridge.getBox4Extra();
-      setB4Extra(ex);
-      if (ex.available) {
-        setB4Mode(ex.proxyMode ?? 0);
-        setB4Ipv6((ex.proxyIpv6 ?? 0) === 1);
-        setB4BlockQuic(Boolean(ex.blockQuic));
-        setB4Perf(Boolean(ex.perfMode));
-        setB4AppEnable(Boolean(ex.appProxyEnable));
-        setB4AppMode(ex.appProxyMode || 'blacklist');
-        setB4BypassApps(ex.bypassAppsList || '');
-        setB4ProxyApps(ex.proxyAppsList || '');
-      }
-    } catch { /* ignore */ }
-  };
-
-  useEffect(() => {
-    void loadBox4Extra();
-  }, [bridge, env?.box4]);
-
-  const handleSaveBox4Settings = async () => {
-    if (!bridge?.updateBox4Settings) return;
-    setB4Busy(true);
-    try {
-      const r = await bridge.updateBox4Settings({
-        PROXY_MODE: b4Mode,
-        PROXY_IPV6: b4Ipv6 ? 1 : 0,
-        BLOCK_QUIC: b4BlockQuic,
-        PERFORMANCE_MODE: b4Perf,
-        APP_PROXY_ENABLE: b4AppEnable,
-        APP_PROXY_MODE: b4AppMode,
-        BYPASS_APPS_LIST: b4BypassApps.trim(),
-        PROXY_APPS_LIST: b4ProxyApps.trim()
-      });
-      if (r.ok) {
-        onNotify(r.message || '已更新 tproxy.conf 设置');
-        await loadBox4Extra();
-        await onRefreshEnv();
-      } else {
-        onNotify(r.error || '更新 tproxy.conf 失败', false);
-      }
-    } catch (e: any) {
-      onNotify(`保存失败: ${e?.message || e}`, false);
-    } finally {
-      setB4Busy(false);
-    }
-  };
 
   const setPath = (path: (string | number)[], val: unknown) => {
     onUpdateConfig(patchJsonc(rawConfig, path, val));
@@ -188,73 +136,17 @@ export const FeaturesTab: React.FC<Props> = ({
         </>
       )}
 
+      <FeaturesBox4
+        visible={subView === 'all' || subView === 'mobile'}
+        bridge={bridge}
+        box4={env?.box4}
+        workDir={expectedWorkDir ?? env?.workDir}
+        onRefreshEnv={onRefreshEnv}
+        onNotify={onNotify}
+      />
+
       {(subView === 'all' || subView === 'mobile') && (
         <>
-          {b4Extra?.available && (
-            <div className="card">
-              <div className="card-header">
-                <h2 className="card-title">
-                  Android box4（tproxy.conf）底层劫持模式与分应用控制
-                  <span className="badge badge-purple mono">{b4Extra.tproxyConf?.split(/[/\\]/).pop() || 'tproxy.conf'}</span>
-                </h2>
-                <button className="btn btn-primary btn-sm" disabled={b4Busy} onClick={() => void handleSaveBox4Settings()}>
-                  {b4Busy ? '保存中…' : '保存 tproxy.conf 设置'}
-                </button>
-              </div>
-              <div className="muted">
-                当 sing-box 使用 <span className="mono">ebpf-in</span> 或 <span className="mono">tun-in</span> 时，请将 <span className="mono">PROXY_MODE</span> 设为 <strong>3（Core 核心接管）</strong>，避免 <span className="mono">box.tproxy</span> 重复挂载 iptables <span className="mono">:1536</span> 规则。
-              </div>
-              <div className="grid-2">
-                <div className="field">
-                  <label>劫持模式 (PROXY_MODE)</label>
-                  <select className="select" value={b4Mode} onChange={(e) => setB4Mode(Number(e.target.value))}>
-                    <option value={0}>0 — 自动 TPROXY（iptables mangle :1536）</option>
-                    <option value={1}>1 — 强制 TPROXY</option>
-                    <option value={2}>2 — REDIRECT（仅 TCP NAT 转发）</option>
-                    <option value={3}>3 — Core 核心接管（ebpf-in / tun-in 专用，切前自动清旧链）</option>
-                  </select>
-                </div>
-                <div className="field">
-                  <label>分应用代理模式 (APP_PROXY_MODE)</label>
-                  <select className="select" value={b4AppMode} onChange={(e) => setB4AppMode(e.target.value)}>
-                    <option value="blacklist">blacklist（黑名单绕过）</option>
-                    <option value="whitelist">whitelist（仅代理白名单应用）</option>
-                  </select>
-                </div>
-              </div>
-              <div className="grid-2">
-                <div className="switch-row">
-                  <div><strong>PROXY_IPV6</strong><div className="muted">TPROXY 模式下接管 IPv6</div></div>
-                  <label className="toggle"><input type="checkbox" checked={b4Ipv6} onChange={(e) => setB4Ipv6(e.target.checked)} /><span className="toggle-slider" /></label>
-                </div>
-                <div className="switch-row">
-                  <div><strong>BLOCK_QUIC</strong><div className="muted">iptables 层拦截 UDP 443 QUIC</div></div>
-                  <label className="toggle"><input type="checkbox" checked={b4BlockQuic} onChange={(e) => setB4BlockQuic(e.target.checked)} /><span className="toggle-slider" /></label>
-                </div>
-                <div className="switch-row">
-                  <div><strong>APP_PROXY_ENABLE</strong><div className="muted">启用 iptables 分应用黑白名单</div></div>
-                  <label className="toggle"><input type="checkbox" checked={b4AppEnable} onChange={(e) => setB4AppEnable(e.target.checked)} /><span className="toggle-slider" /></label>
-                </div>
-                <div className="switch-row">
-                  <div><strong>PERFORMANCE_MODE</strong><div className="muted">box4 高性能转发开关</div></div>
-                  <label className="toggle"><input type="checkbox" checked={b4Perf} onChange={(e) => setB4Perf(e.target.checked)} /><span className="toggle-slider" /></label>
-                </div>
-              </div>
-              {b4AppEnable && (
-                <div className="grid-2">
-                  <div className="field">
-                    <label>绕过应用包名列表 (BYPASS_APPS_LIST，空格分隔)</label>
-                    <input className="input mono" value={b4BypassApps} onChange={(e) => setB4BypassApps(e.target.value)} placeholder="com.eg.android.AlipayGphone ..." />
-                  </div>
-                  <div className="field">
-                    <label>仅代理应用包名列表 (PROXY_APPS_LIST，空格分隔)</label>
-                    <input className="input mono" value={b4ProxyApps} onChange={(e) => setB4ProxyApps(e.target.value)} placeholder="com.google.android.youtube ..." />
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
           <div className="card">
             <div className="card-header">
               <h2 className="card-title">
@@ -322,10 +214,10 @@ export const FeaturesTab: React.FC<Props> = ({
                   <button className="btn btn-sm" onClick={handleAddGameDomain}>多处同步添加</button>
                 </div>
                 <div className="chip-list">
-                  {gameDomainsInfo.domains.map((d) => (
-                    <span key={d} className="chip mono">
+                  {gameDomainsInfo.domains.filter(d => typeof d === 'string').map((d, index) => (
+                    <span key={index} className="chip mono">
                       {d}
-                      <button onClick={() => handleRemoveGameDomain(d)}>×</button>
+                      <button aria-label={'移除 ' + d} onClick={() => handleRemoveGameDomain(d)}><X className="ico-sm" strokeWidth={1.75} /></button>
                     </span>
                   ))}
                 </div>

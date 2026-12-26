@@ -1,3 +1,5 @@
+import { isTag, isGroup, providerConflict } from './providerPaths';
+import { RuleInput } from './rulesInputs';
 import { Plus } from 'lucide-react';
 import React from 'react';
 import { isGroupUsingProvider, removeProviderFromConfig, setProviderGroupBinding } from '../core/configOps';
@@ -7,6 +9,8 @@ import { useDialog } from './DialogProvider';
 
 interface Props {
   bridge?: PlatformBridge;
+  companionsLoading?: boolean;
+  configFiles?: string[];
   rawConfig: string;
   analysis: ConfigAnalysis;
   providerFiles: Record<string, ParsedProviderFile>;
@@ -37,6 +41,8 @@ const fmtExpire = (ts?: number) => {
 
 export const ProvidersSourceCard: React.FC<Props> = ({
   bridge,
+  companionsLoading,
+  configFiles,
   rawConfig,
   analysis,
   providerFiles,
@@ -54,7 +60,7 @@ export const ProvidersSourceCard: React.FC<Props> = ({
   const pKey = analysis.providerFieldKey;
   const providers: any[] = Array.isArray(analysis.parsed?.[pKey]) ? analysis.parsed[pKey] : [];
   const outbounds: any[] = Array.isArray(analysis.parsed?.outbounds) ? analysis.parsed.outbounds : [];
-  const groupOutbounds = outbounds.filter((o) => o?.type === 'urltest' || o?.type === 'selector');
+  const groupOutbounds = outbounds.filter(isGroup);
 
   const updateProviderField = (idx: number, field: string, value: any) =>
     onUpdateConfig(patchJsonc(rawConfig, [pKey, idx, field], value));
@@ -81,7 +87,9 @@ export const ProvidersSourceCard: React.FC<Props> = ({
       confirmLabel: '确认移除'
     });
     if (!ok) return;
-    onUpdateConfig(removeProviderFromConfig(rawConfig, idx, tag));
+    const next = removeProviderFromConfig(rawConfig, idx, tag);
+    if (next === rawConfig) return onNotify('未删除，无法安全清理策略组引用，请先检查成员配置', false);
+    onUpdateConfig(next);
     onNotify(`已移除订阅「${tag}」`);
   };
 
@@ -121,10 +129,14 @@ export const ProvidersSourceCard: React.FC<Props> = ({
 
       {providers.length === 0 ? (
         <div className="muted">
-          当前尚无 providers 外部订阅源；点右上角「+ 添加订阅」可选择添加 Provider（xireiki 扩展）或直接拉取转内联节点（官方通用），并自由勾选要挂载的策略组。
+          当前尚无 providers 外部订阅源；点右上角「添加订阅」可选择添加 Provider（xireiki 扩展）或直接拉取转内联节点（官方通用），并自由勾选要挂载的策略组。
         </div>
       ) : (
         providers.map((p, idx) => {
+          if (!isTag(p?.tag) || typeof p.type !== 'string') {
+            return <div key={idx} role="alert">订阅源 #{idx + 1} 结构无效，请在源码中修复。</div>;
+          }
+          const conflict = providerConflict(analysis, configFiles ?? [], p.tag, p.path, p);
           const parsed = providerFiles[p.tag], meta = parsed?.meta;
           const used = (meta?.upload || 0) + (meta?.download || 0);
           const pct = meta?.total ? Math.min(100, Math.round((used / meta.total) * 100)) : 0;
@@ -135,7 +147,7 @@ export const ProvidersSourceCard: React.FC<Props> = ({
                 <div className="row">
                   <strong>{p.tag}</strong>
                   <span className={`badge ${p.type === 'remote' ? 'badge-sky' : 'badge-emerald'}`}>{p.type}</span>
-                  <span className="badge badge-muted">{parsed?.nodes.length ?? 0} 节点</span>
+                  <span className="badge badge-muted">{parsed?.nodes?.length ?? 0} 节点</span>
                   <label className="check-pill" title="关闭后不再后台定时对整包节点发起测速请求，大幅节省流量">
                     <input
                       type="checkbox"
@@ -146,9 +158,9 @@ export const ProvidersSourceCard: React.FC<Props> = ({
                   </label>
                 </div>
                 <div className="row">
-                  <span className="muted mono">{p.path}</span>
+                  <span className="muted mono">{typeof p.path === 'string' ? p.path : ''}</span>
                   {p.type === 'remote' && bridge?.fetchSubscription && (
-                    <button className="btn btn-xs" disabled={fetchingTag === p.tag} onClick={() => void onFetchSub(p)}>
+                    <button className="btn btn-xs" disabled={!!fetchingTag || companionsLoading || !!conflict} onClick={() => void onFetchSub(p)}>
                       {fetchingTag === p.tag ? '拉取中…' : '立即更新'}
                     </button>
                   )}
@@ -156,6 +168,7 @@ export const ProvidersSourceCard: React.FC<Props> = ({
                 </div>
               </div>
 
+              {conflict && <div className="muted" role="alert">{conflict}</div>}
               {meta && (
                 <div className="col-stack">
                   <div className="row-between muted">
@@ -177,7 +190,7 @@ export const ProvidersSourceCard: React.FC<Props> = ({
                   <div className="grid-2">
                     <div className="field">
                       <label>更新间隔</label>
-                      <input className="input mono" value={p.update_interval || ''} onChange={(e) => updateProviderField(idx, 'update_interval', e.target.value)} />
+                      <RuleInput kind="duration" value={p.update_interval} onCommit={v => updateProviderField(idx, 'update_interval', v)} />
                     </div>
                     <div className="field">
                       <label>http_client / download_detour</label>
@@ -206,7 +219,9 @@ export const ProvidersSourceCard: React.FC<Props> = ({
                             type="checkbox"
                             checked={bound}
                             onChange={(e) => {
-                              onUpdateConfig(setProviderGroupBinding(rawConfig, String(p.tag), String(o.tag), e.target.checked));
+                              const next = setProviderGroupBinding(rawConfig, p.tag, o.tag, e.target.checked);
+                              if (next === rawConfig) return onNotify('未更改，请检查策略组能否保留有效成员', false);
+                              onUpdateConfig(next);
                               onNotify(
                                 e.target.checked
                                   ? `已将订阅「${p.tag}」挂载到策略组「${o.tag}」`

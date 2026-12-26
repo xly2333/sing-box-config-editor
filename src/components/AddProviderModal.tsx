@@ -1,4 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import { validDuration } from './rulesInputs';
+import { X } from 'lucide-react';
+import { useModalFocus } from './modalFocus';
+import React, { useState } from 'react';
 
 export interface GroupOptionMeta {
   tag: string;
@@ -15,6 +18,7 @@ interface Props {
   schemaFlavor: 'modern-114' | 'ref1nd-xireiki' | 'legacy-111';
   httpClients: string[];
   outboundTags?: string[];
+  validateTarget?: (tag: string, path: string) => string;
   onClose: () => void;
   onSubmit: (opts: {
     mode: AddSubMode;
@@ -31,6 +35,7 @@ export const AddProviderModal: React.FC<Props> = ({
   schemaFlavor,
   httpClients,
   outboundTags = [],
+  validateTarget,
   onClose,
   onSubmit
 }) => {
@@ -56,18 +61,16 @@ export const AddProviderModal: React.FC<Props> = ({
   const [attached, setAttached] = useState<string[]>(defaultSelected);
   const toggleG = (g: string) => setAttached((p) => (p.includes(g) ? p.filter((x) => x !== g) : [...p, g]));
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.preventDefault(); onClose(); }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  const dialog = useModalFocus('添加订阅', onClose);
 
   const cleanTag = tag.trim().replace(/[^a-zA-Z0-9_\u4e00-\u9fa5-]/g, '_');
   const needUrl = mode === 'remote' || mode === 'remote-inline';
   const needTag = mode === 'remote' || mode === 'local';
-  const canSubmit = (!needTag || Boolean(cleanTag)) && (!needUrl || Boolean(url.trim()));
+  const cachePath = `./source/${cleanTag}.json`;
+  const error = needTag && cleanTag && validateTarget?.(cleanTag, cachePath)
+    || (mode === 'remote' && interval.trim() && !validDuration(interval.trim()) ? '请输入有效的更新间隔，如 24h' : '')
+    || (needUrl && url.trim() && !/^https?:\/\/[^\s/]+/i.test(url.trim()) ? '请填写有效的 HTTP 或 HTTPS 地址' : '');
+  const canSubmit = !error && (!needTag || Boolean(cleanTag)) && (!needUrl || Boolean(url.trim()));
 
   const uncheckedUseAllGroups = groups.filter((g) => g.useAllProviders && !attached.includes(g.tag));
 
@@ -76,12 +79,12 @@ export const AddProviderModal: React.FC<Props> = ({
     const effTag = cleanTag || 'sub';
     const prov: Record<string, any> =
       mode === 'local'
-        ? { type: 'local', tag: effTag, path: `./source/${effTag}.json` }
+        ? { type: 'local', tag: effTag, path: cachePath }
         : {
             type: 'remote',
             tag: effTag,
             url: url.trim(),
-            path: `./source/${effTag}.json`,
+            path: cachePath,
             update_interval: interval.trim() || '24h',
             ...(httpClients.length > 0 ? (hc ? { http_client: hc } : {}) : (dlDetour ? { download_detour: dlDetour } : {})),
             ...(healthCheck
@@ -107,10 +110,10 @@ export const AddProviderModal: React.FC<Props> = ({
 
   return (
     <div className="modal-mask" onClick={onClose}>
-      <div className="modal-box modal-box-wide" onClick={(e) => e.stopPropagation()}>
+      <div {...dialog} className="modal-box modal-box-wide" onClick={(e) => e.stopPropagation()}>
         <div className="row-between">
           <h3 className="card-title">添加订阅 & 选择引用策略组</h3>
-          <button className="btn btn-xs" onClick={onClose}>✕</button>
+          <button className="btn btn-xs" aria-label="关闭" onClick={onClose}><X className="ico-sm" strokeWidth={1.75} /></button>
         </div>
 
         <div className="segmented">
@@ -222,6 +225,7 @@ export const AddProviderModal: React.FC<Props> = ({
           </div>
         )}
 
+        {error && <div role="alert" className="muted">{error}</div>}
         <div className="row" style={{ justifyContent: 'flex-end' }}>
           <button className="btn btn-sm" onClick={onClose}>取消</button>
           <button className="btn btn-primary btn-sm" disabled={!canSubmit} onClick={submit}>
