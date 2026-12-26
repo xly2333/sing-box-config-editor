@@ -16,14 +16,17 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 var appVersion = "v1.8.1"
 
 type appState struct {
 	mu              sync.RWMutex
-	fetches         map[string]*http.Request
+	workDirEpoch    uint64
 	svcMu           sync.Mutex
+	fetches         map[string]*cacheReservation
+	fileVersions    map[string]uint64
 	workDir         string
 	explicitBoxRoot string
 	listenHost      string
@@ -40,36 +43,12 @@ func (a *appState) setWorkDir(dir string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.workDir = dir
+	a.workDirEpoch++
 }
 
 func (a *appState) isLoopbackListen() bool {
 	h := strings.ToLower(strings.Trim(strings.TrimSpace(a.listenHost), "[]"))
 	return h == "" || h == "127.0.0.1" || h == "localhost" || h == "::1"
-}
-
-func resolveSafePath(workDir, rel string) (string, error) {
-	rel = strings.TrimSpace(rel)
-	if rel == "" {
-		return "", errors.New("invalid relative path")
-	}
-	cleaned := strings.TrimLeft(strings.ReplaceAll(rel, "\\", "/"), "/")
-	rootNorm, err := filepath.Abs(workDir)
-	if err != nil {
-		return "", err
-	}
-	full, err := filepath.Abs(filepath.Join(rootNorm, filepath.FromSlash(cleaned)))
-	if err != nil {
-		return "", err
-	}
-	sep := string(os.PathSeparator)
-	prefix := rootNorm
-	if !strings.HasSuffix(prefix, sep) {
-		prefix += sep
-	}
-	if full != rootNorm && !strings.HasPrefix(full, prefix) {
-		return "", errors.New("path escapes working directory")
-	}
-	return full, nil
 }
 
 func resolveSafeFilePath(workDir, rel string) (string, error) {
@@ -81,7 +60,7 @@ func resolveSafeFilePath(workDir, rel string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if full == rootNorm {
+	if samePath(full, rootNorm) {
 		return "", errors.New("path points to working directory itself")
 	}
 	return full, nil
@@ -103,26 +82,12 @@ func isCandidateConfigName(name string) bool {
 }
 
 func listWorkspaceConfigFiles(workDir string) []string {
-	seen := map[string]bool{}
-	var out []string
-	add := func(rel string) {
-		if !seen[rel] {
-			seen[rel] = true
-			out = append(out, rel)
-		}
-	}
-	if ents, err := os.ReadDir(workDir); err == nil {
-		for _, e := range ents {
-			if !e.IsDir() && isCandidateConfigName(e.Name()) {
-				add(e.Name())
-			}
-		}
-	}
-	for _, sub := range []string{"configs", "confdir"} {
-		if ents, err := os.ReadDir(filepath.Join(workDir, sub)); err == nil {
+	out := []string{}
+	for _, sub := range []string{".", "configs", "confdir"} {
+		if ents, err := safeEntries(workDir, sub); err == nil {
 			for _, e := range ents {
-				if !e.IsDir() && isCandidateConfigName(e.Name()) {
-					add(sub + "/" + e.Name())
+				if e.Mode().IsRegular() && isCandidateConfigName(e.Name()) {
+					out = append(out, filepath.ToSlash(filepath.Join(sub, e.Name())))
 				}
 			}
 		}
@@ -137,21 +102,38 @@ func listWorkspaceConfigFiles(workDir string) []string {
 		return out[i] < out[j]
 	})
 	if len(out) == 0 {
-		return []string{"config.json"}
+		if _, err := resolveSafeFilePath(workDir, "config.json"); err == nil {
+			return []string{"config.json"}
+		}
 	}
 	return out
 }
 
-func sendJSON(w http.ResponseWriter, status int, v any) {
-	if data, ok := v.(map[string]any); ok && status >= 400 {
-		data["ok"] = false
-	}
-	b, _ := json.Marshal(v)
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+// Bind error paths (including body decoding failures) to the same snapshot as successes.
+type workspaceResponse struct {
+	http.ResponseWriter
+	dir string
+}
+
+func securityHeaders(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("Referrer-Policy", "no-referrer")
+}
+
+func sendJSON(w http.ResponseWriter, status int, v any) {
+	if data, ok := v.(map[string]any); ok {
+		if status >= 400 {
+			data["ok"] = false
+		}
+		if scoped, ok := w.(*workspaceResponse); ok {
+			data["workDir"] = scoped.dir
+		}
+	}
+	b, _ := json.Marshal(v)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	securityHeaders(w)
 	w.WriteHeader(status)
 	_, _ = w.Write(b)
 }
@@ -166,6 +148,9 @@ func requestBytes(r *http.Request) ([]byte, error) {
 	}
 	if len(b) > maxJSONBodyBytes {
 		return nil, errTooLarge
+	}
+	if !utf8.Valid(b) || !validSurrogates(b) {
+		return nil, errInvalidUnicode
 	}
 	if len(bytes.TrimSpace(b)) == 0 {
 		return []byte("{}"), nil
@@ -195,8 +180,8 @@ func uniqueBackupStamp() string {
 	return fmt.Sprintf("%s-%012d", time.Now().Format("20060102-150405.000"), backupSeq.Add(1))
 }
 
-func pruneBackups(dir string, keep int) {
-	entries, err := os.ReadDir(dir)
+func pruneBackups(dir string, keep int, pinned ...string) {
+	entries, err := safeEntries(dir, ".")
 	if err != nil || len(entries) <= keep {
 		return
 	}
@@ -205,14 +190,21 @@ func pruneBackups(dir string, keep int) {
 		mtime int64
 	}
 	var list []item
+	protected := make(map[string]bool, len(pinned))
+	for _, name := range pinned {
+		protected[name] = true
+	}
 	for _, e := range entries {
-		if !e.Type().IsRegular() || !strings.HasSuffix(e.Name(), ".bak") {
+		if !e.Mode().IsRegular() || !strings.HasSuffix(e.Name(), ".bak") {
 			continue
 		}
-		if fi, err := e.Info(); err == nil {
-			list = append(list, item{e.Name(), fi.ModTime().UnixNano()})
+		if protected[e.Name()] {
+			keep--
+			continue
 		}
+		list = append(list, item{e.Name(), e.ModTime().UnixNano()})
 	}
+	keep = max(0, keep)
 	if len(list) <= keep {
 		return
 	}
@@ -231,7 +223,11 @@ func readTailLines(filePath string, tailCount int) string {
 	if tailCount <= 0 {
 		tailCount = 150
 	}
-	if fi, err := os.Stat(filePath); err != nil || !fi.Mode().IsRegular() {
+	if err := checkPathComponents(filePath); err != nil {
+		return ""
+	}
+	before, err := os.Lstat(filePath)
+	if err != nil || !before.Mode().IsRegular() || linked(before) {
 		return ""
 	}
 	f, err := os.Open(filePath)
@@ -240,7 +236,7 @@ func readTailLines(filePath string, tailCount int) string {
 	}
 	defer f.Close()
 	fi, err := f.Stat()
-	if err != nil || fi.IsDir() || fi.Size() == 0 {
+	if err != nil || !os.SameFile(before, fi) || fi.Size() == 0 {
 		return ""
 	}
 	maxRead := fi.Size()

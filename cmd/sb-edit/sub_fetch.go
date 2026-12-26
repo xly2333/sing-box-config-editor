@@ -107,11 +107,18 @@ func (a *appState) handleSubFetch(w http.ResponseWriter, r *http.Request, wd str
 		return
 	}
 
+	if body.ConfigFile != "" {
+		if _, err := resolveSafeFilePath(wd, body.ConfigFile); err != nil {
+			apiError(w, 400, err)
+			return
+		}
+	}
 	rel := strings.TrimSpace(body.SavePath)
 	if rel == "" && body.Tag != "" {
 		rel = "source/" + filepath.Base(body.Tag) + ".json"
 	}
 	var full string
+	var reservation *cacheReservation
 	if rel != "" {
 		var err error
 		full, err = resolveSafeFilePath(wd, rel)
@@ -119,11 +126,11 @@ func (a *appState) handleSubFetch(w http.ResponseWriter, r *http.Request, wd str
 			apiError(w, 400, err)
 			return
 		}
-		if err = a.reserveCache(wd, full, r); err != nil {
+		if reservation, err = a.reserveCache(wd, full); err != nil {
 			cacheError(w, err)
 			return
 		}
-		defer func() { _ = a.finishCache(wd, full, r, nil) }()
+		defer func() { _ = a.finishCache(wd, full, reservation, nil) }()
 	}
 	ps := strings.TrimSpace(body.ProxyURL)
 	fallback := ps == ""
@@ -174,7 +181,7 @@ func (a *appState) handleSubFetch(w http.ResponseWriter, r *http.Request, wd str
 	}
 	out += string(pl) + "\n"
 	if full != "" {
-		if err := a.finishCache(wd, full, r, []byte(out)); err != nil {
+		if err := a.finishCache(wd, full, reservation, []byte(out)); err != nil {
 			cacheError(w, err)
 			return
 		}

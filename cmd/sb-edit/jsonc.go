@@ -4,8 +4,45 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"unicode/utf8"
 )
+
+var errInvalidUnicode = errors.New("无效 UTF-8 或未配对的 UTF-16 代理项")
+
+// encoding/json replaces isolated surrogates with U+FFFD. Inspect escapes before
+// decoding, skipping escaped backslashes so literal text like `\\uD800` survives.
+func validSurrogates(b []byte) bool {
+	for {
+		i := bytes.IndexByte(b, '\\')
+		if i < 0 || i+1 == len(b) {
+			return true
+		}
+		b = b[i+1:]
+		if b[0] != 'u' {
+			b = b[1:]
+			continue
+		}
+		if len(b) < 5 {
+			return false
+		}
+		u, err := strconv.ParseUint(string(b[1:5]), 16, 16)
+		if err != nil || (u >= 0xdc00 && u <= 0xdfff) {
+			return false
+		}
+		b = b[5:]
+		if u >= 0xd800 && u <= 0xdbff {
+			if len(b) < 6 || b[0] != '\\' || b[1] != 'u' {
+				return false
+			}
+			low, err := strconv.ParseUint(string(b[2:6]), 16, 16)
+			if err != nil || low < 0xdc00 || low > 0xdfff {
+				return false
+			}
+			b = b[6:]
+		}
+	}
+}
 
 // Replace comments with whitespace so "1/* ... */2" cannot become 12.
 // Keep the comma until the next non-comment, non-space token is known.
@@ -67,6 +104,9 @@ func cleanJSONC(src []byte) ([]byte, error) {
 			}
 		}
 		comma = -1
+	}
+	if !validSurrogates(b) {
+		return nil, errInvalidUnicode
 	}
 	return b, nil
 }

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -42,13 +41,8 @@ func detectBoxRoot(workDir, explicitBoxRoot string) string {
 		if b == "" {
 			continue
 		}
-		for _, probe := range []string{
-			filepath.Join(b, "scripts", "box.service"),
-			filepath.Join(b, "settings.ini"),
-			filepath.Join(b, "scripts", "box.config"),
-			filepath.Join(b, "scripts", "tproxy.conf"),
-		} {
-			if _, err := os.Stat(probe); err == nil {
+		for _, probe := range []string{"scripts/box.service", "settings.ini", "scripts/box.config", "scripts/tproxy.conf"} {
+			if _, err := safeRegularFile(b, probe); err == nil {
 				return b
 			}
 		}

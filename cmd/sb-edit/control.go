@@ -1,30 +1,28 @@
 package main
 
 import (
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
-
-	sbedit "github.com/xly2333/sing-box-config-editor"
 )
 
 func detectProxyScript(br string) (string, string, string) {
-	tp := filepath.Join(br, "scripts", "box.tproxy")
-	if _, err := os.Stat(tp); err == nil {
+	if tp, err := safeRegularFile(br, "scripts/box.tproxy"); err == nil {
 		return tp, "start", "stop"
 	}
-	ip := filepath.Join(br, "scripts", "box.iptables")
-	if _, err := os.Stat(ip); err == nil {
+	if ip, err := safeRegularFile(br, "scripts/box.iptables"); err == nil {
 		return ip, "enable", "disable"
 	}
 	return "", "", ""
 }
 
 func runShellScript(sp, arg string) (string, error) {
+	if err := checkPathComponents(sp); err != nil {
+		return "", err
+	}
 	sh := "/system/bin/sh"
 	if _, err := os.Stat(sh); err != nil {
 		sh = "sh"
@@ -76,28 +74,18 @@ func controlWinSvc(wd, br, act, cfgFile string) serviceResult {
 			return serviceResult{Message: "无法启动: " + chk.Output}
 		}
 	}
-	if act != "start" {
-		// External stop scripts may kill by image name or delete unrelated NRPT rules.
-		err = stopWorkspace(wd, br, cfgFile)
-		if act == "recover" {
-			_, cleanup := runCmdEnv(12*time.Second, wd, recoveryEnv(wd), "powershell.exe",
-				"-NoProfile", "-NonInteractive", "-Command", sbedit.RecoverNRPT)
-			_, flush := runCmdTimeout(5*time.Second, wd, "ipconfig.exe", "/flushdns")
-			err = errors.Join(err, cleanup, flush)
-		}
-		if err != nil {
-			return serviceResult{Message: "停止或恢复失败: " + err.Error()}
-		}
-		if act != "restart" {
-			msg := "当前工作区内核已停止"
-			if act == "recover" {
-				msg += "，已刷新 DNS，保留归属不明的 NRPT 规则"
-			}
-			return serviceResult{OK: true, Message: msg}
+	// External stop scripts may kill by image name or delete unrelated NRPT rules.
+	if act == "stop" || act == "recover" {
+		return stopAndCleanup(wd, br, targetRel, act == "recover", windowsStopOps{
+			stop: stopWorkspace, scan: scopedProcesses, cleanup: cleanNRPT, flush: flushDNS,
+		})
+	}
+	if act == "restart" {
+		if err := stopWorkspace(wd, br, targetRel); err != nil {
+			return serviceResult{Message: "停止失败: " + err.Error()}
 		}
 	}
-	sv := filepath.Join(wd, "sing-box.start.vbs")
-	if _, e := os.Stat(sv); e == nil && samePath(targetFull, filepath.Join(wd, "config.json")) {
+	if sv, e := safeRegularFile(wd, "sing-box.start.vbs"); e == nil && samePath(targetFull, filepath.Join(wd, "config.json")) {
 		_, err = runCmdTimeout(35*time.Second, wd, "wscript.exe", "//B", sv)
 	} else {
 		bin := findSingBoxBin(wd, br)

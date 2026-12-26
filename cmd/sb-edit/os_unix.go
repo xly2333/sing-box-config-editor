@@ -12,6 +12,8 @@ import (
 	"time"
 )
 
+func isReparsePoint(os.FileInfo) bool { return false }
+
 func hideWindow(cmd *exec.Cmd) {}
 
 func openBrowser(url string) error { return nil }

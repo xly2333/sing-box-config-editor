@@ -1,10 +1,10 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,9 +37,18 @@ func (a *appState) handleWriteFile(w http.ResponseWriter, r *http.Request, wd st
 	}
 	canonSlash := strings.ToLower(filepath.ToSlash(canonRel))
 	isDataSubdir := strings.HasPrefix(canonSlash, "source/") || strings.HasPrefix(canonSlash, "ruleset/")
-	if !isDataSubdir && isCandidateConfigName(filepath.Base(full)) && strings.TrimSpace(*body.Content) == "" {
+	isConfig := isCandidateConfigName(filepath.Base(full))
+	if !isDataSubdir && isConfig && strings.TrimSpace(*body.Content) == "" {
 		sendJSON(w, 400, map[string]any{"ok": false, "error": "配置不能为空"})
 		return
+	}
+	// JSONC is itself a string in the HTTP envelope. Check its escapes as well,
+	// without requiring a complete, syntactically valid draft for raw editing.
+	if isConfig && strings.Contains(*body.Content, `\u`) {
+		if _, err := cleanJSONC([]byte(*body.Content)); errors.Is(err, errInvalidUnicode) {
+			apiError(w, 400, err)
+			return
+		}
 	}
 	var chk *checkResult
 	if body.CheckBeforeWrite && !isDataSubdir {
@@ -55,6 +64,7 @@ func (a *appState) handleWriteFile(w http.ResponseWriter, r *http.Request, wd st
 		apiError(w, 500, err)
 		return
 	}
+	a.recordWrite(full)
 	sendJSON(w, 200, map[string]any{"ok": true, "rel": body.Rel, "backupName": backupName, "check": chk})
 }
 
@@ -68,48 +78,49 @@ func (a *appState) handleLogs(w http.ResponseWriter, r *http.Request, wd string)
 	}
 	reqRel := strings.TrimSpace(r.URL.Query().Get("rel"))
 	avail, pathMap := []string{}, map[string]string{}
-	addCand := func(label, absPath string) {
+	addCand := func(label string) {
 		if _, exists := pathMap[label]; exists {
 			return
 		}
-		if fi, err := os.Stat(absPath); err == nil && !fi.IsDir() {
+		if absPath, err := safeRegularFile(wd, label); err == nil {
 			avail = append(avail, label)
 			pathMap[label] = absPath
 		}
 	}
-	addCand("sing-box.log", filepath.Join(wd, "sing-box.log"))
-	if ents, err := os.ReadDir(filepath.Join(wd, "log")); err == nil {
-		type lf struct {
-			name string
-			mt   int64
-		}
-		var sub []lf
+	addCand("sing-box.log")
+	if ents, err := safeEntries(wd, "log"); err == nil {
+		sort.Slice(ents, func(i, j int) bool { return ents[i].ModTime().After(ents[j].ModTime()) })
+		count := 0
 		for _, e := range ents {
-			if !e.IsDir() && strings.HasSuffix(e.Name(), ".log") {
-				if fi, err := e.Info(); err == nil {
-					sub = append(sub, lf{e.Name(), fi.ModTime().UnixMilli()})
+			if e.Mode().IsRegular() && strings.HasSuffix(e.Name(), ".log") {
+				addCand("log/" + e.Name())
+				count++
+				if count == 8 {
+					break
 				}
 			}
 		}
-		sort.Slice(sub, func(i, j int) bool { return sub[i].mt > sub[j].mt })
-		for i := 0; i < len(sub) && i < 8; i++ {
-			addCand("log/"+sub[i].name, filepath.Join(wd, "log", sub[i].name))
-		}
 	}
-	if runtime.GOOS != "windows" {
-		br := detectBoxRoot(wd, a.explicitBoxRoot)
-		for _, rel := range []string{"run/run.log", "run/runs.log", "run/error_sing-box.log", "run/check.log", "sbedit/sb-edit.log"} {
-			addCand("box/"+rel, filepath.Join(br, filepath.FromSlash(rel)))
+	// A Box4 root may be the parent of wd. Only expose logs rooted inside wd.
+	if br, err := filepath.Abs(detectBoxRoot(wd, a.explicitBoxRoot)); err == nil {
+		if sub, err := filepath.Rel(wd, br); err == nil && filepath.IsLocal(sub) {
+			for _, rel := range []string{"run/run.log", "run/runs.log", "run/error_sing-box.log", "run/check.log", "sbedit/sb-edit.log"} {
+				if file, err := safeRegularFile(wd, filepath.Join(sub, rel)); err == nil {
+					avail = append(avail, "box/"+rel)
+					pathMap["box/"+rel] = file
+				}
+			}
 		}
 	}
 	chosen := ""
 	if reqRel != "" {
 		if _, ok := pathMap[reqRel]; ok {
 			chosen = reqRel
-		} else if safe, err := resolveSafeFilePath(wd, reqRel); err == nil {
-			if fi, err := os.Stat(safe); err == nil && !fi.IsDir() {
-				chosen, pathMap[reqRel] = reqRel, safe
-			}
+		} else if safe, err := resolveSafeFilePath(wd, reqRel); err != nil {
+			apiError(w, 400, err)
+			return
+		} else if fi, err := os.Lstat(safe); err == nil && fi.Mode().IsRegular() && !linked(fi) {
+			chosen, pathMap[reqRel] = reqRel, safe
 		}
 	}
 	if chosen == "" && len(avail) > 0 {

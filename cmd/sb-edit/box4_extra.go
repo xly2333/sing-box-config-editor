@@ -73,8 +73,11 @@ type boxSnapshot struct {
 func readBoxSnapshot(root string) (boxSnapshot, error) {
 	s := boxSnapshot{values: map[string]string{}, source: map[string]*boxFile{}}
 	for _, name := range []string{"scripts/tproxy.conf", "scripts/box.config", "settings.ini"} {
-		path := filepath.Join(root, name)
-		b, err := readLimited(path)
+		path, err := resolveSafeFilePath(root, name)
+		if err != nil {
+			return s, err
+		}
+		b, err := readTextFile(path)
 		if os.IsNotExist(err) {
 			continue
 		}
@@ -143,22 +146,49 @@ func (s boxSnapshot) apply(patch map[string]string) error {
 	return nil
 }
 
-func (s boxSnapshot) commit(wd, root string, toCore bool) error {
+func (s boxSnapshot) commit(a *appState, wd, root string, toCore bool) (failure error) {
+	script, on, off := detectProxyScript(root)
+	if toCore && script == "" {
+		return errors.New("缺少透明代理清理脚本，已中止切换")
+	}
 	var changed []*boxFile
 	for _, f := range s.files {
 		if f.next == f.original {
 			continue
 		}
-		if _, err := backupExisting(wd, f.path, "box4_"+filepath.Base(f.path)); err != nil {
-			return err
+		if len(f.next) > maxJSONBodyBytes {
+			return errTooLarge
+		}
+		if b, err := readTextFile(f.path); err != nil || string(normalizeLFBytes(b)) != f.original {
+			return errors.New("box4 配置已变化或不可读，已中止写入")
 		}
 		changed = append(changed, f)
 	}
-	script, on, off := detectProxyScript(root)
-	if toCore {
-		if script == "" {
-			return errors.New("缺少透明代理清理脚本，已中止切换")
+	// Retain the recovery set after any replacement, even if rollback fails.
+	var backups []string
+	mutated := false
+	defer func() {
+		if failure != nil && !mutated {
+			for _, name := range backups {
+				path, err := resolveSafeFilePath(wd, ".editor-backups/"+name)
+				if err == nil {
+					err = os.Remove(path)
+				}
+				failure = errors.Join(failure, err)
+			}
 		}
+	}()
+	for _, f := range changed {
+		name, err := backupExisting(wd, f.path, "box4_"+filepath.Base(f.path))
+		if err != nil {
+			return err
+		}
+		if name == nil {
+			return errors.New("box4 配置已消失，已中止写入")
+		}
+		backups = append(backups, *name)
+	}
+	if toCore {
 		if _, err := runShellScript(script, off); err != nil {
 			return fmt.Errorf("清理透明代理失败，未切换 Core: %w", err)
 		}
@@ -175,9 +205,11 @@ func (s boxSnapshot) commit(wd, root string, toCore bool) error {
 			}
 			return err
 		}
+		mutated = true
+		a.recordWrite(f.path)
 	}
-	if len(changed) > 0 {
-		pruneBackups(filepath.Join(wd, ".editor-backups"), 30)
+	if len(backups) > 0 {
+		pruneBackups(filepath.Join(wd, ".editor-backups"), 30, backups...)
 	}
 	return nil
 }
@@ -275,7 +307,7 @@ func (a *appState) handleBox4Extra(w http.ResponseWriter, r *http.Request, wd st
 		}
 		toCore = patch["PROXY_MODE"] == "3" && kv["PROXY_MODE"] != "3"
 	}
-	if err = s.commit(wd, root, toCore); err != nil {
+	if err = s.commit(a, wd, root, toCore); err != nil {
 		apiError(w, 500, err)
 		return
 	}

@@ -1,20 +1,87 @@
 package main
 
 import (
+	"errors"
 	"net/netip"
-	"os"
 	"path/filepath"
 	"strings"
+	"time"
+
+	sbedit "github.com/xly2333/sing-box-config-editor"
 )
 
-func recoveryEnv(wd string) []string {
-	return []string{"SB_EDIT_DIR=" + filepath.Clean(wd), "SB_EDIT_TUN=" + tunPrefixes(wd)}
+type dnsCleanup struct {
+	Mode        string `json:"mode"`
+	NRPTCleaned bool   `json:"nrptCleaned"`
+	DNSFlushed  bool   `json:"dnsFlushed"`
+}
+
+type windowsStopOps struct {
+	stop    func(string, string, string) error
+	scan    func(string, string, string) ([]coreProcess, bool, error)
+	cleanup func(string, []string) error
+	flush   func(string) error
+}
+
+func cleanNRPT(wd string, env []string) error {
+	_, err := runCmdEnv(12*time.Second, wd, env, "powershell.exe",
+		"-NoProfile", "-NonInteractive", "-Command", sbedit.RecoverNRPT)
+	return err
+}
+
+func flushDNS(wd string) error {
+	_, err := runCmdTimeout(5*time.Second, wd, "ipconfig.exe", "/flushdns")
+	return err
+}
+
+func stopAndCleanup(wd, br, target string, recoverLegacy bool, ops windowsStopOps) serviceResult {
+	state := &dnsCleanup{Mode: "skipped"}
+	result := serviceResult{Cleanup: state}
+	if err := ops.stop(wd, br, target); err != nil {
+		result.Message = "停止失败，未更改 DNS: " + err.Error()
+		return result
+	}
+	// Check every config, not just the stopped one. A failed scan is not evidence of exit.
+	remaining, _, err := ops.scan(wd, br, "")
+	if err != nil {
+		result.Message = "无法确认工作区内核已退出，未更改 DNS: " + err.Error()
+		return result
+	}
+	running := len(remaining) != 0
+	result.Running = &running
+	if running {
+		result.Message = "工作区仍有内核运行，已保留 DNS 规则"
+		return result
+	}
+	state.Mode = "exact"
+	var prefixes string
+	if recoverLegacy {
+		prefixes = tunPrefixes(wd, target)
+	}
+	if prefixes != "" {
+		state.Mode = "exact-and-legacy"
+	}
+	cleanup := ops.cleanup(wd, nrptEnv(wd, prefixes))
+	flush := ops.flush(wd)
+	state.NRPTCleaned, state.DNSFlushed = cleanup == nil, flush == nil
+	if err := errors.Join(cleanup, flush); err != nil {
+		result.Message = "内核已停止，NRPT 清理或 DNS 刷新失败: " + err.Error()
+		return result
+	}
+	result.OK = true
+	result.Message = "当前工作区内核已停止，已清理所属 NRPT 规则并刷新 DNS"
+	return result
+}
+
+func nrptEnv(wd, prefixes string) []string {
+	// An explicitly empty value overrides any inherited prefixes on ordinary stop.
+	return []string{"SB_EDIT_DIR=" + filepath.Clean(wd), "SB_EDIT_TUN=" + prefixes}
 }
 
 // An unavailable or malformed config never authorizes legacy cleanup.
-func tunPrefixes(wd string) string {
-	file := filepath.Join(wd, "config.json")
-	if st, err := os.Lstat(file); err != nil || !st.Mode().IsRegular() {
+func tunPrefixes(wd, configFile string) string {
+	file, err := safeRegularFile(wd, configFile)
+	if err != nil {
 		return ""
 	}
 	data, err := readLimited(file)

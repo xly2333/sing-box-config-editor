@@ -29,6 +29,7 @@ func isStaticResource(rel string) bool {
 }
 
 func (a *appState) serveStatic(w http.ResponseWriter, r *http.Request) {
+	securityHeaders(w)
 	rel := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 	if rel == "" {
 		rel = "index.html"
@@ -51,9 +52,6 @@ func (a *appState) serveStatic(w http.ResponseWriter, r *http.Request) {
 		ct = http.DetectContentType(data)
 	}
 	w.Header().Set("Content-Type", ct)
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("X-Frame-Options", "DENY")
-	w.Header().Set("Referrer-Policy", "no-referrer")
 	if strings.HasPrefix(rel, "assets/") {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	} else {
@@ -89,7 +87,7 @@ func detectDefaultWorkDir(explicitDir string) string {
 			continue
 		}
 		if abs, err := filepath.Abs(c); err == nil {
-			if fi, err := os.Stat(filepath.Join(abs, "config.json")); err == nil && !fi.IsDir() {
+			if _, err := safeRegularFile(abs, "config.json"); err == nil {
 				return abs
 			}
 		}

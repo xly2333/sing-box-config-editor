@@ -60,6 +60,15 @@ func (a *appState) handleAPI(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, 403, map[string]any{"error": "Forbidden cross-origin or untrusted Host request"})
 		return
 	}
+	switch r.URL.Path {
+	case "/api/backups", "/api/backups/read", "/api/fs/write",
+		"/api/box4/extra", "/api/box4/update", "/api/box4/fix-cgnat":
+		w = &workspaceResponse{w, a.getWorkDir()}
+	default:
+		if r.URL.Path == "/api/profiles" || strings.HasPrefix(r.URL.Path, "/api/profiles/") {
+			w = &workspaceResponse{w, a.getWorkDir()}
+		}
+	}
 	var expected *string
 	var scope struct {
 		Expected json.RawMessage `json:"expectedWorkDir"`
@@ -113,13 +122,16 @@ func samePath(x, y string) bool {
 
 func (a *appState) dispatchAPI(w http.ResponseWriter, r *http.Request, expected *string) {
 	p, wd := r.URL.Path, a.getWorkDir()
+	if scoped, ok := w.(*workspaceResponse); ok {
+		scoped.dir = wd // Serialized writes may have waited for a workspace switch.
+	}
 	dirs := r.Header.Values("X-SB-WorkDir")
 	if expected != nil {
 		dirs = append(dirs, *expected)
 	}
 	for _, v := range dirs {
 		if !samePath(wd, strings.TrimSpace(v)) {
-			sendJSON(w, 409, map[string]any{"ok": false, "error": "workDir mismatch"})
+			sendJSON(w, 409, map[string]any{"code": "WORKSPACE_MISMATCH", "workDir": wd, "error": "workDir mismatch"})
 			return
 		}
 	}
@@ -141,8 +153,8 @@ func (a *appState) dispatchAPI(w http.ResponseWriter, r *http.Request, expected 
 				verPtr = &v
 			}
 		}
-		_, hs := os.Stat(filepath.Join(wd, "sing-box.start.vbs"))
-		_, hp := os.Stat(filepath.Join(wd, "sing-box.stop.vbs"))
+		_, hs := safeRegularFile(wd, "sing-box.start.vbs")
+		_, hp := safeRegularFile(wd, "sing-box.stop.vbs")
 		sendJSON(w, 200, map[string]any{
 			"adapter": "http", "backend": "sb-edit-go", "version": appVersion,
 			"platform": detectPlatformLabel(b4 != nil), "workDir": wd,
@@ -164,13 +176,17 @@ func (a *appState) dispatchAPI(w http.ResponseWriter, r *http.Request, expected 
 			return
 		}
 		nd, err := filepath.Abs(rawDir)
-		fi, err2 := os.Stat(nd)
-		if err != nil || nd == "" || err2 != nil || !fi.IsDir() {
+		if err != nil || nd == "" || checkPathComponents(nd) != nil {
+			apiError(w, 400, errUnsafePath)
+			return
+		}
+		fi, err2 := os.Lstat(nd)
+		if err2 != nil || !fi.IsDir() {
 			sendJSON(w, 400, map[string]any{"error": "目录不存在: " + nd})
 			return
 		}
-		if _, errCfg := os.Stat(filepath.Join(nd, "config.json")); errCfg != nil {
-			if fiSub, errSub := os.Stat(filepath.Join(nd, "sing-box", "config.json")); errSub == nil && !fiSub.IsDir() {
+		if _, errCfg := safeRegularFile(nd, "config.json"); os.IsNotExist(errCfg) {
+			if _, errSub := safeRegularFile(nd, "sing-box/config.json"); errSub == nil {
 				nd = filepath.Join(nd, "sing-box")
 			}
 		}
@@ -187,15 +203,23 @@ func (a *appState) dispatchAPI(w http.ResponseWriter, r *http.Request, expected 
 	case p == "/api/backups" && r.Method == http.MethodGet:
 		a.handleBackups(w, wd)
 	case p == "/api/backups/read" && r.Method == http.MethodGet:
-		nm := filepath.Base(r.URL.Query().Get("name"))
+		nm := r.URL.Query().Get("name")
 		if nm == "" || nm == "." || nm == ".." {
 			sendJSON(w, 404, map[string]any{"error": "备份不存在"})
 			return
 		}
-		full := filepath.Join(wd, ".editor-backups", nm)
-		b, err := readLimited(full)
+		if !validLeaf(nm) {
+			apiError(w, 400, errUnsafePath)
+			return
+		}
+		full, err := resolveSafeFilePath(wd, ".editor-backups/"+nm)
 		if err != nil {
-			fileError(w, err)
+			apiError(w, 400, err)
+			return
+		}
+		b, err := readTextFile(full)
+		if err != nil {
+			readFileError(w, wd, nm, err)
 			return
 		}
 		sendJSON(w, 200, map[string]any{"name": nm, "content": string(b)})
@@ -228,6 +252,12 @@ func (a *appState) dispatchAPI(w http.ResponseWriter, r *http.Request, expected 
 		default:
 			sendJSON(w, 400, map[string]any{"error": "不支持的服务操作", "message": "不支持的服务操作"})
 			return
+		}
+		if strings.TrimSpace(body.ConfigFile) != "" {
+			if _, err := resolveSafeFilePath(wd, body.ConfigFile); err != nil {
+				apiError(w, 400, err)
+				return
+			}
 		}
 		res := controlService(wd, a.explicitBoxRoot, body.Action, body.ConfigFile)
 		sendJSON(w, 200, res)

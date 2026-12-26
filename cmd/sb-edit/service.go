@@ -20,9 +20,10 @@ type checkResult struct {
 }
 
 type serviceResult struct {
-	OK      bool   `json:"ok"`
-	Running *bool  `json:"running,omitempty"`
-	Message string `json:"message"`
+	OK      bool        `json:"ok"`
+	Running *bool       `json:"running,omitempty"`
+	Message string      `json:"message"`
+	Cleanup *dnsCleanup `json:"cleanup,omitempty"`
 }
 
 const commandOutputLimit = 256 << 10
@@ -84,7 +85,7 @@ func findSingBoxBin(workDir, explicitBoxRoot string) string {
 	}
 	br := detectBoxRoot(workDir, explicitBoxRoot)
 	var candidates []string
-	if b4 := detectBox4(workDir, explicitBoxRoot); b4 != nil && b4.BinName != "" {
+	if b4 := detectBox4(workDir, explicitBoxRoot); b4 != nil && validLeaf(b4.BinName) {
 		bn := b4.BinName
 		if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(bn), ".exe") {
 			bn += ".exe"
@@ -106,8 +107,8 @@ func findSingBoxBin(workDir, explicitBoxRoot string) string {
 		)
 	}
 	for _, c := range candidates {
-		if st, err := os.Stat(c); err == nil && !st.IsDir() {
-			return c
+		if bin, err := safeRegularFile(filepath.Dir(c), filepath.Base(c)); err == nil {
+			return bin
 		}
 	}
 	if p, err := exec.LookPath(exeName); err == nil && p != "" {
@@ -138,6 +139,9 @@ func getCoreVersion(bin string) string {
 }
 
 func runSingBoxCheck(workDir, explicitBoxRoot, content string) checkResult {
+	if err := checkPathComponents(workDir); err != nil {
+		return checkResult{Output: err.Error()}
+	}
 	bin := findSingBoxBin(workDir, explicitBoxRoot)
 	if bin == "" {
 		return checkResult{OK: false, Skipped: true, Output: "未找到 sing-box 可执行文件，跳过内核预检。"}

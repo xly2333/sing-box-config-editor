@@ -10,8 +10,7 @@ import (
 
 func controlUnixSvc(wd, explicitRoot, act, config string) serviceResult {
 	root := detectBoxRoot(wd, explicitRoot)
-	svc := filepath.Join(root, "scripts", "box.service")
-	_, svcErr := os.Stat(svc)
+	svc, svcErr := safeRegularFile(root, "scripts/box.service")
 	proxy, on, off := detectProxyScript(root)
 	start := act == "start" || act == "restart"
 	if !start && act != "stop" && act != "recover" {
@@ -61,8 +60,7 @@ func controlUnixSvc(wd, explicitRoot, act, config string) serviceResult {
 		}
 		if act == "recover" {
 			for _, pair := range [][2]string{{"box.tproxy", "stop"}, {"box.iptables", "disable"}} {
-				script := filepath.Join(root, "scripts", pair[0])
-				if _, e := os.Stat(script); e == nil {
+				if script, e := safeRegularFile(root, "scripts/"+pair[0]); e == nil {
 					run(script, pair[1])
 				} else if !os.IsNotExist(e) {
 					failure = errors.Join(failure, e)
