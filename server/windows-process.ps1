@@ -1,5 +1,5 @@
 # Collect the whole inventory before requesting a process handle or stopping it.
-$exe = $env:SB_EDIT_EXE
+$exe = [IO.Path]::GetFullPath($env:SB_EDIT_EXE)
 $dir = [IO.Path]::GetFullPath($env:SB_EDIT_DIR).TrimEnd('\')
 $target = if ($env:SB_EDIT_CONFIG) { [IO.Path]::GetFullPath($env:SB_EDIT_CONFIG) } else { '' }
 $stop = $env:SB_EDIT_STOP -eq '1'
@@ -55,7 +55,7 @@ function Get-RunConfig([string]$line) {
 $inventory = @(Get-CimInstance Win32_Process -Filter "Name='$name'")
 $candidates = @(foreach ($p in $inventory) {
     if (!$p.ExecutablePath) { throw 'Unknown owner' }
-    if (![string]::Equals($p.ExecutablePath, $exe, $comparison)) { continue }
+    if (![string]::Equals([IO.Path]::GetFullPath($p.ExecutablePath), $exe, $comparison)) { continue }
     $config = Get-RunConfig $p.CommandLine
     if (!$config) { continue }
     if ($target -and ![string]::Equals($config, $target, $comparison)) { continue }
@@ -67,7 +67,7 @@ if ($stop) {
     if ($candidates.Count) {
         $p = $candidates[0]
         $proc = Get-Process -Id $p.ProcessId
-        if (![string]::Equals($proc.Path, $exe, $comparison) -or !$p.CreationDate -or
+        if (![string]::Equals([IO.Path]::GetFullPath($proc.Path), $exe, $comparison) -or !$p.CreationDate -or
             [Math]::Abs(($proc.StartTime - $p.CreationDate).TotalMilliseconds) -gt 1) {
             throw 'Process changed'
         }

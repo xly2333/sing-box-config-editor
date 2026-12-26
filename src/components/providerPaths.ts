@@ -1,9 +1,7 @@
 import type { ConfigAnalysis } from '../core/types';
 import { isConfigPath } from '../adapters/workspaceConfig';
-import { getProviderKey, fileKey, providerKeys, providerList, sameFile } from '../core/providerPaths';
-import { isGroupUsingProvider, removeProviderFromConfig, setProviderGroupBinding } from '../core/configOps';
-import { toStringArray } from '../core/analyzerHelpers';
-import { parseJsonc, patchJsonc, removeJsoncArrayItem } from '../core/jsonc';
+import { fileKey, providerKeys, providerList, sameFile } from '../core/providerPaths';
+import { removeProviderFromConfig, setGroupUseAllProviders } from '../core/configOps';
 export { relativeFile, fileKey, sameFile } from '../core/providerPaths';
 
 export const isTag = (tag: unknown): tag is string => typeof tag === 'string' && !!tag.trim();
@@ -29,43 +27,12 @@ export function setAllProviders(raw: string, analysis: ConfigAnalysis, index: nu
   const entries = providerEntries(analysis);
   const tags = entries.map(e => e.provider?.tag).filter(isTag);
   if (!isGroup(group) || !tags.length || new Set(tags).size !== entries.length) return raw;
-  const path = ['outbounds', index];
-  let next = patchJsonc(raw, [...path, 'use_all_providers'], all || undefined);
-  for (const key of providerKeys) {
-    const list = entries.filter(e => e.key === key).map(e => e.provider.tag);
-    if (!all && list.length) next = patchJsonc(next, [...path, key], list);
-    else if (group[key] !== undefined) next = patchJsonc(next, [...path, key], undefined);
-  }
-  return next;
+  return setGroupUseAllProviders(raw, group.tag, all, true);
 }
 
 export function removeProviderEntry(raw: string, { key, index, provider }: ReturnType<typeof providerEntries>[number]) {
-  const { data: cfg } = parseJsonc(raw);
-  const tag = provider.tag;
-  if (cfg?.[key]?.[index]?.tag !== tag || !uniqueTag(providerList(cfg), tag)) return raw;
-  if (getProviderKey(cfg) === key) return removeProviderFromConfig(raw, index, tag);
-
-  // Removing from the secondary field leaves the primary field in place.
-  // Reuse the core's last-member and direct fallback checks for explicit bindings.
-  const groups = Array.isArray(cfg.outbounds) ? cfg.outbounds : [];
-  let next = raw;
-  for (const [i, group] of groups.entries()) {
-    if (!isGroupUsingProvider(group, tag)) continue;
-    if (group.use_all_providers) {
-      for (const field of providerKeys) {
-        const list = toStringArray(group[field]);
-        if (!list.includes(tag)) continue;
-        const keep = list.filter(t => t !== tag);
-        next = patchJsonc(next, ['outbounds', i, field], keep.length ? keep : undefined);
-      }
-    } else {
-      if (!uniqueTag(groups, group.tag)) return raw;
-      const updated = setProviderGroupBinding(next, tag, group.tag, false);
-      if (updated === next) return raw;
-      next = updated;
-    }
-  }
-  return removeJsoncArrayItem(next, [key], index);
+  if (!isTag(provider?.tag)) return raw;
+  return removeProviderFromConfig(raw, { key, index, tag: provider.tag });
 }
 
 export function providerConflict(analysis: ConfigAnalysis, files: string[], tag: unknown, path: unknown, self?: any) {

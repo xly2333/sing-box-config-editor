@@ -34,16 +34,11 @@ export function updateProviderMeta(previous: ProviderFileMeta[], files: ParsedPr
   return changed ? [...known.values()] : previous;
 }
 
-export function bundleProviderMeta(files?: Record<string, string>, options?: { validateSources: boolean }) {
+export function bundleProviderMeta(files?: Record<string, string>) {
   const result: ProviderFileMeta[] = [];
   for (const [path, raw] of Object.entries(files ?? {})) {
     const relPath = sourcePath(path);
-    // ZIP paths are slash-normalized. Validate direct.json and nested sources
-    // too, even though neither belongs in the unused-provider diagnostics.
-    if (!relPath && !(options?.validateSources && /^source\/.+\.json$/i.test(path))) continue;
-    const parsed = parseProviderFile(raw);
-    if (options?.validateSources && parsed.parseError) throw new Error('ZIP 文件解析失败：' + path);
-    if (relPath && hasNodes(parsed)) result.push({ relPath, hasProxyNodes: true });
+    if (relPath && hasNodes(parseProviderFile(raw))) result.push({ relPath, hasProxyNodes: true });
   }
   return result;
 }

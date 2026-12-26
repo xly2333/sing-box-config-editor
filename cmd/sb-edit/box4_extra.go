@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net/http"
@@ -63,6 +64,7 @@ func formatValidatedBox4Value(key string, val any) (string, error) {
 
 type boxFile struct {
 	path, original, next string
+	raw                  []byte
 }
 type boxSnapshot struct {
 	files  []*boxFile
@@ -89,7 +91,7 @@ func readBoxSnapshot(root string) (boxSnapshot, error) {
 		if err != nil {
 			return s, fmt.Errorf("%s: %w", name, err)
 		}
-		f := &boxFile{path, txt, txt}
+		f := &boxFile{path: path, original: txt, next: txt, raw: b}
 		s.files = append(s.files, f)
 		for _, a := range entries {
 			if owner := s.source[a.key]; owner == nil || owner == f {
@@ -146,6 +148,20 @@ func (s boxSnapshot) apply(patch map[string]string) error {
 	return nil
 }
 
+func (a *appState) replaceBoxFiles(changed []*boxFile) (bool, error) {
+	for i, f := range changed {
+		if err := atomicWritePreservingMeta(f.path, []byte(f.next)); err != nil {
+			for j := i - 1; j >= 0; j-- {
+				prev := changed[j]
+				err = errors.Join(err, atomicWriteBytes(prev.path, prev.raw, false))
+			}
+			return i > 0, err
+		}
+		a.recordWrite(f.path)
+	}
+	return len(changed) > 0, nil
+}
+
 func (s boxSnapshot) commit(a *appState, wd, root string, toCore bool) (failure error) {
 	script, on, off := detectProxyScript(root)
 	if toCore && script == "" {
@@ -159,7 +175,7 @@ func (s boxSnapshot) commit(a *appState, wd, root string, toCore bool) (failure 
 		if len(f.next) > maxJSONBodyBytes {
 			return errTooLarge
 		}
-		if b, err := readTextFile(f.path); err != nil || string(normalizeLFBytes(b)) != f.original {
+		if b, err := readTextFile(f.path); err != nil || !bytes.Equal(b, f.raw) {
 			return errors.New("box4 配置已变化或不可读，已中止写入")
 		}
 		changed = append(changed, f)
@@ -193,20 +209,13 @@ func (s boxSnapshot) commit(a *appState, wd, root string, toCore bool) (failure 
 			return fmt.Errorf("清理透明代理失败，未切换 Core: %w", err)
 		}
 	}
-	for i, f := range changed {
-		if err := atomicWritePreservingMeta(f.path, []byte(f.next)); err != nil {
-			for j := i - 1; j >= 0; j-- {
-				prev := changed[j]
-				err = errors.Join(err, atomicWritePreservingMeta(prev.path, []byte(prev.original)))
-			}
-			if toCore && script != "" {
-				_, e := runShellScript(script, on)
-				err = errors.Join(err, e)
-			}
-			return err
+	mutated, failure = a.replaceBoxFiles(changed)
+	if failure != nil {
+		if toCore && script != "" {
+			_, err := runShellScript(script, on)
+			failure = errors.Join(failure, err)
 		}
-		mutated = true
-		a.recordWrite(f.path)
+		return failure
 	}
 	if len(backups) > 0 {
 		pruneBackups(filepath.Join(wd, ".editor-backups"), 30, backups...)

@@ -140,6 +140,9 @@ func (a *appState) dispatchAPI(w http.ResponseWriter, r *http.Request, expected 
 		scoped.dir = wd // Serialized writes may have waited for a workspace switch.
 	}
 	dirs := r.Header.Values("X-SB-WorkDir")
+	if r.Method == http.MethodGet {
+		dirs = append(dirs, r.URL.Query()["expectedWorkDir"]...)
+	}
 	if expected != nil {
 		dirs = append(dirs, *expected)
 	}
@@ -231,7 +234,7 @@ func (a *appState) dispatchAPI(w http.ResponseWriter, r *http.Request, expected 
 			apiError(w, 400, err)
 			return
 		}
-		b, err := readTextFile(full)
+		b, err := readWorkspaceText(full)
 		if err != nil {
 			readFileError(w, wd, nm, err)
 			return

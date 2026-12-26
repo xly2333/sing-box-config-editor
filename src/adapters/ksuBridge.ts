@@ -95,7 +95,7 @@ export class KsuBridge implements PlatformBridge {
     return base64ToUtf8(r.stdout);
   }
 
-  private async writeAbsFileAtomic(absPath: string, content: string): Promise<void> {
+  private async writeAbsFileAtomic(absPath: string, content: string, createOnly = false): Promise<void> {
     const dir = absPath.slice(0, absPath.lastIndexOf('/')) || '/';
     const b64 = utf8ToBase64(normalizeUtf8Lf(content));
     const stamp = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
@@ -111,9 +111,14 @@ export class KsuBridge implements PlatformBridge {
         const w = await ksuExec(`printf '%s' ${sq(b64.slice(i, i + CHUNK))} >> ${sq(tmpB64)}`);
         if (w.errno !== 0) throw new Error(w.stderr || '写入分片失败');
       }
+      // Hard-link publication cannot overwrite a profile created after the list was read.
+      const publish = createOnly
+        ? `{ ln -T ${sq(tmpOut)} ${sq(absPath)} || { if [ -e ${sq(absPath)} ] || [ -L ${sq(absPath)} ]; then exit 73; fi; exit 1; }; }`
+        : `mv -f ${sq(tmpOut)} ${sq(absPath)}`;
       const dec = await ksuExec(
-        `base64 -d ${sq(tmpB64)} > ${sq(tmpOut)} && { if [ -f ${sq(absPath)} ]; then chown --reference=${sq(absPath)} ${sq(tmpOut)} 2>/dev/null || true; chmod --reference=${sq(absPath)} ${sq(tmpOut)} 2>/dev/null || chmod 0644 ${sq(tmpOut)}; else chmod 0644 ${sq(tmpOut)}; fi; } && mv -f ${sq(tmpOut)} ${sq(absPath)} && rm -f ${sq(tmpB64)}`
+        `base64 -d ${sq(tmpB64)} > ${sq(tmpOut)} && { if [ -f ${sq(absPath)} ]; then chown --reference=${sq(absPath)} ${sq(tmpOut)} 2>/dev/null || true; chmod --reference=${sq(absPath)} ${sq(tmpOut)} 2>/dev/null || chmod 0644 ${sq(tmpOut)}; else chmod 0644 ${sq(tmpOut)}; fi; } && ${publish} && rm -f ${sq(tmpB64)} ${sq(tmpOut)}`
       );
+      if (createOnly && dec.errno === 73) throw Object.assign(new Error('方案名已存在'), { code: 'PROFILE_EXISTS' });
       if (dec.errno !== 0) throw new Error(dec.stderr || 'Base64 解码或替换文件失败');
     } catch (e) {
       await ksuExec(`rm -f ${sq(tmpB64)} ${sq(tmpOut)}`).catch(() => {});
@@ -288,11 +293,15 @@ export class KsuBridge implements PlatformBridge {
     });
   }
 
-  async saveProfile(name: string, content: string): Promise<{ ok: boolean; name: string }> {
+  async saveProfile(name: string, content: string, options?: { createOnly?: boolean }): Promise<{ ok: boolean; name: string }> {
     const nm = cleanProfileName(name);
     if (!nm) throw new Error('方案名称不能为空');
     configObject(content);
-    await this.writeAbsFileAtomic(`${this.workDir}/.editor-profiles/${nm}.json`, content);
+    const dir = this.workDir;
+    const rel = `.editor-profiles/${nm}.json`;
+    await this.rejectLinks(rel);
+    this.assertDir(dir);
+    await this.writeAbsFileAtomic(`${dir}/${rel}`, content, options?.createOnly);
     return { ok: true, name: nm };
   }
 

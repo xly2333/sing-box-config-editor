@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -42,13 +41,9 @@ func (a *appState) handleWriteFile(w http.ResponseWriter, r *http.Request, wd st
 		sendJSON(w, 400, map[string]any{"ok": false, "error": "配置不能为空"})
 		return
 	}
-	// JSONC is itself a string in the HTTP envelope. Check its escapes as well,
-	// without requiring a complete, syntactically valid draft for raw editing.
-	if isConfig && strings.Contains(*body.Content, `\u`) {
-		if _, err := cleanJSONC([]byte(*body.Content)); errors.Is(err, errInvalidUnicode) {
-			apiError(w, 400, err)
-			return
-		}
+	if err := checkFileUnicode(full, []byte(*body.Content)); err != nil {
+		apiError(w, 400, err)
+		return
 	}
 	var chk *checkResult
 	if body.CheckBeforeWrite && !isDataSubdir {

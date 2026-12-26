@@ -69,6 +69,14 @@ func atomicWrite(target string, data []byte, createOnly bool) error {
 	if len(data) > maxJSONBodyBytes {
 		return errTooLarge
 	}
+	return atomicWriteBytes(target, normalizeLFBytes(data), createOnly)
+}
+
+// Rollback must bypass text normalization while preserving the same atomic replacement.
+func atomicWriteBytes(target string, data []byte, createOnly bool) error {
+	if len(data) > maxJSONBodyBytes {
+		return errTooLarge
+	}
 	if err := checkPathComponents(target); err != nil {
 		return err
 	}
@@ -92,7 +100,7 @@ func atomicWrite(target string, data []byte, createOnly bool) error {
 	}
 	tmp := f.Name()
 	defer os.Remove(tmp)
-	_, err = f.Write(normalizeLFBytes(data))
+	_, err = f.Write(data)
 	if err == nil && info != nil {
 		err = applyFileOwnership(f, info)
 	}

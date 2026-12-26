@@ -192,10 +192,13 @@ export class OfflineBridge implements PlatformBridge {
     return Array.from(this.profiles.entries()).map(([name, p]) => ({ name, bytes: p.content.length, mtime: p.mtime }));
   }
 
-  async saveProfile(name: string, content: string) {
+  async saveProfile(name: string, content: string, options?: { createOnly?: boolean }) {
     const nm = cleanProfileName(name);
     if (!nm) throw new Error('方案名称不能为空');
     configObject(content);
+    if (options?.createOnly && this.profiles.has(nm)) {
+      throw Object.assign(new Error('方案名已存在'), { code: 'PROFILE_EXISTS' });
+    }
     this.profiles.set(nm, { content: normalizeUtf8Lf(content), mtime: Date.now() });
     return { ok: true, name: nm };
   }

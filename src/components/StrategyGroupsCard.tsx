@@ -224,7 +224,7 @@ export const StrategyGroupsCard: React.FC<Props> = ({
                     checked={Boolean(activeGroup.use_all_providers)}
                     onChange={(e) => {
                       const next = setAllProviders(rawConfig, analysis, activeGroupIdx, e.target.checked);
-                      if (next === rawConfig) return onNotify('请先修复重复或无效的订阅标签', false);
+                      if (next === rawConfig) return onNotify('请先修复重复键或无效的订阅标签', false);
                       onUpdateConfig(next);
                     }}
                   />

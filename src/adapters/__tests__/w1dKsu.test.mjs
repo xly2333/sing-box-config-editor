@@ -1,8 +1,8 @@
 import test from 'node:test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
 import { fixture, kernel, replaceGlobal } from './w1dFixture.mjs';
 
@@ -227,7 +227,6 @@ test('B-P1-38 concurrent settings and range edits share a transaction queue', as
 const shell = process.platform === 'win32'
   ? resolve(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), '../../../bin/bash.exe')
   : '/bin/sh';
-const here = dirname(fileURLToPath(import.meta.url));
 for (const [action, failures, expected, bin = '/bin/true', legacy = false] of [
   ['stop', { 'tproxy stop': 3 }, ['tproxy stop', 'service stop']],
   ['stop', { 'service stop': 5 }, ['tproxy stop', 'service stop']],
@@ -248,7 +247,7 @@ for (const [action, failures, expected, bin = '/bin/true', legacy = false] of [
   ['restart', {}, [], '/bin/false']
 ]) {
   test(`A7 ${action}: ${Object.keys(failures).join(', ') || bin}`, async t => {
-    const dir = mkdtempSync(join(here, 'ksu-'));
+    const dir = mkdtempSync(join(tmpdir(), 'ksu-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     mkdirSync(join(dir, 'scripts'));
     writeFileSync(join(dir, 'not-executable'), 'plain text\n', { mode: 0o600 });
@@ -281,3 +280,33 @@ for (const [action, failures, expected, bin = '/bin/true', legacy = false] of [
     if (rc === 127) assert.match(outcome.message, /内核不存在或不可执行/);
   });
 }
+
+test('AS-F1 P1-01 offline and actual shell publication refuse to replace an existing profile', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ksu-profile-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { b } = kernel(t, cmd => {
+    const r = spawnSync(shell, ['-s'], { input: cmd, encoding: 'utf8', cwd: dir, windowsHide: true });
+    if (r.error) throw r.error;
+    return [r.status, r.stdout, r.stderr];
+  });
+  delete b.writeAbsFileAtomic;
+  b.workDir = '.';
+  for (const bridge of [b, new m.OfflineBridge()]) {
+    const save = content => bridge.saveProfile('one', content, { createOnly: true });
+    assert.ok((await save('{"v":1}')).ok);
+    await assert.rejects(save('{"v":2}'), { code: 'PROFILE_EXISTS' });
+    const actual = bridge === b ? await b.readAbsFile('./.editor-profiles/one.json') : bridge.profiles.get('one').content;
+    assert.equal(actual, '{"v":1}');
+  }
+});
+
+test('AS-F1 P2-04 KSU refuses an alternate config before any shell action', async t => {
+  const { calls } = kernel(t);
+  const ctx = { binPath: './core', boxRoot: '.', safeJoin: name => './' + name };
+  for (const action of ['start', 'restart']) {
+    const result = await m.ksuControlService(ctx, action, 'configs/other.json');
+    assert.equal(result.ok, false);
+    assert.match(result.message, /仅支持 config\.json/);
+  }
+  assert.equal(calls.length, 0);
+});

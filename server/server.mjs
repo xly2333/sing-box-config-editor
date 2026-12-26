@@ -5,8 +5,8 @@ import { serveStatic } from './static-serve.mjs';
 import { handleSubscription } from './routes-sub.mjs';
 import { markWritten, workDirEpoch, workspaceSwitched } from './write-guard.mjs';
 import {
-  APP_VERSION, MAX_BYTES, PROJECT_ROOT, backupDir, httpError, pathKey, readText, writeWithBackup,
-  isWindows, listWorkspaceConfigFiles, resolveSafeFilePath, resolveSafePath
+  APP_VERSION, MAX_BYTES, PROJECT_ROOT, backupDir, httpError, pathKey, checkFileUnicode, readWorkspaceText, writeWithBackup,
+  isWindows, listWorkspaceConfigFiles, resolveSafeFilePath, safeEntries
 } from './fs-utils.mjs';
 import { detectBox4Info } from './box4.mjs';
 import { controlService, findSingBoxBin, getCoreVersion, isSingBoxRunning, runSingBoxCheck } from './service.mjs';
@@ -124,13 +124,14 @@ function sendJson(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-function checkWorkspace(workDir, req, body) {
+function checkWorkspace(workDir, req, body, url) {
   let header = req.headers['x-sb-workdir'];
   // httpBridge encodes non-ASCII paths for the ByteString-only Fetch header.
   if (/[^\x20-\x7e]/.test(currentWorkDir) && typeof header === 'string') {
     try { header = decodeURIComponent(header); } catch { /* fail the comparison below */ }
   }
-  for (const expected of [workDir, header, body.expectedWorkDir]) {
+  const query = req.method === 'GET' ? url.searchParams.getAll('expectedWorkDir') : [];
+  for (const expected of [workDir, header, body.expectedWorkDir, ...query]) {
     if (expected === undefined) continue;
     if (typeof expected !== 'string' || !expected.trim() || pathKey(expected.trim()) !== pathKey(currentWorkDir)) {
       throw httpError(409, 'workDir mismatch', 'WORKSPACE_MISMATCH');
@@ -153,7 +154,7 @@ const server = http.createServer(async (req, res) => {
     const epoch = workDirEpoch;
     if (pathname.startsWith('/api/')) readDir = workDir;
     const body = req.method === 'POST' && pathname.startsWith('/api/') ? await readBody(req) : {};
-    const guard = () => checkWorkspace(workDir, req, body);
+    const guard = () => checkWorkspace(workDir, req, body, url);
     const mutate = (fn, checkWrite) => enqueueMutation(() => { checkWrite?.(); guard(); return fn(); });
     if (readDir) guard();
     if (req.method === 'POST') {
@@ -211,14 +212,7 @@ async function route(req, res, url, workDir, body) {
   if (pathname === '/api/fs/configs' && req.method === 'GET') return sendJson(res, 200, { files: listWorkspaceConfigFiles(workDir) });
   if (pathname === '/api/fs/list' && req.method === 'GET') {
     const rel = url.searchParams.get('rel') || '.';
-    const target = rel === '.' ? workDir : resolveSafePath(workDir, rel);
-    if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) return sendJson(res, 200, { entries: [] });
-    const entries = fs.readdirSync(target, { withFileTypes: true }).map((d) => {
-      const p = path.join(target, d.name);
-      let bytes = 0, mtime = 0, isDir = d.isDirectory();
-      try { const s = fs.statSync(p); bytes = s.size; mtime = s.mtimeMs; isDir = s.isDirectory(); } catch { /* ignore */ }
-      return { name: d.name, type: isDir ? 'directory' : 'file', bytes, mtime };
-    });
+    const entries = safeEntries(workDir, rel);
     return sendJson(res, 200, { entries });
   }
   if (pathname === '/api/fs/read' && req.method === 'GET') {
@@ -227,12 +221,13 @@ async function route(req, res, url, workDir, body) {
     const stat = fs.statSync(full, { throwIfNoEntry: false });
     if (!stat) return sendJson(res, 404, { workDir, error: `文件不存在: ${rel}` });
     if (stat.isDirectory()) return sendJson(res, 400, { workDir, error: `目标路径是目录: ${rel}` });
-    return sendJson(res, 200, { workDir, rel, content: readText(full), bytes: stat.size, mtime: stat.mtimeMs });
+    return sendJson(res, 200, { workDir, rel, content: readWorkspaceText(full), bytes: stat.size, mtime: stat.mtimeMs });
   }
   if ((pathname === '/api/fs/write' || pathname === '/api/file') && req.method === 'POST') {
     const { rel, content } = body;
     if (typeof content !== 'string' || !content.trim()) return sendJson(res, 400, { ok: false, error: 'content 必须是非空字符串' });
     const full = resolveSafeFilePath(workDir, rel);
+    checkFileUnicode(full, content);
     const canonRel = path.relative(path.resolve(workDir), full).replace(/\\/g, '/');
     const isDataSubdir = canonRel.toLowerCase().startsWith('source/') || canonRel.toLowerCase().startsWith('ruleset/');
     let checkResult = null;
@@ -247,24 +242,18 @@ async function route(req, res, url, workDir, body) {
     return sendJson(res, 200, { ok: true, rel, backupName, check: checkResult });
   }
   if (pathname === '/api/backups' && req.method === 'GET') {
-    const bdir = backupDir(workDir);
-    if (!fs.existsSync(bdir)) return sendJson(res, 200, { workDir, backups: [] });
-    const backups = [];
-    for (const name of fs.readdirSync(bdir)) {
-      try {
-        const s = fs.statSync(path.join(bdir, name));
-        if (!s.isDirectory()) backups.push({ name, bytes: s.size, mtime: s.mtimeMs });
-      } catch { /* ignore */ }
-    }
+    const backups = safeEntries(workDir, '.editor-backups')
+      .filter(e => e.type === 'file').map(({ name, bytes, mtime }) => ({ name, bytes, mtime }));
     backups.sort((a, b) => b.mtime - a.mtime);
     return sendJson(res, 200, { workDir, backups });
   }
   if (pathname === '/api/backups/read' && req.method === 'GET') {
-    const name = path.basename(url.searchParams.get('name') || '');
+    const name = url.searchParams.get('name') || '';
+    if (/[/\\:\0]/.test(name)) throw httpError(400, '无效的备份名');
     if (!name || name === '.' || name === '..') return sendJson(res, 404, { workDir, error: '备份不存在' });
     const full = resolveSafeFilePath(backupDir(workDir), name);
     if (!fs.existsSync(full) || fs.statSync(full).isDirectory()) return sendJson(res, 404, { workDir, error: '备份不存在' });
-    return sendJson(res, 200, { workDir, name, content: readText(full) });
+    return sendJson(res, 200, { workDir, name, content: readWorkspaceText(full) });
   }
   if (pathname === '/api/core/check' && req.method === 'POST') {
     return sendJson(res, 200, await runSingBoxCheck(workDir, args.boxRoot, String(body.content ?? '')));

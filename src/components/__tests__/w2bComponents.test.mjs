@@ -1,77 +1,6 @@
-import { before, after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { build } from 'esbuild';
-import { chromium } from 'playwright-core';
-
-// Bundle in memory so tests exercise React's real event handling without a dev server.
-let browser, script;
-before(async () => {
-  const bundle = await build({
-    stdin: { resolveDir: process.cwd(), loader: 'tsx', contents: `
-      import React from 'react';
-      import { createRoot } from 'react-dom/client';
-      import { flushSync } from 'react-dom';
-      import { analyzeConfig, parseProviderFile } from './src/core/analyzer';
-      import { RulesTab } from './src/components/RulesTab';
-      import { ProvidersTab } from './src/components/ProvidersTab';
-      import { EditNodeModal } from './src/components/EditNodeModal';
-      import { DialogProvider } from './src/components/DialogProvider';
-      import { renameDns } from './src/components/dnsReferences';
-      import { validDuration, validPort, validRange } from './src/components/rulesInputs';
-      import { providerConflict } from './src/components/providerPaths';
-      import { HttpBridge } from './src/adapters/httpBridge';
-      import { workspaceProviderWriter, legacyWriter, localError } from './src/components/providerLocal';
-      import { parseJsonc } from './src/core/jsonc';
-      const root = createRoot(document.querySelector('main'));
-      const views = { RulesTab, ProvidersTab, EditNodeModal };
-      const calls = { saves: [], updates: [], notices: [], fetches: [], received: [] };
-      let view, props;
-      const render = () => {
-        const Tag = views[view];
-        flushSync(() => root.render(<DialogProvider><Tag {...props}/></DialogProvider>));
-      };
-      function mount(name, config = {}, options = {}) {
-        view = name;
-        const rawConfig = JSON.stringify(config);
-        props = {
-          rawConfig, analysis: analyzeConfig(rawConfig, null), providerFiles: {}, localRuleSets: {},
-          onSave: node => calls.saves.push(node),
-          onClose: () => {},
-          onNotify: (...args) => calls.notices.push(args),
-          onUpdateConfig: value => {
-            const raw = typeof value === 'function' ? value(props.rawConfig) : value;
-            calls.updates.push(parseJsonc(raw).data);
-            props = { ...props, rawConfig: raw, analysis: analyzeConfig(raw, null) };
-            render();
-          },
-          onSaveLocalRuleSet: async (...args) => { calls.saves.push(args); },
-          onSaveLocalProvider: async (...args) => { calls.saves.push(args); },
-          onProviderFetched: (...args) => calls.received.push(args),
-          ...options
-        };
-        render();
-      }
-      Object.assign(window, { HttpBridge, workspaceProviderWriter, mount, calls, analyzeConfig, parseProviderFile, renameDns, validDuration,
-        validPort, validRange, providerConflict, legacyWriter, localError, parseJsonc });
-    ` },
-    write: false, format: 'iife', jsx: 'automatic', bundle: true, platform: 'browser'
-  });
-  script = bundle.outputFiles[0].text;
-  browser = await chromium.launch({ headless: true, channel: process.env.W2B_BROWSER || 'msedge' });
-});
-after(async () => browser?.close());
-
-async function pageFor(t) {
-  const page = await browser.newPage();
-  const errors = [];
-  page.setDefaultTimeout(3500);
-  page.on('pageerror', err => errors.push(err.name));
-  page.on('console', msg => { if (/maximum update depth/i.test(msg.text())) errors.push('loop'); });
-  t.after(async () => { await page.close(); assert.deepEqual(errors, []); });
-  await page.setContent('<main></main>');
-  await page.addScriptTag({ content: script });
-  return page;
-}
+import { pageFor } from './w2bBrowser.mjs';
 
 const button = (page, name) => page.getByRole('button', { name, exact: true });
 const source = { tag: 'proxy', type: 'local', format: 'source', path: './source/proxy.json' };
@@ -376,4 +305,40 @@ test('AS3A P1-02 both provider fields contribute to preview, split by key and ed
     const cfg = calls.updates.at(-1);
     return [cfg.providers[0].tag, cfg.outbound_providers, cfg.outbounds[0].providers, !!cfg.outbounds[0].outbound_providers];
   }), ['A', [], ['A'], false]);
+});
+
+test('AS-F1 P1-06 DNS duplicate reference or sibling rejects the entire rename without a success toast', async t => {
+  const p = await pageFor(t);
+  for (const fields of ['"server":"other","server":"D"', '"server":"D","server":"other"',
+    '"server":"D","strategy":"a","strategy":"b"']) {
+    const raw = '{"dns":{"servers":[{"tag":"D","type":"local"}],"final":"D"},' +
+      '"route":{"rules":[{"action":"resolve",' + fields + '}]}}';
+    await p.evaluate(rawConfig => {
+      calls.notices.length = 0;
+      mount('DnsServersCard', {}, { rawConfig });
+    }, raw);
+    await button(p, '重命名').click();
+    await p.locator('[role=dialog] input').fill('E');
+    await p.locator('[role=dialog] .btn-primary').click();
+    await p.waitForFunction(() => calls.notices.length);
+    assert.deepEqual(await p.evaluate(() => [calls.updates.length, calls.notices.map(n => n[1])]), [0, [false]]);
+  }
+});
+
+test('AS-F1 P1-06 mixed provider fields cannot partially expand, change health or delete on duplicates', async t => {
+  const p = await pageFor(t);
+  await p.evaluate(() => {
+    const rawConfig = '{"providers":[{"tag":"A","type":"local","path":"source/a.json"}],' +
+      '"outbound_providers":[{"tag":"B","type":"local","path":"source/b.json"}],' +
+      '"outbounds":[{"type":"selector","tag":"G","use_all_providers":true,' +
+      '"providers":["A"],"outbound_providers":["B"],"outbound_providers":["B"]}]}';
+    mount('ProvidersTab', {}, { rawConfig });
+  });
+  await p.getByLabel('引用全部订阅').click();
+  await p.getByLabel('B 后台测速').click();
+  await p.locator('fieldset').filter({ has: p.getByLabel('B 后台测速') }).getByText('删除').click();
+  await button(p, '确认移除').click();
+  await p.waitForFunction(() => calls.notices.length >= 3);
+  assert.deepEqual(await p.evaluate(() => [calls.updates.length, calls.notices.map(n => n[1])]),
+    [0, [false, false, false]]);
 });

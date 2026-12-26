@@ -1,3 +1,4 @@
+import { parseJsonc } from './jsonc';
 import type { Box4ConfigInfo } from './types';
 import { configPaths, requirePrimary } from '../adapters/workspaceConfig';
 import { parseBool, parseShellKeyValues } from '../adapters/ksuShell';
@@ -67,7 +68,17 @@ async function readText(bytes: Uint8Array<ArrayBuffer>, method: number, size: nu
   return decoder.decode(out);
 }
 
+const sourceJson = /(?:^|\/)source\/.+\.jsonc?$/i;
+
+// Check even unreferenced files before the loader can publish any part of the archive.
+function validateSource(name: string, text: string) {
+  const body = text.trimStart().replace(/^#[^\r\n]*(?:\r\n?|\n|$)/, '');
+  const { data, errors } = parseJsonc(body);
+  if (errors.length || !data || typeof data !== 'object') throw new Error('ZIP 文件解析失败：' + name);
+}
+
 function shouldExtract(name: string) {
+  if (sourceJson.test(name)) return true;
   if (/(?:^|\/)(dashboard|zashboard|webroot|ui|tailscale)\//i.test(name)) return false;
   return /\.(jsonc?|ya?ml|conf|config|ini)$/i.test(name) ||
     /(?:^|\/)config\.json[a-z0-9._-]*$/i.test(name) ||
@@ -127,6 +138,7 @@ async function unzip(buf: ArrayBuffer) {
     if (!shouldExtract(e.name)) continue;
     const data = bytes.subarray(e.dataAt, e.dataAt + e.compressed);
     texts[e.name] = await readText(data, e.method, e.size, e.crc, remaining);
+    if (sourceJson.test(e.name)) validateSource(e.name, texts[e.name]);
     remaining -= e.size;
   }
   return texts;

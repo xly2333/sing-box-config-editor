@@ -70,7 +70,7 @@ export const ProfilesCard: React.FC<Props> = ({ bridge, workDir, activeConfigFil
     if (!name || !bridge.saveProfile) return;
     configObject(rawConfig);
     if (!await available(name)) return;
-    const result = await bridge.saveProfile(name, rawConfig);
+    const result = await bridge.saveProfile(name, rawConfig, { createOnly: true });
     if (!result.ok) throw new Error('无法保存方案');
     setNewName('');
     onNotify('已保存配置方案「' + result.name + '」');

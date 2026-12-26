@@ -84,20 +84,26 @@ export function resolveSafePath(workDir, rel) {
     err.statusCode = 400;
     throw err;
   }
-  const cleaned = rel.trim().replace(/\\/g, '/').replace(/^\/+/, '');
-  const rootNorm = path.resolve(workDir);
-  const full = path.resolve(rootNorm, cleaned);
-  const prefix = rootNorm.endsWith(path.sep) ? rootNorm : rootNorm + path.sep;
-  if (full !== rootNorm && !full.startsWith(prefix)) {
-    const err = new Error('Path escapes working directory');
-    err.statusCode = 400;
-    throw err;
-  }
-  let p = rootNorm;
-  for (const name of path.relative(rootNorm, full).split(path.sep).filter(Boolean)) {
-    if (name.includes('\0') || (isWindows() && /:|[. ]$/.test(name))) throw httpError(400, '非法路径');
-    p = path.join(p, name);
-    if (fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) throw httpError(400, '不允许目录或文件链接');
+  const relative = rel.replace(/\\/g, '/');
+  if (/^\/|[:\0]/.test(relative)) throw httpError(400, 'Invalid relative path');
+  const root = path.resolve(workDir);
+  const rejectLink = file => {
+    if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) throw httpError(400, '不允许目录或文件链接');
+  };
+  for (let dir = root; dir !== path.dirname(dir); dir = path.dirname(dir)) rejectLink(dir);
+  // Walk the supplied components before normalization can erase a link/.. prefix.
+  let full = root;
+  for (const part of relative.split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (full === root) throw httpError(400, 'Path escapes working directory');
+      full = path.dirname(full);
+      continue;
+    }
+    if (isWindows() && (/[. ]$|[<>?"*|\x01-\x1f]/.test(part) ||
+        /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part))) throw httpError(400, '非法路径');
+    full = path.join(full, part);
+    rejectLink(full);
   }
   return full;
 }
@@ -121,24 +127,28 @@ export function isCandidateConfigName(name) {
   return low.endsWith('.json') || low.endsWith('.jsonc') || low.startsWith('config.json');
 }
 
+export function safeEntries(workDir, rel) {
+  const dir = resolveSafePath(workDir, rel);
+  if (!fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return [];
+  const entries = [];
+  for (const name of fs.readdirSync(dir)) {
+    const st = fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false });
+    if (!st || (!st.isFile() && !st.isDirectory())) continue;
+    entries.push({ name, type: st.isDirectory() ? 'directory' : 'file', bytes: st.size, mtime: st.mtimeMs });
+  }
+  return entries;
+}
+
 export function listWorkspaceConfigFiles(workDir) {
-  const seen = new Set();
   const out = [];
-  const add = (rel) => { if (!seen.has(rel)) { seen.add(rel); out.push(rel); } };
-  try {
-    for (const d of fs.readdirSync(workDir, { withFileTypes: true })) {
-      if (!d.isDirectory() && isCandidateConfigName(d.name)) add(d.name);
-    }
-  } catch { /* ignore */ }
-  for (const sub of ['configs', 'confdir']) {
-    const sp = path.join(workDir, sub);
+  for (const sub of ['.', 'configs', 'confdir']) {
     try {
-      if (fs.existsSync(sp) && fs.statSync(sp).isDirectory()) {
-        for (const d of fs.readdirSync(sp, { withFileTypes: true })) {
-          if (!d.isDirectory() && isCandidateConfigName(d.name)) add(`${sub}/${d.name}`);
+      for (const entry of safeEntries(workDir, sub)) {
+        if (entry.type === 'file' && isCandidateConfigName(entry.name)) {
+          out.push(sub === '.' ? entry.name : sub + '/' + entry.name);
         }
       }
-    } catch { /* ignore */ }
+    } catch { /* Do not follow linked or unreadable directories during discovery. */ }
   }
   out.sort((a, b) => (a === 'config.json' ? -1 : b === 'config.json' ? 1 : a.localeCompare(b)));
   return out.length ? out : ['config.json'];
@@ -236,7 +246,7 @@ export function profilesDir(workDir) {
 }
 
 export function cleanProfileName(s) {
-  return String(s || '').trim().replace(/[/\\]/g, '_').replace(/\.\./g, '').replace(/\.json$/i, '').trim();
+  return typeof s === 'string' ? s.replace(/\.json$/i, '') : '';
 }
 
 export function pruneBackups(dir, keep = 30, pinned = new Set()) {
@@ -244,7 +254,7 @@ export function pruneBackups(dir, keep = 30, pinned = new Set()) {
     const files = [];
     for (const name of fs.readdirSync(dir)) {
       try {
-        const st = fs.statSync(path.join(dir, name));
+        const st = fs.lstatSync(path.join(dir, name));
         if (st.isFile() && name.endsWith('.bak')) files.push({ name, mtime: st.mtimeMs });
       } catch { /* ignore concurrent delete */ }
     }
@@ -298,8 +308,32 @@ export function writeWithBackup(workDir, target, content) {
   return name;
 }
 
-// JSONC 仅允许注释和非空对象/数组末尾的单个逗号，绝不修改字符串内部。
-export function stripJsoncComments(src) {
+// Validate escapes while scanning the original literals, including keys that
+// JSON.parse would later discard as duplicates. Keep raw, unfinished drafts editable.
+export function checkFileUnicode(file, content, status = 400) {
+  if (/\.jsonc?(?:\.(?:[^/]+\.)?bak)?$/i.test(path.basename(file)) && content.includes('\\u')) {
+    stripJsoncComments(content, status);
+  }
+}
+
+export function readWorkspaceText(file) {
+  const content = readText(file);
+  checkFileUnicode(file, content, 422);
+  return content;
+}
+
+function unicodeEscapeEnd(s, i, status) {
+  const invalid = () => { throw httpError(status, '未配对的 UTF-16 代理项或无效 Unicode 转义'); };
+  const unit = s.slice(i + 2, i + 6);
+  if (!/^[0-9a-f]{4}$/i.test(unit)) invalid();
+  const code = Number.parseInt(unit, 16);
+  if (code < 0xd800 || code > 0xdfff) return i + 5;
+  if (code >= 0xdc00 || !/^\\u[dD][c-fC-F][0-9a-fA-F]{2}$/.test(s.slice(i + 6, i + 12))) invalid();
+  return i + 11;
+}
+
+// JSONC 仅允许注释和非空对象/数组末尾的单个逗号，保留字符串原文。
+export function stripJsoncComments(src, unicodeOnlyStatus) {
   const s = normalizeLF(src);
   let out = '', start = 0, last = '', comma = -1;
   for (let i = 0; i < s.length; i++) {
@@ -311,6 +345,7 @@ export function stripJsoncComments(src) {
         if (i < 0) return out;
       } else {
         i = s.indexOf('*/', i + 2);
+        if (i < 0 && unicodeOnlyStatus) return;
         if (i < 0) throw httpError(400, 'JSONC 块注释未闭合');
         i++;
       }
@@ -319,7 +354,9 @@ export function stripJsoncComments(src) {
     }
     if (/[ \t\n]/.test(ch)) continue;
     if (ch === '"') {
-      while (++i < s.length && s[i] !== '"') if (s[i] === '\\') i++;
+      while (++i < s.length && s[i] !== '"') {
+        if (s[i] === '\\') i = s[i + 1] === 'u' ? unicodeEscapeEnd(s, i, unicodeOnlyStatus ?? 400) : i + 1;
+      }
     }
     if ((ch === '}' || ch === ']') && comma >= 0) {
       out = out.slice(0, comma);

@@ -49,7 +49,9 @@ export const DnsServersCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
       onNotify('原 DNS 标签重复，请先在源码中消除歧义', false);
       return;
     }
-    onUpdateConfig(renameDns(rawConfig, cfg, idx, oldTag, nextTag));
+    const next = renameDns(rawConfig, cfg, idx, oldTag, nextTag);
+    if (next === rawConfig) return onNotify('未重命名，请先检查 DNS 和引用中的重复键', false);
+    onUpdateConfig(next);
     onNotify(`已将 DNS 服务器重命名为「${nextTag}」并同步全部引用`);
   };
 

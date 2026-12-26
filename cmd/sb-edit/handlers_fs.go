@@ -16,6 +16,14 @@ func readTextFile(path string) ([]byte, error) {
 	return b, err
 }
 
+func readWorkspaceText(path string) ([]byte, error) {
+	b, err := readTextFile(path)
+	if err == nil {
+		err = checkFileUnicode(path, b)
+	}
+	return b, err
+}
+
 func readFileError(w http.ResponseWriter, wd, rel string, err error) {
 	status := http.StatusInternalServerError
 	switch {
@@ -45,7 +53,7 @@ func (a *appState) handleReadFile(w http.ResponseWriter, r *http.Request, wd str
 		sendJSON(w, 400, map[string]any{"workDir": wd, "error": "目标路径是目录而非文件: " + rel})
 		return
 	}
-	b, err := readTextFile(full)
+	b, err := readWorkspaceText(full)
 	if err != nil {
 		readFileError(w, wd, rel, err)
 		return

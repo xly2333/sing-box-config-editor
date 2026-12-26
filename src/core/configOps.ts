@@ -1,7 +1,7 @@
 import { isRecord, toStringArray } from './analyzerHelpers';
 import { outboundTags } from './outboundTypes';
 import { allProviderTags, getProviderKey, listProviderEntries, providerKeys, type ProviderKey } from './providerPaths';
-import { hasDuplicateInSections, insertJsoncArrayItem, moveJsoncArrayItem, parseJsonc, patchJsonc, removeJsoncArrayItem } from './jsonc';
+import { hasDuplicateInSections, insertJsoncArrayItem, moveJsoncArrayItem, parseJsonc, patchJsonc, patchJsoncMany, removeJsoncArrayItem } from './jsonc';
 import {
   cleanOutboundReferencesAfterDelete,
   findFallbackDirectTag,
@@ -61,14 +61,25 @@ function setGroupSources(raw: string, ob: any, idx: number, tags: string[] | tru
   return next;
 }
 
-export function setGroupUseAllProviders(raw: string, groupTag: string, enabled: boolean) {
+export function setGroupUseAllProviders(raw: string, groupTag: string, enabled: boolean, splitByField = false) {
   const cfg = providerConfig(raw);
   const groups = Array.isArray(cfg?.outbounds) ? cfg.outbounds : [];
   const idx = groups.findIndex((o: any) => o?.tag === groupTag && ['selector', 'urltest'].includes(o.type));
   if (idx < 0 || !!groups[idx].use_all_providers === enabled || groups.some((o: any, i: number) => i !== idx && o?.tag === groupTag)) return raw;
   const tags = allProviderTags(cfg);
   if (!tags.length) return raw;
-  return setGroupSources(raw, groups[idx], idx, enabled ? true : tags);
+  if (!splitByField) return setGroupSources(raw, groups[idx], idx, enabled ? true : tags);
+  // The editor keeps each source in its original provider field when expanding "all".
+  const base = ['outbounds', idx];
+  const entries = listProviderEntries(cfg);
+  return patchJsoncMany(raw, [
+    { path: [...base, 'use_all_providers'], value: enabled || undefined },
+    ...providerKeys.flatMap(key => {
+      const list = entries.filter(e => e.key === key).map(e => e.tag);
+      const value = !enabled && list.length ? list : undefined;
+      return value || groups[idx][key] !== undefined ? [{ path: [...base, key], value }] : [];
+    })
+  ]);
 }
 
 export function isGroupUsingProvider(ob: any, providerTag: string): boolean {

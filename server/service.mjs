@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { decodeText, httpError, isWindows, normalizeLF, pathKey, readBytes, resolveSafeFilePath } from './fs-utils.mjs';
+import { decodeText, parseConfig, httpError, isWindows, normalizeLF, pathKey, readBytes, resolveSafeFilePath } from './fs-utils.mjs';
 import { windowsProcess, recoverDns } from './windows-service.mjs';
 import { detectBox4Info, resolveBoxRoot } from './box4.mjs';
 
@@ -196,7 +196,7 @@ export async function controlService(workDir, explicitBoxRoot, rawAction, config
   if (!['status', 'start', 'stop', 'restart', 'recover'].includes(action)) return { ok: false, message: '未知服务动作' };
   try {
     const bin = findSingBoxBin(workDir, explicitBoxRoot);
-    const rel = configFile.trim() || 'config.json';
+    const rel = configFile || 'config.json';
     const target = resolveSafeFilePath(workDir, rel);
     if (action === 'status') {
       const running = await isSingBoxRunning(workDir, bin, target);
@@ -207,7 +207,9 @@ export async function controlService(workDir, explicitBoxRoot, rawAction, config
         return { ok: false, message: 'box.service 仅支持 config.json，请先激活所选配置' };
       }
       const bytes = readBytes(target);
-      if (!decodeText(bytes).trim()) return { ok: false, message: '目标配置为空' };
+      const content = decodeText(bytes);
+      if (!content.trim()) return { ok: false, message: '目标配置为空' };
+      parseConfig(content);
       if (!bin) return { ok: false, message: '未找到可预检的内核，已中止启动' };
       const chk = await runSingBoxCheck(workDir, explicitBoxRoot, bytes);
       if (!chk.ok) return { ok: false, message: 'sing-box check 未通过，已中止启动', check: chk };

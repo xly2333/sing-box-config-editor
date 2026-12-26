@@ -2,8 +2,7 @@ import { isTag, isGroup, providerConflict, providerEntries, removeProviderEntry,
 import { RuleInput } from './rulesInputs';
 import { Plus } from 'lucide-react';
 import React from 'react';
-import { isGroupUsingProvider, setProviderGroupBinding } from '../core/configOps';
-import { patchJsonc } from '../core/jsonc';
+import { isGroupUsingProvider, setProviderGroupBinding, setProviderHealthCheckInConfig, updateProviderFieldInConfig } from '../core/configOps';
 import type { ConfigAnalysis, ParsedProviderFile, PlatformBridge } from '../core/types';
 import { useDialog } from './DialogProvider';
 
@@ -63,20 +62,15 @@ export const ProvidersSourceCard: React.FC<Props> = ({
   const outbounds: any[] = Array.isArray(analysis.parsed?.outbounds) ? analysis.parsed.outbounds : [];
   const groupOutbounds = outbounds.filter(isGroup);
 
-  const updateProviderField = (entry: typeof entries[number], field: string, value: any) =>
-    onUpdateConfig(patchJsonc(rawConfig, [entry.key, entry.index, field], value));
+  const updateProviderField = (entry: typeof entries[number], field: string, value: unknown) => {
+    const next = updateProviderFieldInConfig(rawConfig, { ...entry, tag: entry.provider.tag }, field, value);
+    if (next !== rawConfig) onUpdateConfig(next);
+  };
 
   const toggleProviderHealthCheck = (entry: typeof entries[number], p: any, enabled: boolean) => {
-    if (p?.health_check && typeof p.health_check === 'object') {
-      onUpdateConfig(patchJsonc(rawConfig, [entry.key, entry.index, 'health_check', 'enabled'], enabled));
-    } else if (enabled) {
-      onUpdateConfig(patchJsonc(rawConfig, [entry.key, entry.index, 'health_check'], {
-        enabled: true,
-        url: 'https://www.gstatic.com/generate_204',
-        interval: '1h0m0s',
-        timeout: '10s'
-      }));
-    }
+    const next = setProviderHealthCheckInConfig(rawConfig, { ...entry, tag: p.tag }, enabled);
+    if (next === rawConfig) return onNotify('未更改测速设置，请检查重复键或订阅标签', false);
+    onUpdateConfig(next);
     onNotify(enabled ? `已开启「${p.tag}」后台定时测速` : `已关闭「${p.tag}」后台定时测速（节省后台探测流量）`);
   };
 

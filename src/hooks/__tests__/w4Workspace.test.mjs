@@ -189,6 +189,9 @@ test('B1 malformed provider, rule and deep unreferenced source keep offline file
   await p.evaluate(() => w.handleSaveConfig());
   await p.waitForFunction(() => !w.isDirty && w.backups.length === 1);
   await edit(p, '{"dns":{}}');
+  await edit(p, '{"route":{}}');
+  await p.evaluate(() => w.handleUndo());
+  await p.waitForFunction(() => w.redoCount === 1);
   const snapshot = () => p.evaluate(async () => [
     [...backend.files], await backend.listBackups(), await backend.readBackup(w.backups[0].name),
     w.rawConfig, w.savedConfig, w.undoCount, w.redoCount, w.workspaceEpoch, w.configFiles
@@ -208,6 +211,13 @@ test('B1 malformed provider, rule and deep unreferenced source keep offline file
     [{ providers: [local] }, '{'],
     [{ route: { rule_set: [{ ...local, format: 'source' }] } }, '{}'],
     [{ outbounds: [] }, '{', 'source/direct.json'],
+    [{ outbounds: [] }, '{', 'source/a.jsonc'],
+    [{ outbounds: [] }, '{', 'source/a/b.JSONC'],
+    [{ outbounds: [] }, '', 'source/empty.json'],
+    [{ outbounds: [] }, ' \n\t', 'source/a/white.jsonc'],
+    [{ outbounds: [] }, '// no body\n/* empty */', 'source/ui/comment.jsonc'],
+    [{ outbounds: [] }, '# upload=1\n', 'source/list/meta.json'],
+    [{ outbounds: [] }, '# total=2\n// comment', 'source/meta.jsonc'],
     [{ outbounds: [] }, '{', 'source/lists/unused.json'],
     [{ outbounds: [] }, '['.repeat(30000) + ']'.repeat(30000)]
   ]) {
@@ -218,4 +228,75 @@ test('B1 malformed provider, rule and deep unreferenced source keep offline file
   await importZip({ providers: [local] }, '[]');
   assert.deepEqual(await p.evaluate(() => [w.toast.ok, w.undoCount, w.backups.length,
     w.workspaceEpoch, backend.files.size, w.isDirty]), [true, 0, 0, original[7] + 1, 2, false]);
+});
+
+test('AS-F1 P1-01 ProfilesCard sends createOnly even when an external creator races the list', async t => {
+  const p = await mount(t, false, 'http', httpSetup);
+  await edit(p, '{"dns":{}}');
+  await p.evaluate(() => {
+    const fallback = window.fetch;
+    window.fetch = async (url, init) => {
+      if (url !== '/api/profiles/save') return fallback(url, init);
+      writes.push(JSON.parse(init.body));
+      return Response.json({ code: 'PROFILE_EXISTS', error: 'exists', workDir: 'A' }, { status: 409 });
+    };
+  });
+  await p.getByLabel('方案名', { exact: true }).fill('daily');
+  await p.getByRole('button', { name: '另存当前为方案' }).click();
+  await p.waitForFunction(() => w.toast?.ok === false);
+  assert.deepEqual(await p.evaluate(() => [writes, w.failure, w.isDirty]), [
+    [{ name: 'daily', content: '{"dns":{}}', createOnly: true, expectedWorkDir: 'A' }], '', true
+  ]);
+  assert.equal(await p.getByLabel('方案名', { exact: true }).inputValue(), 'daily');
+});
+
+for (const method of ['listBackups', 'readBackup', 'getBox4Extra', 'listProfiles']) {
+  test('AS-F1 P1-02 persistent GET lock on ' + method, async t => {
+    const p = await mount(t, false, 'http', httpSetup);
+    await edit(p, '{"log":{}}');
+    await p.evaluate(async method => {
+      const bridge = w.bridge;
+      for (const data of [{ code: 'PROFILE_EXISTS' }, { code: 'STALE_WRITE' }, { check: { skipped: true } }]) {
+        window.fetch = async () => Response.json({ ...data, workDir: 'A' }, { status: 409 });
+        await bridge[method]('a.bak').catch(() => {});
+      }
+      await new Promise(requestAnimationFrame);
+      if (w.failure || w.bridge !== bridge) throw new Error('non-workspace conflict locked editor');
+      window.fetch = async (url, init) => {
+        if (init.method === 'POST') writes.push(url);
+        if (method === 'listBackups') return Response.json({ workDir: 'A', backups: [], code: 'WORKSPACE_MISMATCH' });
+        if (method === 'listProfiles') return Response.json({ workDir: 'B', profiles: [] });
+        if (method === 'readBackup') return Response.json({ workDir: 'B' }, { status: 404 });
+        return Response.json({ code: 'WORKSPACE_MISMATCH' }, { status: 409 });
+      };
+      await bridge[method]('a.bak').catch(() => {});
+    }, method);
+    await p.waitForFunction(() => !!w.failure);
+    assert.deepEqual(await p.evaluate(async () => {
+      await w.handleSaveConfig();
+      await w.bridge.saveProfile('x', '{}').catch(() => {});
+      return [w.rawConfig, w.undoCount, writes.length, w.isDirty];
+    }), ['{"log":{}}', 1, 0, true]);
+  });
+}
+
+test('AS-F1 P1-02 a late GET conflict cannot lock a new epoch', async t => {
+  const p = await mount(t, false, 'http', httpSetup);
+  await p.evaluate(async () => {
+    const fallback = window.fetch;
+    const wait = barrier();
+    window.fetch = async url => {
+      if (url.startsWith('/api/box4/extra')) {
+        await wait;
+        return Response.json({ code: 'WORKSPACE_MISMATCH' }, { status: 409 });
+      }
+      return fallback(url);
+    };
+    window.pending = w.bridge.getBox4Extra().catch(() => {});
+    await w.handleSwitchConfigFile('B.json');
+  });
+  await p.waitForFunction(() => w.activeConfigFile === 'B.json');
+  await p.evaluate(() => { release(); return pending; });
+  await edit(p, '{"new":true}');
+  assert.equal(await p.evaluate(() => w.failure), '');
 });

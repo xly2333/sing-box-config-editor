@@ -3,7 +3,7 @@ import path from 'node:path';
 import {
   atomicWrite, backupDir, backupExisting, cleanProfileName, httpError, isWindows,
   parseConfig, prepareWrite, profilesDir, pruneBackups, readConfigFile, readTailLines,
-  resolveSafeFilePath, resolveSafePath, writeWithBackup
+  resolveSafeFilePath, resolveSafePath, safeEntries, writeWithBackup
 } from './fs-utils.mjs';
 import {
   ALLOWED_BOX4_KEYS, CGNAT8_RE, appProxyMode, flagValue, formatValidatedBox4Value, modeValue,
@@ -14,8 +14,8 @@ import { markWritten } from './write-guard.mjs';
 
 // 列表返回的名称即身份。只在创建新名称时剥掉一次可选扩展名。
 function profileName(input, creating = false) {
-  const name = typeof input === 'string' ? (creating ? cleanProfileName(input) : input.trim()) : '';
-  if (!name || /[/\\:\0]/.test(name) || name === '.' || name === '..') throw httpError(400, '方案名称为空或无效');
+  const name = typeof input === 'string' ? (creating ? cleanProfileName(input) : input) : '';
+  if (!name.trim() || /[/\\:\0]/.test(name) || name === '.' || name === '..') throw httpError(400, '方案名称为空或无效');
   return name;
 }
 
@@ -23,15 +23,9 @@ export async function handleProfilesRoute(req, res, pathname, workDir, boxRoot, 
   const sendJson = (response, status, data) => send(response, status, { workDir, ...data });
   const pdir = profilesDir(workDir);
   if (pathname === '/api/profiles' && req.method === 'GET') {
-    if (!fs.existsSync(pdir)) return sendJson(res, 200, { profiles: [] });
-    const profiles = [];
-    for (const fn of fs.readdirSync(pdir)) {
-      if (!fn.endsWith('.json')) continue;
-      try {
-        const st = fs.lstatSync(path.join(pdir, fn));
-        if (st.isFile()) profiles.push({ name: fn.slice(0, -5), bytes: st.size, mtime: Math.trunc(st.mtimeMs) });
-      } catch { /* ignore */ }
-    }
+    const profiles = safeEntries(workDir, '.editor-profiles')
+      .filter(e => e.type === 'file' && e.name.endsWith('.json'))
+      .map(e => ({ name: e.name.slice(0, -5), bytes: e.bytes, mtime: Math.trunc(e.mtime) }));
     profiles.sort((a, b) => b.mtime - a.mtime);
     return sendJson(res, 200, { profiles });
   }
@@ -42,7 +36,7 @@ export async function handleProfilesRoute(req, res, pathname, workDir, boxRoot, 
   if (typeof body === 'function') body = await body(req);
   const rename = pathname.endsWith('/rename'), save = pathname.endsWith('/save');
   const input = rename ? body.from ?? body.From : body.name ?? body.Name;
-  const exact = typeof input === 'string' ? input.trim() : '';
+  const exact = typeof input === 'string' ? input : '';
   const existing = save && /\.json$/i.test(exact) && !/[/\\:\0]/.test(exact) &&
     fs.existsSync(resolveSafeFilePath(pdir, exact + '.json'));
   const name = profileName(input, save && !existing);
@@ -62,7 +56,7 @@ export async function handleProfilesRoute(req, res, pathname, workDir, boxRoot, 
   }
   if (!fs.existsSync(fp)) return sendJson(res, 404, { ok: false, error: '方案不存在' });
   if (pathname.endsWith('/activate')) {
-    const rel = String(body.targetConfig || 'config.json').trim() || 'config.json';
+    const rel = body.targetConfig === '' || body.targetConfig === undefined ? 'config.json' : body.targetConfig;
     const target = resolveSafeFilePath(workDir, rel);
     let content;
     try { content = readConfigFile(fp).content; }
@@ -179,7 +173,7 @@ export async function handleBox4Route(req, res, pathname, workDir, explicitBoxRo
 export function handleLogsRoute(url, res, workDir, explicitBoxRoot, sendJson) {
   const rawTail = Number.parseInt(url.searchParams.get('tail') || '150', 10);
   const tail = Number.isFinite(rawTail) && rawTail > 0 ? Math.min(rawTail, 1000) : 150;
-  const reqRel = (url.searchParams.get('rel') || '').trim();
+  const reqRel = url.searchParams.get('rel') || '';
   const available = [];
   const pathMap = new Map();
   const addCand = (label, root = workDir, rel = label) => {

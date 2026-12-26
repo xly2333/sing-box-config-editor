@@ -64,7 +64,7 @@ function assertCachePath(root, target, configFile) {
 export async function handleSubscription(body, res, workDir, boxRoot, mutate, sendJson, epoch) {
   const url = String(body.url || body.URL || '').trim();
   const tag = String(body.tag || body.Tag || '').trim();
-  const rel = String(body.savePath || body.SavePath || '').trim() || (tag ? `source/${path.basename(tag)}.json` : '');
+  const rel = (body.savePath || body.SavePath) || (tag ? `source/${path.basename(tag)}.json` : '');
   const configFile = body.configFile || 'config.json';
   const target = rel && resolveSafeFilePath(workDir, rel);
   const checkWrite = target && captureWriteGuard(target, epoch);

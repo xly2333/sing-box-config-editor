@@ -103,7 +103,7 @@ export function useWorkspaceController(showCode: () => void, createBridge = crea
   }
 
   function lockWorkspace(message: string) {
-    if (!sameFile()) return;
+    if (failure || !sameFile()) return;
     advance();
     setFailure(message);
   }

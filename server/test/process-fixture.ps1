@@ -33,6 +33,9 @@ function Assert-Selection($label, $list, $expected) {
     if (($script:stopped -join ',') -cne $wanted) { throw "$label unexpected termination" }
 }
 $own = New-Candidate 101 $line
+$env:SB_EDIT_EXE = [IO.Path]::Combine([IO.Path]::GetDirectoryName($exe), 'sub\..', [IO.Path]::GetFileName($exe))
+Assert-Selection 'normalized executable' @($own) 'True'
+$env:SB_EDIT_EXE = $exe
 $other = New-Candidate 102 ($line.Replace('second name', 'another'))
 Assert-Selection 'empty' @() 'False'
 Assert-Selection 'selected' @($other, $own) 'True'

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"unicode/utf8"
 )
@@ -112,6 +114,19 @@ func cleanJSONC(src []byte) ([]byte, error) {
 		return nil, errInvalidUnicode
 	}
 	return b, nil
+}
+
+// Only JSON(C) files and their flattened backups carry inner JSON escapes.
+// Draft syntax may be incomplete, so leave other parser errors to validation.
+var jsonFileName = regexp.MustCompile("(?i)\\.jsonc?(?:\\.(?:[^/]+\\.)?bak)?$")
+
+func checkFileUnicode(path string, data []byte) error {
+	if jsonFileName.MatchString(filepath.Base(path)) && bytes.Contains(data, []byte("\\u")) {
+		if _, err := cleanJSONC(data); errors.Is(err, errInvalidUnicode) {
+			return err
+		}
+	}
+	return nil
 }
 
 func decodeJSONC(data []byte, dst any) error {

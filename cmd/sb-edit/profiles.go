@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"sort"
@@ -63,10 +64,15 @@ func (a *appState) handleProfiles(w http.ResponseWriter, r *http.Request, wd str
 		var body struct {
 			Name       string
 			Content    *string
-			CreateOnly bool `json:"createOnly"`
+			CreateOnly json.RawMessage `json:"createOnly"`
 		}
 		if err := readJSONBody(r, &body); err != nil {
 			apiError(w, 400, err)
+			return
+		}
+		flag := string(body.CreateOnly)
+		if flag != "" && flag != "true" && flag != "false" {
+			sendJSON(w, 400, map[string]any{"error": "createOnly 必须是布尔值"})
 			return
 		}
 		nm := cleanProfileName(body.Name)
@@ -91,7 +97,7 @@ func (a *appState) handleProfiles(w http.ResponseWriter, r *http.Request, wd str
 			fileError(w, err)
 			return
 		}
-		if body.CreateOnly {
+		if flag == "true" {
 			err = atomicWrite(path, []byte(*body.Content), true)
 			if os.IsExist(err) {
 				sendJSON(w, 409, map[string]any{"code": "PROFILE_EXISTS", "error": "目标方案名已存在: " + nm})

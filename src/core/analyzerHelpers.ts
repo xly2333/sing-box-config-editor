@@ -251,12 +251,17 @@ export function isRecord(v: unknown): v is Record<string, any> {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
 
-const dnsRouteOptions = new Set(['type', 'invert', 'action', 'server', 'strategy', 'disable_cache',
+const dnsActionKeys = ['type', 'invert', 'action'];
+const dnsRejectOptions = new Set([...dnsActionKeys, 'method', 'no_drop']);
+const dnsPredefinedOptions = new Set([...dnsActionKeys, 'rcode', 'answer', 'ns', 'extra']);
+const dnsRouteOptions = new Set([...dnsActionKeys, 'server', 'strategy', 'disable_cache',
   'disable_optimistic_cache', 'rewrite_ttl', 'client_subnet', 'timeout']);
 
 export function isUnconditionalTerminalDnsRule(rule: unknown): boolean {
-  return isRecord(rule) && (rule.type === undefined || rule.type === 'default') && !rule.invert
-    && (rule.action === undefined || rule.action === 'route') && typeof rule.server === 'string'
+  if (!isRecord(rule) || (rule.type !== undefined && rule.type !== 'default') || rule.invert) return false;
+  if (rule.action === 'reject') return Object.keys(rule).every(k => dnsRejectOptions.has(k));
+  if (rule.action === 'predefined') return Object.keys(rule).every(k => dnsPredefinedOptions.has(k));
+  return (rule.action === undefined || rule.action === 'route') && typeof rule.server === 'string'
     && !!rule.server.trim() && Object.keys(rule).every(k => dnsRouteOptions.has(k));
 }
 

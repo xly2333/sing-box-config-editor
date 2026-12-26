@@ -187,6 +187,9 @@ export async function ksuControlService(
   }
   if (!cleanup) {
     const target = ctx.safeJoin(configFile || 'config.json');
+    if (target !== ctx.safeJoin('config.json')) {
+      return { ok: false, message: 'box.service 仅支持 config.json，请先激活所选配置' };
+    }
     commands.push(`if [ ! -f ${sq(ctx.binPath)} ] || [ ! -x ${sq(ctx.binPath)} ]; then`,
       `  echo ${sq('内核不存在或不可执行：' + ctx.binPath)}`, '  exit 127', 'fi');
     step('kernel check', `${sq(ctx.binPath)} check -D ${sq(ctx.workDir)} -c ${sq(target)} --disable-color`);

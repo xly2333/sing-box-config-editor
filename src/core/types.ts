@@ -153,7 +153,7 @@ export interface PlatformBridge {
   readLogs(rel?: string, tail?: number): Promise<LogResult>;
   fetchSubscription?(opts: SubscriptionOptions): Promise<SubFetchResult>;
   listProfiles?(): Promise<ProfileEntry[]>;
-  saveProfile?(name: string, content: string): Promise<{ ok: boolean; name: string }>;
+  saveProfile?(name: string, content: string, options?: { createOnly?: boolean }): Promise<{ ok: boolean; name: string }>;
   activateProfile?(name: string, targetConfig?: string, opts?: ActivateOptions): Promise<ActivateResult>;
   deleteProfile?(name: string): Promise<{ ok: boolean }>;
   renameProfile?(from: string, to: string): Promise<{ ok: boolean; name: string }>;

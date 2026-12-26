@@ -53,7 +53,7 @@ async function scopedGet<T>(url: string, dir?: string) {
     else headers['X-SB-WorkDir'] = dir;
   }
   const data = await reqJson<T & { workDir?: string }>(url, { headers });
-  if (typeof data.workDir !== 'string' || !data.workDir.trim() ||
+  if (isWorkspaceConflict(data) || typeof data.workDir !== 'string' || !data.workDir.trim() ||
       (dir && !sameDirectory(data.workDir, dir))) throw new WorkspaceMismatch();
   return data;
 }
@@ -190,8 +190,8 @@ export class HttpBridge implements PlatformBridge {
     return data.profiles || [];
   }
 
-  async saveProfile(name: string, content: string, expectedWorkDir?: string): Promise<{ ok: boolean; name: string }> {
-    return reqJson('/api/profiles/save', post({ name, content: normalizeUtf8Lf(content), expectedWorkDir }));
+  async saveProfile(name: string, content: string, options?: { createOnly?: boolean }, expectedWorkDir?: string): Promise<{ ok: boolean; name: string }> {
+    return reqJson('/api/profiles/save', post({ name, content: normalizeUtf8Lf(content), createOnly: options?.createOnly, expectedWorkDir }));
   }
 
   async activateProfile(name: string, targetConfig = 'config.json', opts: ActivateOptions = {}): Promise<ActivateResult> {
