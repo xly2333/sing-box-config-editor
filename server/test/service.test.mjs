@@ -184,6 +184,8 @@ test('AS9-07 the pre-check gets the original BOM and line endings before a valid
 
 test('AS2-P2-04 commit failure rolls back earlier files and re-enables both proxy scripts', async t => {
   const w = await serviceFixture(t, 'linux');
+  const original = Buffer.from('\uFEFFPROXY_MODE=1\r\n');
+  w.put('scripts/tproxy.conf', original);
   w.put('scripts/box.config', 'BLOCK_QUIC=0\n');
   w.put('scripts/box.iptables', 'fixture');
   const rename = fs.renameSync;
@@ -196,7 +198,7 @@ test('AS2-P2-04 commit failure rolls back earlier files and re-enables both prox
     assert.equal(result.status, 500);
   } finally { fs.renameSync = rename; }
   assert.deepEqual(w.calls.map(c => c.args[1]), ['stop', 'disable', 'start', 'enable']);
-  assert.equal(w.read('scripts/tproxy.conf'), 'PROXY_MODE=1\n');
+  assert.deepEqual(fs.readFileSync(w.file('scripts/tproxy.conf')), original);
   assert.equal(w.read('scripts/box.config'), 'BLOCK_QUIC=0\n');
   assert.ok(fs.readdirSync(w.file('scripts')).every(f => !f.startsWith('.write.')));
 });

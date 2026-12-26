@@ -9,11 +9,13 @@ if ($name -notmatch '^[\w.-]+$') { throw 'Invalid file name' }
 
 function Get-RunConfig([string]$line) {
     if (!$line) { throw 'Missing command line' }
+    if ([regex]::Matches($line, '"').Count % 2) { throw 'Unbalanced quotes' }
     $parts = @([regex]::Matches($line, '(?:[^\s"]+|"[^"]*")+') | ForEach-Object { $_.Value.Replace('"', '') })
     $run = $false
     $wd = $null
     $cfg = $null
     for ($i = 1; $i -lt $parts.Count; $i++) {
+        if ($parts[$i].Equals('--')) { throw 'Ambiguous positional arguments' }
         $pair = $parts[$i] -split '=', 2
         $key = $pair[0]
         if ($key.Equals('run')) { $run = $true; continue }

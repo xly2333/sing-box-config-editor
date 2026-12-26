@@ -69,6 +69,41 @@ test('AS3B-07 an external creator between sync and publication wins without resi
   assert.deepEqual(fs.readdirSync(file('sing-box/.editor-profiles')), ['race.json']);
 });
 
+test('AS3B-07 malformed createOnly flags cannot silently downgrade to overwrite', async t => {
+  const { api, put, read } = await editor(t);
+  put('sing-box/.editor-profiles/keep.json', '{"old":true}');
+  for (const flag of ['true', 1, null, {}]) {
+    const response = await api('profiles/save', { name: 'keep', content: '{}', createOnly: flag });
+    assert.equal(response.status, 400);
+  }
+  assert.equal(read('sing-box/.editor-profiles/keep.json'), '{"old":true}');
+  assert.deepEqual((await api('backups')).backups, []);
+});
+
+test('AS3B-07 volumes without hard links still reject concurrent creation and clean failed copies', async t => {
+  const { api, file, read } = await editor(t);
+  const link = fs.linkSync, sync = fs.fsyncSync;
+  let race = false, fail = false;
+  fs.linkSync = (_, dst) => {
+    if (race) fs.writeFileSync(dst, '{"external":1}', { flag: 'wx' });
+    if (fail) fs.fsyncSync = () => { throw new Error('injected'); };
+    throw Object.assign(new Error('unsupported'), { code: 'ENOTSUP' });
+  };
+  const create = name => api('profiles/save', { name, content: '{}', createOnly: true });
+  try {
+    assert.equal((await create('new')).status, 200);
+    race = true;
+    const result = await create('race');
+    assert.deepEqual([result.status, result.code], [409, 'PROFILE_EXISTS']);
+    race = false;
+    fail = true;
+    assert.equal((await create('failed')).status, 500);
+  } finally { fs.linkSync = link; fs.fsyncSync = sync; }
+  assert.equal(read('sing-box/.editor-profiles/new.json'), '{}');
+  assert.equal(read('sing-box/.editor-profiles/race.json'), '{"external":1}');
+  assert.deepEqual(fs.readdirSync(file('sing-box/.editor-profiles')).sort(), ['new.json', 'race.json']);
+});
+
 test('A3 auto logs and explicit logs never follow directory links, including Windows junctions', async t => {
   const { file, put, api } = await editor(t);
   put('outside/foreign.log', 'outside');

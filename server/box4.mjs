@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { isWindows, normalizeLF, readText, resolveSafeFilePath } from './fs-utils.mjs';
+import { decodeText, isWindows, normalizeLF, readBytes, resolveSafeFilePath } from './fs-utils.mjs';
 import { bypassValues, parseShellKV } from './shell-values.mjs';
 
 export { CGNAT8_RE, CGNAT8_GLOBAL_RE, parseShellKV, replaceShellKVLine, rewriteCgnatInBox4Text } from './shell-values.mjs';
@@ -68,8 +68,9 @@ export function locateBox4Cgnat(root) {
   for (const rel of ['scripts/tproxy.conf', 'scripts/box.config', 'settings.ini']) {
     const fp = resolveSafeFilePath(root, rel);
     if (!fs.existsSync(fp)) continue;
-    const txt = normalizeLF(readText(fp));
-    const file = { fp, txt, v4: bypassValues(txt) };
+    const original = readBytes(fp);
+    const txt = normalizeLF(decodeText(original));
+    const file = { fp, txt, original, v4: bypassValues(txt) };
     files.push(file);
     for (const [key, value] of Object.entries(parseShellKV(txt))) {
       if (origins.has(key)) continue;

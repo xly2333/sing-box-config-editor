@@ -146,7 +146,8 @@ export function listWorkspaceConfigFiles(workDir) {
 
 // 先准备并同步临时文件，允许 box4 在执行清链前完成全部可失败的准备工作。
 export function prepareWrite(target, content, { createOnly = false } = {}) {
-  const clean = normalizeLF(content);
+  // Only rollback supplies raw bytes. New text always goes through normalization.
+  const clean = Buffer.isBuffer(content) ? content : normalizeLF(content);
   if (Buffer.byteLength(clean) > MAX_BYTES) throw httpError(413, '文件体积超限');
   const dir = path.dirname(target);
   fs.mkdirSync(dir, { recursive: true });
@@ -175,7 +176,7 @@ export function prepareWrite(target, content, { createOnly = false } = {}) {
       commit() {
         if (createOnly) {
           // Publish the synced file without replacing even a concurrent external creator.
-          try { fs.linkSync(tmp, target); }
+          try { publishExclusive(tmp, target); }
           catch (err) { if (err.code === 'EEXIST') throw exists(); throw err; }
           return;
         }
@@ -193,6 +194,30 @@ export function prepareWrite(target, content, { createOnly = false } = {}) {
 export function atomicWrite(target, content, options) {
   const write = prepareWrite(target, content, options);
   try { write.commit(); } finally { write.discard(); }
+}
+
+function publishExclusive(tmp, target) {
+  try { fs.linkSync(tmp, target); }
+  catch (err) {
+    // FAT and some mounted volumes lack hard links. Never use a replacing rename.
+    if (!['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EPERM', 'EINVAL'].includes(err.code)) throw err;
+    copyExclusive(tmp, target);
+  }
+}
+
+function copyExclusive(src, dst) {
+  // On EEXIST the destination belongs to someone else. Only remove our own copy.
+  fs.copyFileSync(src, dst, fs.constants.COPYFILE_EXCL);
+  try {
+    const fd = fs.openSync(dst, 'r+');
+    try {
+      if (fs.fstatSync(fd).size > MAX_BYTES) throw httpError(413, '文件体积超限');
+      fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
+  } catch (err) {
+    fs.rmSync(dst, { force: true });
+    throw err;
+  }
 }
 
 let backupSeq = 0;
@@ -260,18 +285,8 @@ export function backupExisting(workDir, target, label = path.relative(workDir, t
   for (;;) {
     const name = `${label.replace(/[\\/]/g, '_')}.${uniqueBackupStamp()}.bak`;
     const dst = path.join(dir, name);
-    try { fs.copyFileSync(target, dst, fs.constants.COPYFILE_EXCL); }
+    try { copyExclusive(target, dst); }
     catch (e) { if (e.code === 'EEXIST') continue; throw e; }
-    try {
-      const fd = fs.openSync(dst, 'r+');
-      try {
-        if (fs.fstatSync(fd).size > MAX_BYTES) throw httpError(413, '文件体积超限');
-        fs.fsyncSync(fd);
-      } finally { fs.closeSync(fd); }
-    } catch (err) {
-      fs.rmSync(dst, { force: true });
-      throw err;
-    }
     return name;
   }
 }

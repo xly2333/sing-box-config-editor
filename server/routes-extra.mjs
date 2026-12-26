@@ -48,6 +48,9 @@ export async function handleProfilesRoute(req, res, pathname, workDir, boxRoot, 
   const name = profileName(input, save && !existing);
   const fp = resolveSafeFilePath(pdir, name + '.json');
   if (save) {
+    if (body.createOnly !== undefined && typeof body.createOnly !== 'boolean') {
+      throw httpError(400, 'createOnly 必须是布尔值');
+    }
     const content = body.content ?? body.Content;
     parseConfig(content);
     if (body.createOnly === true) {
@@ -112,7 +115,7 @@ async function commitBoxChanges(workDir, changes, cleanup) {
   } catch (err) {
     let failed = false;
     for (const file of committed.reverse()) {
-      try { atomicWrite(file.fp, file.txt); } catch { failed = true; }
+      try { atomicWrite(file.fp, file.original); } catch { failed = true; }
     }
     try { await restoreProxy?.(); } catch { failed = true; }
     if (failed) throw httpError(502, '写入失败，未能完整恢复 box4 配置或透明代理，请检查服务状态');

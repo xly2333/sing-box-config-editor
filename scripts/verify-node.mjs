@@ -1,4 +1,7 @@
 import fs from 'node:fs';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
@@ -55,6 +58,62 @@ async function stop(child) {
   }
 }
 
+async function verifyWorkspace(url, dir, root) {
+  const api = async (route, data, expected = dir) => {
+    const headers = { 'X-SB-WorkDir': /[^\x20-\x7e]/.test(expected) ? encodeURIComponent(expected) : expected };
+    const res = await request(url + '/api/' + route, data === undefined ? { headers } : {
+      method: 'POST', headers, body: JSON.stringify({ ...data, expectedWorkDir: expected })
+    });
+    return { ...await res.json(), status: res.status };
+  };
+  const alternate = path.join(root, 'second');
+  fs.mkdirSync(alternate);
+  const mismatch = await api('profiles', undefined, alternate);
+  assert.deepEqual([mismatch.status, mismatch.code, mismatch.workDir], [409, 'WORKSPACE_MISMATCH', dir]);
+  const profile = { name: 'sample', content: '{"saved":true}', createOnly: true };
+  assert.equal((await api('profiles/save', profile)).status, 200);
+  const duplicate = await api('profiles/save', { ...profile, content: '{}' });
+  assert.deepEqual([duplicate.status, duplicate.code], [409, 'PROFILE_EXISTS']);
+  const activation = await api('profiles/activate', { name: profile.name, forceSkipCheck: true });
+  assert.equal(activation.content, profile.content);
+  const backup = await api('backups/read?name=' + encodeURIComponent(activation.backupName));
+  assert.equal(backup.workDir, dir);
+  assert.equal(backup.content, FIXTURE_CONFIG);
+  const rel = 'source/pending.json';
+  const saved = '{"outbounds":[]}';
+  const upstream = http.createServer();
+  const base = Number(process.env.SBEDIT_TEST_PORT_BASE || 0);
+  upstream.listen(base ? base + 1 : 0, '127.0.0.1');
+  await once(upstream, 'listening');
+  try {
+    const endpoint = 'http://127.0.0.1:' + upstream.address().port;
+    for (const change of ['write', 'switch']) {
+      const arrived = once(upstream, 'request', { signal: AbortSignal.timeout(3000) });
+      const pending = api('sub/fetch', { savePath: rel, proxyUrl: 'direct', url: endpoint });
+      const [, response] = await Promise.race([arrived, pending.then(() => assert.fail('Pull ended before upstream response'))]);
+      try {
+        if (change === 'write') {
+          assert.equal((await api('fs/write', { rel, content: saved })).status, 200);
+        } else {
+          assert.equal((await api('env/workdir', { workDir: alternate })).workDir, alternate);
+          assert.equal((await api('env/workdir', { workDir: dir }, alternate)).workDir, dir);
+        }
+      } finally { response.end('socks://one.invalid:1080'); }
+      const stale = await pending;
+      assert.deepEqual([stale.status, stale.code, stale.workDir], [409, 'STALE_WRITE', dir]);
+      assert.equal(fs.readFileSync(path.join(dir, rel), 'utf8'), saved);
+      assert.equal(fs.existsSync(path.join(alternate, rel)), false);
+    }
+    const list = await api('backups');
+    assert.equal(list.workDir, dir);
+    assert.ok(!list.backups.some(item => item.name.startsWith('source_pending.json.')));
+  } finally {
+    upstream.closeAllConnections();
+    await new Promise(resolve => upstream.close(resolve));
+  }
+  console.log('[5a] Profile creation, activation, backup, stale pull after save and A-B-A: PASS');
+}
+
 export async function runNodeSuite(version) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sbedit-verify-node-'));
   let child;
@@ -87,6 +146,7 @@ export async function runNodeSuite(version) {
     const travRes = await request(`${url}/..%2fpackage.json`);
     if (travRes.status !== 403) throw new Error(`Expected 403 on encoded static path traversal, got ${travRes.status}`);
     console.log('[5] Node portable API, dynamic port, workdir identity, BOM/CRLF and traversal guards: PASS');
+    await verifyWorkspace(url, tmpDir, root);
   } finally {
     try {
       await stop(child);

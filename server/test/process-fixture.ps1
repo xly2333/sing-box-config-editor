@@ -41,6 +41,8 @@ Assert-Selection 'case' (New-Candidate 101 ($line.Replace('second', 'SECOND')) $
 Assert-Selection 'other config' $other 'refused'
 Assert-Selection 'duplicate' @($own, (New-Candidate 102 $line)) 'refused'
 Assert-Selection 'ambiguous' @($own, (New-Candidate 102 ($line + ' -c config.json'))) 'refused'
+Assert-Selection 'end of options' (New-Candidate 101 ($line.Replace(' -c ', ' -- -c '))) 'refused'
+Assert-Selection 'unbalanced quotes' (New-Candidate 101 ($line + '"')) 'refused'
 Assert-Selection 'unknown' @($own, (New-Candidate 102 $line '')) 'refused'
 Assert-Selection 'config directory' (New-Candidate 101 ($line + ' -C configs')) 'refused'
 Assert-Selection 'exe' (New-Candidate 101 $line ($exe + $suffix)) 'refused'
