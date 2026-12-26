@@ -1,5 +1,5 @@
-import { addOutboundGroupToConfig } from './configOps';
-import { parseJsonc, patchJsonc } from './jsonc';
+import { outboundTags, tagAllocator } from './outboundTypes';
+import { parseJsonc, patchJsonc, insertJsoncArrayItems } from './jsonc';
 import { compileSingBoxRegex } from './analyzer';
 import { DEFAULT_EXCLUDE } from './presets';
 
@@ -190,14 +190,11 @@ function ensureUniqueTags(
   origNodes: Record<string, any>[],
   nextNodes: Record<string, any>[]
 ): { nodes: Record<string, any>[]; renameMap: Record<string, string> } {
-  const used = new Set<string>();
-  const renameMap: Record<string, string> = {};
+  const allocate = tagAllocator();
+  const renameMap: Record<string, string> = Object.create(null);
   const deduped = nextNodes.map((n, idx) => {
     const base = String(n.tag || 'node').trim() || 'node';
-    let t = base;
-    let seq = 2;
-    while (used.has(t)) t = `${base} #${seq++}`;
-    used.add(t);
+    const t = allocate(base);
     const oldTag = String(origNodes[idx]?.tag || '');
     if (oldTag && oldTag !== t) renameMap[oldTag] = t;
     return t === n.tag ? n : { ...n, tag: t };
@@ -468,10 +465,10 @@ export function autoGenerateCountryGroupsInConfig(
   if (!cfg) return { nextConfig: rawConfig, createdTags: [] };
 
   const outbounds: any[] = Array.isArray(cfg.outbounds) ? cfg.outbounds : [];
-  const existingTags = new Set(outbounds.map((o) => String(o?.tag || '')));
+  const existingTags = outboundTags(cfg);
   const hasProviders = (Array.isArray(cfg.providers) && cfg.providers.length > 0) || (Array.isArray(cfg.outbound_providers) && cfg.outbound_providers.length > 0);
 
-  let next = rawConfig;
+  const groups: Record<string, any>[] = [];
   const createdTags: string[] = [];
 
   for (const spec of REGION_SPECS) {
@@ -498,10 +495,11 @@ export function autoGenerateCountryGroupsInConfig(
     } else {
       grp.interrupt_exist_connections = true;
     }
-    next = addOutboundGroupToConfig(next, grp);
+    groups.push(grp);
     createdTags.push(spec.tag);
   }
 
+  let next = insertJsoncArrayItems(rawConfig, ['outbounds'], outbounds.length, groups);
   if (createdTags.length > 0 && primaryGroupTag) {
     const { data: c2 } = parseJsonc<any>(next);
     const pIdx = (Array.isArray(c2?.outbounds) ? c2.outbounds : []).findIndex(

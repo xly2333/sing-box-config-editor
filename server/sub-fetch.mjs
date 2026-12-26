@@ -2,140 +2,155 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import tls from 'node:tls';
-import { detectLocalInboundProxy } from './fs-utils.mjs';
+import zlib from 'node:zlib';
+import { detectLocalInboundProxy, httpError } from './fs-utils.mjs';
 
 const MAX_SUB_BYTES = 12 * 1024 * 1024;
+const hostname = url => url.hostname.replace(/^\[|\]$/g, '');
+const client = url => url.protocol === 'https:' ? https : http;
+const port = url => Number(url.port) || (url.protocol === 'https:' ? 443 : 80);
+const ok = response => response.status >= 200 && response.status < 300;
 
-function safeDecode(s) {
-  if (!s) return '';
-  try { return decodeURIComponent(s); } catch { return s; }
-}
-
-function collectBounded(resp, resolve, reject) {
-  const chunks = [];
-  let total = 0;
-  let done = false;
-  const fail = (err) => { if (!done) { done = true; resp.destroy(); reject(err); } };
-  resp.on('data', (c) => {
-    total += c.length;
-    if (total > MAX_SUB_BYTES) return fail(new Error('订阅响应体积超过 12 MB 上限'));
-    chunks.push(c);
-  });
-  resp.on('error', fail);
-  resp.on('end', () => {
-    if (!done) {
-      done = true;
-      resolve({ status: resp.statusCode || 502, headers: resp.headers, text: Buffer.concat(chunks).toString('utf8') });
+function parseUrl(input, proxy = false) {
+  try {
+    const url = new URL(input);
+    if (url.hostname && ['http:', 'https:'].includes(url.protocol)) {
+      url.hash = '';
+      return url;
     }
-  });
+  } catch { /* 不回显订阅或代理凭据 */ }
+  throw httpError(400, proxy ? '仅支持 HTTP/HTTPS 代理，不能使用 SOCKS 入站' : '无效的 HTTP/HTTPS 订阅地址');
 }
 
-function fetchViaHttpProxyOnce(targetUrl, proxyUrl, timeoutMs = 25000) {
+function request(options, transport, signal) {
   return new Promise((resolve, reject) => {
-    const tu = new URL(targetUrl);
-    const pu = new URL(proxyUrl);
-    const proxyPort = Number(pu.port) || 8080;
-    const proxyHost = pu.hostname || '127.0.0.1';
-    const proxyAuth = pu.username ? `Basic ${Buffer.from(`${safeDecode(pu.username)}:${safeDecode(pu.password)}`).toString('base64')}` : '';
+    const req = transport.request({ ...options, signal }, resolve);
+    req.on('error', reject);
+    req.end();
+  });
+}
 
-    if (tu.protocol === 'http:') {
-      const headers = { Host: tu.host, 'User-Agent': 'sing-box/1.15.0 (sb-edit)' };
-      if (proxyAuth) headers['Proxy-Authorization'] = proxyAuth;
-      const req = http.request({ host: proxyHost, port: proxyPort, method: 'GET', path: targetUrl, headers, timeout: timeoutMs }, (resp) => {
-        collectBounded(resp, resolve, reject);
-      });
-      req.on('timeout', () => req.destroy(new Error('Proxy request timeout')));
-      req.on('error', reject);
-      req.end();
-      return;
-    }
-
-    const connectHeaders = { Host: `${tu.hostname}:${tu.port || 443}` };
-    if (proxyAuth) connectHeaders['Proxy-Authorization'] = proxyAuth;
-    const connectReq = http.request({
-      host: proxyHost, port: proxyPort, method: 'CONNECT',
-      path: `${tu.hostname}:${tu.port || 443}`, headers: connectHeaders, timeout: timeoutMs
+function tunnel(target, proxy, headers, signal) {
+  return new Promise((resolve, reject) => {
+    const authority = `${target.hostname}:${port(target)}`;
+    const req = client(proxy).request({
+      hostname: hostname(proxy), port: port(proxy), agent: false,
+      method: 'CONNECT', path: authority, headers: { ...headers, Host: authority }, signal
     });
-    connectReq.on('response', (res) => {
-      res.resume();
-      reject(new Error(`Proxy CONNECT rejected with HTTP ${res.statusCode}`));
-    });
-    connectReq.on('connect', (res, socket, head) => {
-      if (res.statusCode !== 200) {
+    req.on('error', reject);
+    req.once('connect', (response, socket, head) => {
+      if (response.statusCode !== 200 || signal.aborted) {
         socket.destroy();
-        reject(new Error(`Proxy CONNECT HTTP ${res.statusCode}`));
+        reject(new Error('CONNECT failed'));
         return;
       }
-      if (head && head.length > 0) socket.unshift(head);
-      const tlsOpts = { socket };
-      if (!net.isIP(tu.hostname)) tlsOpts.servername = tu.hostname;
-      const tlsSock = tls.connect(tlsOpts);
-      tlsSock.on('error', (err) => { socket.destroy(); reject(err); });
-      const req = https.request({
-        hostname: tu.hostname, port: tu.port || 443, path: tu.pathname + tu.search, method: 'GET',
-        agent: false, headers: { Host: tu.host, 'User-Agent': 'sing-box/1.15.0 (sb-edit)' },
-        createConnection: () => tlsSock, timeout: timeoutMs
-      }, (resp) => collectBounded(resp, resolve, reject));
-      req.on('timeout', () => req.destroy(new Error('HTTPS proxy timeout')));
-      req.on('error', reject);
-      req.end();
+      socket.on('error', reject);
+      if (head.length) socket.unshift(head);
+      resolve(socket);
     });
-    connectReq.on('timeout', () => connectReq.destroy(new Error('Proxy CONNECT timeout')));
-    connectReq.on('error', reject);
-    connectReq.end();
+    req.end();
   });
 }
 
-async function fetchViaHttpProxy(targetUrl, proxyUrl, timeoutMs = 25000, maxRedirects = 5) {
-  let cur = targetUrl;
-  for (let hop = 0; hop <= maxRedirects; hop++) {
-    const res = await fetchViaHttpProxyOnce(cur, proxyUrl, timeoutMs);
-    if ([301, 302, 303, 307, 308].includes(res.status) && res.headers.location && hop < maxRedirects) {
-      cur = new URL(res.headers.location, cur).toString();
-      continue;
-    }
-    return res;
+async function collect(response) {
+  const result = { status: response.statusCode, headers: response.headers, text: '' };
+  if (!ok(result)) { response.destroy(); return result; }
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of response) {
+    total += chunk.length;
+    if (total > MAX_SUB_BYTES) throw httpError(413, '订阅响应体积超过 12 MiB');
+    chunks.push(chunk);
   }
-  throw new Error('Too many proxy redirects');
+  let bytes = Buffer.concat(chunks);
+  const encoding = response.headers['content-encoding'];
+  const inflate = { gzip: zlib.gunzipSync, deflate: zlib.inflateSync, br: zlib.brotliDecompressSync };
+  if (Object.hasOwn(inflate, encoding)) bytes = inflate[encoding](bytes, { maxOutputLength: MAX_SUB_BYTES });
+  result.text = bytes.toString('utf8');
+  return result;
 }
 
-export async function fetchSubWithFallback(targetUrl, rawProxyUrl, workDir, isRunningFn) {
-  let ps = String(rawProxyUrl || '').trim();
-  const autoProxy = detectLocalInboundProxy(workDir);
-  if (ps.toLowerCase() === 'auto') ps = autoProxy;
+async function fetchOnce(target, proxy, signal) {
+  const options = {
+    hostname: hostname(target), port: port(target), path: target.pathname + target.search, agent: false,
+    headers: { Host: target.host, 'User-Agent': 'sing-box/1.15.0 (sb-edit)' }
+  };
+  if (!proxy) return collect(await request(options, client(target), signal));
 
-  if (ps) {
-    if (!/^http:\/\//i.test(ps)) {
-      throw Object.assign(new Error(`Node 便携后端仅支持 http:// 代理通道（收到: ${ps}）`), { statusCode: 400 });
-    }
-    return fetchViaHttpProxy(targetUrl, ps, 25000);
+  const headers = {};
+  if (proxy.username) {
+    const auth = decodeURIComponent(proxy.username) + ':' + decodeURIComponent(proxy.password);
+    headers['Proxy-Authorization'] = 'Basic ' + Buffer.from(auth).toString('base64');
   }
+  if (target.protocol === 'http:') {
+    return collect(await request({
+      hostname: hostname(proxy), port: port(proxy), agent: false, path: target.href,
+      headers: { ...options.headers, ...headers }
+    }, client(proxy), signal));
+  }
+
+  const socket = await tunnel(target, proxy, headers, signal);
+  const agent = new https.Agent({ keepAlive: false });
+  // agent:false 会另建连接。专用 Agent 只可使用这一次 CONNECT 成功的 socket。
+  agent.createConnection = () => {
+    const host = hostname(target);
+    return tls.connect({ socket, host, servername: net.isIP(host) ? undefined : host, signal });
+  };
   try {
-    const resp = await fetch(targetUrl, { headers: { 'User-Agent': 'sing-box/1.15.0 (sb-edit)' }, signal: AbortSignal.timeout(25000) });
-    const reader = resp.body?.getReader();
-    let text = '';
-    if (reader) {
-      const chunks = [];
-      let total = 0;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        total += value.byteLength;
-        if (total > MAX_SUB_BYTES) {
-          await reader.cancel().catch(() => {});
-          throw new Error('订阅响应体积超过 12 MB 上限');
-        }
-        chunks.push(Buffer.from(value));
-      }
-      text = Buffer.concat(chunks).toString('utf8');
-    } else {
-      text = await resp.text();
-    }
-    return { status: resp.status, headers: { 'subscription-userinfo': resp.headers.get('subscription-userinfo') || '' }, text };
-  } catch (err) {
-    if (autoProxy && /^http:\/\//i.test(autoProxy) && (await isRunningFn())) {
-      return fetchViaHttpProxy(targetUrl, autoProxy, 25000);
-    }
-    throw err;
+    signal.throwIfAborted();
+    return await collect(await request({ ...options, agent }, https, signal));
+  } finally {
+    agent.destroy();
+    socket.destroy();
   }
+}
+
+async function follow(url, proxy, signal) {
+  for (let hop = 0; hop <= 5; hop++) {
+    signal.throwIfAborted();
+    const resp = await fetchOnce(url, proxy, signal);
+    if (![301, 302, 303, 307, 308].includes(resp.status) || !resp.headers.location) return resp;
+    url = parseUrl(new URL(resp.headers.location, url).href);
+  }
+  throw new Error('Too many redirects');
+}
+
+export async function fetchSubWithFallback(input, rawProxy, workDir, isRunning, opts = {}) {
+  const spec = String(rawProxy || '').trim();
+  const target = parseUrl(input);
+  const auto = spec.toLowerCase() === 'auto';
+  const local = !spec || auto ? detectLocalInboundProxy(workDir, opts.configFile) : '';
+  if (auto && !local) throw httpError(400, '未发现可用的 mixed/HTTP 入站，便携版不支持 SOCKS 代理');
+  const proxy = auto ? local : spec;
+  const controller = new AbortController();
+  const { signal } = controller;
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(httpError(504, '订阅请求超时'));
+      controller.abort();
+    }, opts.timeoutMs ?? 25000);
+  });
+  async function run() {
+    if (proxy) return follow(target, parseUrl(proxy, true), signal);
+    let direct, failure;
+    try {
+      direct = await follow(target, null, signal);
+      if (ok(direct)) return direct;
+    } catch (err) {
+      if (err.statusCode === 413) throw err;
+      failure = err;
+    }
+    if (!signal.aborted && local && await isRunning()) {
+      try {
+        const retry = await follow(target, parseUrl(local, true), signal);
+        if (ok(retry)) return retry;
+      } catch { /* 与 Go 一致，回退也失败时保留首次失败 */ }
+    }
+    if (failure) throw failure;
+    return direct;
+  }
+  try { return await Promise.race([run(), deadline]); }
+  catch (error) { throw error.statusCode ? error : httpError(502, '拉取失败，请检查网络、上游或代理'); }
+  finally { clearTimeout(timer); }
 }

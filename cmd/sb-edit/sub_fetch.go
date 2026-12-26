@@ -1,80 +1,44 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
 )
 
-func stripJSONCComments(src string) string {
-	var out strings.Builder
-	out.Grow(len(src))
-	inStr, escaped := false, false
-	for i := 0; i < len(src); i++ {
-		ch := src[i]
-		if inStr {
-			out.WriteByte(ch)
-			if escaped {
-				escaped = false
-			} else if ch == '\\' {
-				escaped = true
-			} else if ch == '"' {
-				inStr = false
-			}
-			continue
-		}
-		if ch == '"' {
-			inStr = true
-			out.WriteByte(ch)
-			continue
-		}
-		if ch == '/' && i+1 < len(src) && src[i+1] == '/' {
-			for i < len(src) && src[i] != '\n' {
-				i++
-			}
-			if i < len(src) {
-				out.WriteByte('\n')
-			}
-			continue
-		}
-		if ch == '/' && i+1 < len(src) && src[i+1] == '*' {
-			i += 2
-			for i+1 < len(src) && !(src[i] == '*' && src[i+1] == '/') {
-				i++
-			}
-			i++
-			continue
-		}
-		out.WriteByte(ch)
+func detectLocalInboundProxy(wd string, configs ...string) string {
+	name := "config.json"
+	if len(configs) > 0 && strings.TrimSpace(configs[0]) != "" {
+		name = configs[0]
 	}
-	return out.String()
-}
-
-func detectLocalInboundProxy(wd string) string {
-	b, err := os.ReadFile(filepath.Join(wd, "config.json"))
+	path, err := resolveSafeFilePath(wd, name)
 	if err != nil {
 		return ""
 	}
-	clean := stripJSONCComments(strings.TrimPrefix(string(b), "\uFEFF"))
+	b, err := readLimited(path)
+	if err != nil {
+		return ""
+	}
 	var cfg struct {
 		Inbounds []struct {
 			Type       string `json:"type"`
 			ListenPort int    `json:"listen_port"`
 		} `json:"inbounds"`
 	}
-	if err := json.Unmarshal([]byte(clean), &cfg); err != nil {
+	if err := decodeJSONC(b, &cfg); err != nil {
 		return ""
 	}
 	for _, want := range []string{"mixed", "http", "socks"} {
 		for _, inb := range cfg.Inbounds {
-			if strings.EqualFold(inb.Type, want) && inb.ListenPort > 0 {
+			if strings.EqualFold(inb.Type, want) && inb.ListenPort > 0 && inb.ListenPort <= 65535 {
 				if want == "socks" {
 					return fmt.Sprintf("socks5://127.0.0.1:%d", inb.ListenPort)
 				}
@@ -87,23 +51,28 @@ func detectLocalInboundProxy(wd string) string {
 
 const maxSubResponseBytes = 12 * 1024 * 1024
 
-func doSubHTTPGet(targetURL, proxySpec string) (*http.Response, []byte, error) {
+func doSubHTTPGet(ctx context.Context, targetURL, proxySpec string) (*http.Response, []byte, error) {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	defer tr.CloseIdleConnections()
+	tr.Proxy = nil
 	if proxySpec != "" {
 		pu, err := url.Parse(proxySpec)
 		if err != nil || (pu.Scheme != "http" && pu.Scheme != "https" && pu.Scheme != "socks5" && pu.Scheme != "socks5h") || pu.Host == "" {
-			return nil, nil, fmt.Errorf("无效的代理 URL: %s", proxySpec)
+			return nil, nil, errors.New("无效的代理 URL")
 		}
 		tr.Proxy = http.ProxyURL(pu)
 	}
-	req, err := http.NewRequest(http.MethodGet, targetURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, errors.New("无效的订阅地址")
 	}
 	req.Header.Set("User-Agent", "sing-box/1.15.0 (sb-edit)")
 	resp, err := (&http.Client{Transport: tr, Timeout: 25 * time.Second}).Do(req)
 	if err != nil {
+		var uerr *url.Error
+		if errors.As(err, &uerr) {
+			err = uerr.Err
+		}
 		return nil, nil, err
 	}
 	defer resp.Body.Close()
@@ -122,10 +91,11 @@ func doSubHTTPGet(targetURL, proxySpec string) (*http.Response, []byte, error) {
 
 func (a *appState) handleSubFetch(w http.ResponseWriter, r *http.Request, wd string) {
 	var body struct {
-		URL      string `json:"url"`
-		SavePath string `json:"savePath"`
-		ProxyURL string `json:"proxyUrl"`
-		Tag      string `json:"tag"`
+		URL        string `json:"url"`
+		ConfigFile string `json:"configFile"`
+		SavePath   string `json:"savePath"`
+		ProxyURL   string `json:"proxyUrl"`
+		Tag        string `json:"tag"`
 	}
 	if err := readJSONBody(r, &body); err != nil {
 		sendJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
@@ -137,57 +107,91 @@ func (a *appState) handleSubFetch(w http.ResponseWriter, r *http.Request, wd str
 		return
 	}
 
+	rel := strings.TrimSpace(body.SavePath)
+	if rel == "" && body.Tag != "" {
+		rel = "source/" + filepath.Base(body.Tag) + ".json"
+	}
+	var full string
+	if rel != "" {
+		var err error
+		full, err = resolveSafeFilePath(wd, rel)
+		if err != nil {
+			apiError(w, 400, err)
+			return
+		}
+		if err = a.reserveCache(wd, full, r); err != nil {
+			cacheError(w, err)
+			return
+		}
+		defer func() { _ = a.finishCache(wd, full, r, nil) }()
+	}
 	ps := strings.TrimSpace(body.ProxyURL)
-	autoProxy := detectLocalInboundProxy(wd)
+	fallback := ps == ""
+	if strings.EqualFold(ps, "direct") {
+		ps = ""
+	}
 	if strings.EqualFold(ps, "auto") {
-		ps = autoProxy
+		ps = detectLocalInboundProxy(wd, body.ConfigFile)
+		if ps == "" {
+			apiError(w, 400, errors.New("没有可用的本地代理入站"))
+			return
+		}
 	}
-	bn := "sing-box"
-	if b4 := detectBox4(wd, a.explicitBoxRoot); b4 != nil && b4.BinName != "" {
-		bn = b4.BinName
-	}
-
-	resp, rb, err := doSubHTTPGet(u, ps)
-	if err != nil && ps == "" && autoProxy != "" && isProcessRunning(bn) {
-		if resp2, rb2, err2 := doSubHTTPGet(u, autoProxy); err2 == nil {
-			resp, rb, err = resp2, rb2, nil
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	resp, rb, err := doSubHTTPGet(ctx, u, ps)
+	if err != nil && fallback && retrySub(resp, err) && ctx.Err() == nil {
+		if proxy := detectLocalInboundProxy(wd, body.ConfigFile); proxy != "" {
+			resp, rb, err = doSubHTTPGet(ctx, u, proxy)
 		}
 	}
 	if err != nil {
 		status := 502
-		if strings.HasPrefix(err.Error(), "无效的代理 URL") {
+		if strings.HasPrefix(err.Error(), "无效的") {
 			status = 400
 		}
-		sendJSON(w, status, map[string]any{"ok": false, "error": "拉取失败: " + err.Error()})
+		if resp == nil && status == 502 {
+			err = errors.New("订阅网络请求失败")
+		}
+		apiError(w, status, err)
 		return
 	}
-
 	ui := resp.Header.Get("Subscription-Userinfo")
-	fm, obs := convertSubBody(string(rb))
-	if len(obs) == 0 {
-		sendJSON(w, 422, map[string]any{"ok": false, "error": "未解析出有效节点（支持 sing-box / Xray / Clash YAML / Base64 / 分享链接）"})
+	result := convertSubscription(string(rb), true)
+	fm, obs := result.format, result.nodes
+	if len(obs) == 0 || result.failed > 0 {
+		sendJSON(w, 422, map[string]any{"rel": rel, "ok": false, "format": fm, "total": len(obs) + result.failed, "failed": result.failed, "nodeCount": len(obs), "error": firstNonEmpty(result.reason, "未解析出完整的有效订阅，未覆盖原快照")})
 		return
 	}
-	pl, _ := json.MarshalIndent(map[string]any{"outbounds": obs}, "", "  ")
+	pl, err := json.MarshalIndent(map[string]any{"outbounds": obs}, "", "  ")
+	if err != nil {
+		apiError(w, 500, err)
+		return
+	}
 	out := ""
 	if strings.TrimSpace(ui) != "" {
 		out = "# " + strings.TrimSpace(ui) + "\n"
 	}
 	out += string(pl) + "\n"
-	rel := strings.TrimSpace(body.SavePath)
-	if rel == "" && body.Tag != "" {
-		rel = "source/" + filepath.Base(body.Tag) + ".json"
-	}
-	if rel != "" {
-		full, err := resolveSafeFilePath(wd, strings.TrimPrefix(rel, "./"))
-		if err != nil {
-			sendJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-		if err := atomicWritePreservingMeta(full, []byte(out)); err != nil {
-			sendJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+	if full != "" {
+		if err := a.finishCache(wd, full, r, []byte(out)); err != nil {
+			cacheError(w, err)
 			return
 		}
 	}
 	sendJSON(w, 200, map[string]any{"ok": true, "format": fm, "nodeCount": len(obs), "meta": parseUserinfoHeader(ui), "savedPath": rel, "content": out})
+}
+
+func retrySub(resp *http.Response, err error) bool {
+	if resp != nil {
+		switch resp.StatusCode {
+		case 408, 429, 500, 502, 503, 504:
+			return true
+		}
+		if resp.StatusCode >= 300 {
+			return false
+		}
+	}
+	var network net.Error
+	return errors.As(err, &network) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)
 }

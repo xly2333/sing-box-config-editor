@@ -7,20 +7,32 @@ export function useConfigHistory(opts: {
   loading: boolean;
   onSaveShortcut: () => void;
 }) {
-  const [savedConfig, setSavedConfig] = useState('');
-  const [history, setHistory] = useState<{ raw: string; undo: string[]; redo: string[] }>({
-    raw: '',
-    undo: [],
-    redo: []
+  const [history, setHistory] = useState({
+    savedConfig: '', raw: '', undo: [] as string[], redo: [] as string[], revision: 0
   });
-
-  const rawConfig = history.raw;
+  const { savedConfig, raw: rawConfig, revision } = history;
   const isDirty = savedConfig !== rawConfig;
   const isDirtyRef = useRef(false);
   isDirtyRef.current = isDirty;
 
-  const resetHistory = useCallback((nextRaw: string) => {
-    setHistory({ raw: nextRaw, undo: [], redo: [] });
+  const setSavedConfig = useCallback((next: string | ((prev: string) => string), expectedRevision?: number) => {
+    setHistory(h => {
+      if (expectedRevision !== undefined && h.revision !== expectedRevision) return h;
+      const savedConfig = typeof next === 'function' ? next(h.savedConfig) : next;
+      return savedConfig === h.savedConfig ? h : { ...h, savedConfig, revision: h.revision + 1 };
+    });
+  }, []);
+
+  // Capture revision before awaiting a refresh. A guarded reset commits the baseline
+  // and the draft together, even if an edit was queued in the same React batch.
+  const resetHistory = useCallback((nextRaw: string, expectedRevision?: number) => {
+    setHistory(h => {
+      if (expectedRevision !== undefined && h.revision !== expectedRevision) return h;
+      return {
+        raw: nextRaw, savedConfig: expectedRevision === undefined ? h.savedConfig : nextRaw,
+        undo: [], redo: [], revision: h.revision + 1
+      };
+    });
   }, []);
 
   const updateConfig = useCallback((updater: string | ((prev: string) => string)) => {
@@ -28,6 +40,7 @@ export function useConfigHistory(opts: {
       const next = typeof updater === 'function' ? updater(h.raw) : updater;
       if (next === h.raw) return h;
       return {
+        ...h, revision: h.revision + 1,
         raw: next,
         undo: [...h.undo.slice(-(MAX_HISTORY - 1)), h.raw],
         redo: []
@@ -39,6 +52,7 @@ export function useConfigHistory(opts: {
     setHistory((h) => {
       if (h.undo.length === 0) return h;
       return {
+        ...h, revision: h.revision + 1,
         raw: h.undo[h.undo.length - 1],
         undo: h.undo.slice(0, -1),
         redo: [...h.redo.slice(-(MAX_HISTORY - 1)), h.raw]
@@ -50,6 +64,7 @@ export function useConfigHistory(opts: {
     setHistory((h) => {
       if (h.redo.length === 0) return h;
       return {
+        ...h, revision: h.revision + 1,
         raw: h.redo[h.redo.length - 1],
         undo: [...h.undo.slice(-(MAX_HISTORY - 1)), h.raw],
         redo: h.redo.slice(0, -1)
@@ -95,6 +110,7 @@ export function useConfigHistory(opts: {
   }, []);
 
   return {
+    revision,
     savedConfig,
     setSavedConfig,
     rawConfig,

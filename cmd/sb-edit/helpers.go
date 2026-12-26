@@ -11,10 +11,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -22,7 +22,7 @@ var appVersion = "v1.7.5"
 
 type appState struct {
 	mu              sync.RWMutex
-	box4Mu          sync.Mutex
+	fetches         map[string]*http.Request
 	svcMu           sync.Mutex
 	workDir         string
 	explicitBoxRoot string
@@ -143,6 +143,9 @@ func listWorkspaceConfigFiles(workDir string) []string {
 }
 
 func sendJSON(w http.ResponseWriter, status int, v any) {
+	if data, ok := v.(map[string]any); ok && status >= 400 {
+		data["ok"] = false
+	}
 	b, _ := json.Marshal(v)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -155,23 +158,41 @@ func sendJSON(w http.ResponseWriter, status int, v any) {
 
 const maxJSONBodyBytes = 16 * 1024 * 1024
 
-func readJSONBody(r *http.Request, dst any) error {
+func requestBytes(r *http.Request) ([]byte, error) {
 	defer r.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(r.Body, maxJSONBodyBytes+1))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(b) > maxJSONBodyBytes {
-		return errors.New("request payload too large (>16MB)")
+		return nil, errTooLarge
 	}
 	if len(bytes.TrimSpace(b)) == 0 {
-		return nil
+		return []byte("{}"), nil
+	}
+	return b, nil
+}
+
+type jsonPayload struct {
+	io.ReadCloser
+	raw []byte
+}
+
+func readJSONBody(r *http.Request, dst any) error {
+	if payload, ok := r.Body.(*jsonPayload); ok {
+		return json.Unmarshal(payload.raw, dst)
+	}
+	b, err := requestBytes(r)
+	if err != nil {
+		return err
 	}
 	return json.Unmarshal(b, dst)
 }
 
+var backupSeq atomic.Uint64
+
 func uniqueBackupStamp() string {
-	return time.Now().Format("20060102-150405.000")
+	return fmt.Sprintf("%s-%012d", time.Now().Format("20060102-150405.000"), backupSeq.Add(1))
 }
 
 func pruneBackups(dir string, keep int) {
@@ -185,17 +206,22 @@ func pruneBackups(dir string, keep int) {
 	}
 	var list []item
 	for _, e := range entries {
-		if e.IsDir() {
+		if !e.Type().IsRegular() || !strings.HasSuffix(e.Name(), ".bak") {
 			continue
 		}
 		if fi, err := e.Info(); err == nil {
-			list = append(list, item{e.Name(), fi.ModTime().UnixMilli()})
+			list = append(list, item{e.Name(), fi.ModTime().UnixNano()})
 		}
 	}
 	if len(list) <= keep {
 		return
 	}
-	sort.Slice(list, func(i, j int) bool { return list[i].mtime > list[j].mtime })
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].mtime == list[j].mtime {
+			return list[i].name > list[j].name
+		}
+		return list[i].mtime > list[j].mtime
+	})
 	for _, old := range list[keep:] {
 		_ = os.Remove(filepath.Join(dir, old.name))
 	}
@@ -204,6 +230,9 @@ func pruneBackups(dir string, keep int) {
 func readTailLines(filePath string, tailCount int) string {
 	if tailCount <= 0 {
 		tailCount = 150
+	}
+	if fi, err := os.Stat(filePath); err != nil || !fi.Mode().IsRegular() {
+		return ""
 	}
 	f, err := os.Open(filePath)
 	if err != nil {
@@ -224,7 +253,7 @@ func readTailLines(filePath string, tailCount int) string {
 	buf := make([]byte, maxRead)
 	n, _ := io.ReadFull(f, buf)
 	text := strings.ReplaceAll(string(buf[:n]), "\r\n", "\n")
-	lines := strings.Split(text, "\n")
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
 	if len(lines) > tailCount {
 		lines = lines[len(lines)-tailCount:]
 	}
@@ -236,48 +265,6 @@ func normalizeLFBytes(data []byte) []byte {
 	data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
 	data = bytes.ReplaceAll(data, []byte("\r"), []byte("\n"))
 	return data
-}
-
-func atomicWritePreservingMeta(targetPath string, data []byte) error {
-	data = normalizeLFBytes(data)
-	own := captureFileOwnership(targetPath)
-	dir := filepath.Dir(targetPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, "."+filepath.Base(targetPath)+".write.*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := f.Name()
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	_ = f.Sync()
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	applyFileOwnership(tmpPath, own)
-	var renameErr error
-	for attempt := 0; attempt < 3; attempt++ {
-		renameErr = os.Rename(tmpPath, targetPath)
-		if renameErr == nil {
-			break
-		}
-		if runtime.GOOS != "windows" {
-			break
-		}
-		time.Sleep(40 * time.Millisecond)
-	}
-	if renameErr != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("atomic rename failed: %w", renameErr)
-	}
-	applyFileOwnership(targetPath, own)
-	return nil
 }
 
 func init() {

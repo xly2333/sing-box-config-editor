@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { isWindows, normalizeLF, resolveSafeFilePath } from './fs-utils.mjs';
+import { httpError, isWindows, normalizeLF, pathKey, readText, resolveSafeFilePath } from './fs-utils.mjs';
+import { windowsProcess, recoverDns } from './windows-service.mjs';
 import { detectBox4Info, resolveBoxRoot } from './box4.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -13,14 +14,13 @@ export function findSingBoxBin(workDir, explicitBoxRoot) {
   const b4 = detectBox4Info(workDir, explicitBoxRoot);
   const br = resolveBoxRoot(workDir, explicitBoxRoot);
   const cands = [];
-  if (b4?.binName) {
+  if (b4?.binName && /^[\w.-]+$/.test(b4.binName)) {
     const bn = isWindows() && !b4.binName.toLowerCase().endsWith('.exe') ? `${b4.binName}.exe` : b4.binName;
     if (br) cands.push(path.join(br, 'bin', bn));
     cands.push(path.join(workDir, bn));
   }
   cands.push(path.join(workDir, exe), path.join(path.dirname(workDir), 'bin', exe));
   if (br) cands.push(path.join(br, 'bin', exe));
-  if (!isWindows()) cands.push('/data/adb/box/bin/sing-box', '/data/adb/box/bin/sing-box15', '/data/adb/box/bin/sing-box14');
   for (const c of cands) {
     try { if (fs.existsSync(c) && !fs.statSync(c).isDirectory()) return c; } catch { /* ignore */ }
   }
@@ -30,9 +30,12 @@ export function findSingBoxBin(workDir, explicitBoxRoot) {
 export async function runSingBoxCheck(workDir, explicitBoxRoot, content) {
   const bin = findSingBoxBin(workDir, explicitBoxRoot);
   if (!bin) return { ok: false, skipped: true, output: '未找到 sing-box 可执行文件，跳过内核预检。' };
+  let created = false;
   const tmpPath = path.join(workDir, `.config.check.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp.json`);
   try {
-    fs.writeFileSync(tmpPath, normalizeLF(content), 'utf8');
+    const fd = fs.openSync(tmpPath, 'wx', 0o600);
+    created = true;
+    try { fs.writeFileSync(fd, normalizeLF(content), 'utf8'); } finally { fs.closeSync(fd); }
     const { stdout, stderr } = await execFileAsync(bin, ['check', '-D', workDir, '-c', tmpPath, '--disable-color'], {
       cwd: workDir, timeout: 15000, windowsHide: true
     });
@@ -42,7 +45,7 @@ export async function runSingBoxCheck(workDir, explicitBoxRoot, content) {
     const out = [err.stdout, err.stderr, err.message].filter(Boolean).join('\n').trim();
     return { ok: false, output: out || 'sing-box check 失败' };
   } finally {
-    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+    try { if (created) fs.unlinkSync(tmpPath); } catch { /* ignore */ }
   }
 }
 
@@ -55,128 +58,140 @@ export async function getCoreVersion(bin) {
   } catch { return null; }
 }
 
-export async function isSingBoxRunning(binName = 'sing-box') {
-  try {
-    if (isWindows()) {
-      const exe = binName.toLowerCase().endsWith('.exe') ? binName : `${binName}.exe`;
-      const { stdout } = await execFileAsync('tasklist.exe', ['/FI', `IMAGENAME eq ${exe}`, '/NH'], { timeout: 5000, windowsHide: true });
-      return stdout.toLowerCase().includes(exe.toLowerCase());
-    }
-    const { stdout } = await execFileAsync('pgrep', ['-x', binName], { timeout: 5000 });
-    return Boolean(stdout.trim());
-  } catch { return false; }
+export function spawnDetached(command, argv, cwd) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, argv, { cwd, detached: true, stdio: 'ignore', windowsHide: true });
+    child.once('error', reject);
+    child.once('spawn', () => {
+      child.unref();
+      resolve(child.pid);
+    });
+  });
 }
 
-export async function controlService(workDir, explicitBoxRoot, rawAction, configFile = 'config.json', skipCheck = false) {
-  const action = rawAction === 'emergency-recover' ? 'recover' : rawAction;
-  const b4 = detectBox4Info(workDir, explicitBoxRoot);
-  const binName = b4?.binName || 'sing-box';
-  const startVbs = path.join(workDir, 'sing-box.start.vbs');
-  const stopVbs = path.join(workDir, 'sing-box.stop.vbs');
-  const bin = findSingBoxBin(workDir, explicitBoxRoot);
-  const targetRel = String(configFile || 'config.json').trim().replace(/^\.\//, '') || 'config.json';
-
-  if (action === 'status') {
-    const running = await isSingBoxRunning(binName);
-    return { ok: true, running, message: running ? 'sing-box 运行中' : 'sing-box 未运行' };
+export async function isSingBoxRunning(workDir, bin) {
+  // 旧版调用方只传 binName。仅探测默认工作区中的同名内核，避免误认其他实例。
+  if (arguments.length < 2) {
+    const name = workDir || 'sing-box';
+    if (typeof name !== 'string' || !/^[\w.-]+$/.test(name)) return false;
+    workDir = path.resolve(process.env.SINGBOX_DIR || process.cwd());
+    const exe = isWindows() && !name.toLowerCase().endsWith('.exe') ? name + '.exe' : name;
+    bin = [path.join(workDir, exe), path.join(path.dirname(workDir), 'bin', exe)].find(p => fs.existsSync(p));
   }
-
-  let targetFull;
+  if (!bin) return false;
   try {
-    targetFull = resolveSafeFilePath(workDir, targetRel);
-  } catch (err) {
-    return { ok: false, message: `非法配置文件路径: ${err.message}` };
-  }
-
-  if (!skipCheck && (action === 'start' || action === 'restart') && fs.existsSync(targetFull)) {
-    const chk = await runSingBoxCheck(workDir, explicitBoxRoot, fs.readFileSync(targetFull, 'utf8'));
-    if (!chk.ok && !chk.skipped) return { ok: false, message: `sing-box check 未通过，已中止：\n${chk.output}` };
-  }
-
-  if (isWindows()) {
-    if (action === 'start') {
-      if (fs.existsSync(startVbs) && targetRel === 'config.json') {
-        const child = spawn('wscript.exe', [startVbs], { cwd: workDir, detached: true, stdio: 'ignore', windowsHide: true });
-        child.unref();
-        return { ok: true, message: '已调用 sing-box.start.vbs（含 NRPT 防泄漏规则）启动' };
-      }
-      if (!bin) return { ok: false, message: '未找到 sing-box.exe' };
-      const child = spawn(bin, ['run', '-D', workDir, '-c', targetFull], { cwd: workDir, detached: true, stdio: 'ignore', windowsHide: true });
-      child.unref();
-      return { ok: true, message: `已直接启动 sing-box.exe (${targetRel})` };
-    }
-    if (action === 'stop') {
-      if (fs.existsSync(stopVbs)) {
-        await execFileAsync('wscript.exe', [stopVbs], { cwd: workDir, timeout: 15000, windowsHide: true }).catch(() => {});
-        return { ok: true, message: '已调用 sing-box.stop.vbs（含清理 NRPT）' };
-      }
-      await execFileAsync('taskkill.exe', ['/F', '/IM', 'sing-box.exe'], { timeout: 5000, windowsHide: true }).catch(() => {});
-      return { ok: true, message: '已终止 sing-box.exe' };
-    }
-    if (action === 'recover') {
-      const logs = [];
-      if (fs.existsSync(stopVbs)) {
-        await execFileAsync('wscript.exe', [stopVbs], { cwd: workDir, timeout: 15000, windowsHide: true }).catch(() => {});
-        logs.push('已调用 stop.vbs');
-      }
-      await execFileAsync('taskkill.exe', ['/F', '/IM', 'sing-box.exe'], { timeout: 5000, windowsHide: true }).catch(() => {});
-      logs.push('已终止 sing-box.exe');
-      const ps = "Get-DnsClientNrptRule -EA SilentlyContinue | ? { $_.Comment -like '*sing-box*' -or $_.Namespace -eq '.' } | Remove-DnsClientNrptRule -Force -EA SilentlyContinue; ipconfig /flushdns | Out-Null";
-      await execFileAsync('powershell.exe', ['-NoProfile', '-Command', ps], { cwd: workDir, timeout: 12000, windowsHide: true }).then(() => logs.push('已清理 NRPT 并刷新 DNS')).catch(() => {});
-      return { ok: true, running: await isSingBoxRunning(binName), message: `紧急恢复完成：${logs.join('；')}` };
-    }
-    if (action === 'restart') {
-      if (fs.existsSync(stopVbs)) {
-        await execFileAsync('wscript.exe', [stopVbs], { cwd: workDir, timeout: 15000, windowsHide: true }).catch(() => {});
-        await new Promise((r) => setTimeout(r, 2500));
-      } else {
-        await execFileAsync('taskkill.exe', ['/F', '/IM', 'sing-box.exe'], { timeout: 5000, windowsHide: true }).catch(() => {});
-        await new Promise((r) => setTimeout(r, 800));
-      }
-      return controlService(workDir, explicitBoxRoot, 'start', targetRel, true);
-    }
-  }
-
-  const boxRoot = resolveBoxRoot(workDir, explicitBoxRoot);
-  const svcScript = boxRoot ? path.join(boxRoot, 'scripts', 'box.service') : '';
-  if (!isWindows() && svcScript && fs.existsSync(svcScript)) {
-    const shBin = fs.existsSync('/system/bin/sh') ? '/system/bin/sh' : 'sh';
-    const tpScript = path.join(boxRoot, 'scripts', 'box.tproxy');
-    const iptScript = path.join(boxRoot, 'scripts', 'box.iptables');
-    const runSh = async (script, arg) => {
+    if (isWindows()) return await windowsProcess(workDir, bin, false);
+    const executable = fs.realpathSync(bin);
+    for (const pid of fs.readdirSync('/proc')) {
+      if (!/^\d+$/.test(pid)) continue;
       try {
-        const { stdout, stderr } = await execFileAsync(shBin, [script, arg], { cwd: path.dirname(script), timeout: 30000 });
-        return { ok: true, out: [stdout, stderr].filter(Boolean).join('\n').trim() };
-      } catch (e) {
-        return { ok: false, out: [e.stdout, e.stderr, e.message].filter(Boolean).join('\n').trim() };
-      }
-    };
-    const logs = [];
-    let ok = true;
-    const pushRes = (r) => { if (r.out) logs.push(r.out); if (!r.ok) ok = false; return r.ok; };
-    if (action === 'start') {
-      if (pushRes(await runSh(svcScript, 'start'))) {
-        if (fs.existsSync(tpScript)) pushRes(await runSh(tpScript, 'start'));
-        else if (fs.existsSync(iptScript)) pushRes(await runSh(iptScript, 'enable'));
-      }
-    } else if (action === 'stop' || action === 'recover') {
-      if (fs.existsSync(tpScript)) logs.push((await runSh(tpScript, 'stop')).out);
-      if (fs.existsSync(iptScript)) logs.push((await runSh(iptScript, 'disable')).out);
-      const r = await runSh(svcScript, 'stop');
-      if (r.out) logs.push(r.out);
-      if (action === 'stop' && !r.ok) ok = false;
-    } else if (action === 'restart') {
-      if (fs.existsSync(tpScript)) logs.push((await runSh(tpScript, 'stop')).out);
-      else if (fs.existsSync(iptScript)) logs.push((await runSh(iptScript, 'disable')).out);
-      logs.push((await runSh(svcScript, 'stop')).out);
-      await new Promise((r) => setTimeout(r, 1000));
-      if (pushRes(await runSh(svcScript, 'start'))) {
-        if (fs.existsSync(tpScript)) pushRes(await runSh(tpScript, 'start'));
-        else if (fs.existsSync(iptScript)) pushRes(await runSh(iptScript, 'enable'));
-      }
+        if (fs.realpathSync(`/proc/${pid}/exe`) !== executable) continue;
+        const args = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
+        if (!args.includes('run')) continue;
+        const index = args.indexOf('-D');
+        const dir = index < 0 ? fs.realpathSync(`/proc/${pid}/cwd`) : args[index + 1];
+        if (dir && path.isAbsolute(dir) && pathKey(dir) === pathKey(workDir)) return true;
+      } catch { /* 进程已退出或不可访问 */ }
     }
-    const running = await isSingBoxRunning(binName);
-    return { ok, running, message: logs.filter(Boolean).join('\n') || `box4 ${action} 完成` };
+  } catch { /* 无法确认工作区归属 */ }
+  return false;
+}
+
+async function runScript(script, action) {
+  const shell = fs.existsSync('/system/bin/sh') ? '/system/bin/sh' : 'sh';
+  try {
+    await execFileAsync(shell, [script, action], { cwd: path.dirname(script), timeout: 30000 });
+  } catch {
+    throw httpError(502, `${path.basename(script)} ${action} 失败，请检查服务日志`);
   }
-  return { ok: false, message: `当前平台暂未配置自动 ${action}，请在终端或服务管理器操作。` };
+}
+
+function proxyScripts(root) {
+  return [['box.tproxy', 'stop', 'start'], ['box.iptables', 'disable', 'enable']]
+    .map(([name, stop, start]) => ({ path: resolveSafeFilePath(root, 'scripts/' + name), stop, start }))
+    .filter(script => fs.existsSync(script.path));
+}
+
+export async function stopProxy(root, required = false) {
+  const scripts = proxyScripts(root);
+  if (!scripts.length && required) throw httpError(409, '未找到清链脚本，未切换 Core 模式');
+  const errors = [];
+  for (const script of scripts) {
+    try { await runScript(script.path, script.stop); } catch (err) { errors.push(err.message); }
+  }
+  if (errors.length) throw httpError(502, errors.join('\n'));
+}
+
+async function boxAction(workDir, root, action) {
+  if (!root || pathKey(path.join(root, 'sing-box')) !== pathKey(workDir)) {
+    throw httpError(409, 'box4 服务与当前工作目录不匹配');
+  }
+  const service = resolveSafeFilePath(root, 'scripts/box.service');
+  if (!fs.existsSync(service) && action !== 'recover') throw httpError(409, '未找到 box.service');
+  if (action !== 'start') {
+    const errors = [];
+    try { await stopProxy(root); } catch (e) { errors.push(e.message); }
+    try { await runScript(service, 'stop'); } catch (e) { errors.push(e.message); }
+    if (errors.length) throw httpError(502, errors.join('\n'));
+  }
+  if (action === 'start' || action === 'restart') {
+    await runScript(service, 'start');
+    const [proxy] = proxyScripts(root);
+    if (proxy && detectBox4Info(workDir, root)?.rawProxyModeNum !== 3) await runScript(proxy.path, proxy.start);
+  }
+  return { ok: true, message: `box4 ${action} 脚本执行完成` };
+}
+
+async function windowsAction(workDir, bin, action, target) {
+  if (action !== 'start') {
+    const errors = [];
+    try {
+      if (!bin) throw new Error();
+      await windowsProcess(workDir, bin, true);
+    } catch { errors.push('停止失败或无法确认进程归属，未按名称终止进程'); }
+    if (action === 'recover') {
+      try { await recoverDns(workDir); } catch { errors.push('当前工作区 NRPT 清理或 DNS 刷新失败'); }
+    }
+    if (errors.length) return { ok: false, message: errors.join('\n') };
+    if (action !== 'restart') return {
+      ok: true, running: false,
+      message: action === 'recover' ? '已处理本工作区进程并刷新 DNS，保留归属不明的 NRPT 规则' : '当前工作区内核已停止'
+    };
+  }
+  const script = resolveSafeFilePath(workDir, 'sing-box.start.vbs');
+  if (fs.existsSync(script) && pathKey(target) === pathKey(path.join(workDir, 'config.json'))) {
+    await spawnDetached('wscript.exe', [script], workDir);
+    return { ok: true, message: '已调用 sing-box.start.vbs，运行状态请刷新确认' };
+  }
+  await spawnDetached(bin, ['run', '-D', workDir, '-c', target], workDir);
+  return { ok: true, message: '已创建内核进程，运行状态请刷新确认' };
+}
+
+export async function controlService(workDir, explicitBoxRoot, rawAction, configFile = 'config.json') {
+  const action = rawAction === 'emergency-recover' ? 'recover' : rawAction;
+  if (!['status', 'start', 'stop', 'restart', 'recover'].includes(action)) return { ok: false, message: '未知服务动作' };
+  try {
+    const bin = findSingBoxBin(workDir, explicitBoxRoot);
+    if (action === 'status') {
+      const running = await isSingBoxRunning(workDir, bin);
+      return { ok: true, running, message: running ? '当前工作区内核运行中' : '未检测到当前工作区内核' };
+    }
+    let target;
+    if (action === 'start' || action === 'restart') {
+      target = resolveSafeFilePath(workDir, configFile);
+      if (!isWindows() && target !== path.join(workDir, 'config.json')) {
+        return { ok: false, message: 'box.service 仅支持 config.json，请先激活所选配置' };
+      }
+      const content = readText(target);
+      if (!content.trim()) return { ok: false, message: '目标配置为空' };
+      if (!bin) return { ok: false, message: '未找到可预检的内核，已中止启动' };
+      const chk = await runSingBoxCheck(workDir, explicitBoxRoot, content);
+      if (!chk.ok) return { ok: false, message: 'sing-box check 未通过，已中止启动', check: chk };
+      if (readText(target) !== content) return { ok: false, message: '目标配置已变化，已中止启动' };
+    }
+    if (isWindows()) return await windowsAction(workDir, bin, action, target);
+    return await boxAction(workDir, resolveBoxRoot(workDir, explicitBoxRoot), action);
+  } catch (err) {
+    return { ok: false, message: err.statusCode ? err.message : '服务操作失败，请检查配置、可执行文件及权限' };
+  }
 }

@@ -18,9 +18,11 @@ func normalizePortSpecGo(spec string) []string {
 	var out []string
 	for _, part := range strings.FieldsFunc(spec, func(r rune) bool { return r == ',' || r == ';' }) {
 		p := strings.ReplaceAll(strings.TrimSpace(part), "-", ":")
-		if portSpecRe.MatchString(p) {
-			out = append(out, p)
+		a, b, has := strings.Cut(p, ":")
+		if !portSpecRe.MatchString(p) || parsePort(a) == 0 || has && parsePort(b) < parsePort(a) {
+			return nil
 		}
+		out = append(out, p)
 	}
 	return out
 }
@@ -70,7 +72,12 @@ func parseShareURI(raw string) map[string]any {
 	}
 	low := strings.ToLower(raw)
 	if strings.HasPrefix(low, "vmess://") {
-		return parseVmessURI(raw[8:])
+		data, fragment, has := strings.Cut(raw[8:], "#")
+		ob := parseVmessURI(data)
+		if ob != nil && has && fragment != "" {
+			ob["tag"] = safeFragmentUnescape(fragment)
+		}
+		return ob
 	}
 	if strings.HasPrefix(low, "ss://") {
 		return parseSSURI(raw)
@@ -79,6 +86,23 @@ func parseShareURI(raw string) map[string]any {
 	if hi := strings.LastIndexByte(raw, '#'); hi >= 0 {
 		rawFrag = raw[hi+1:]
 		raw = raw[:hi]
+	}
+	var ranges string
+	if strings.HasPrefix(low, "hy2://") || strings.HasPrefix(low, "hysteria2://") {
+		start := strings.Index(raw, "://") + 3
+		end := strings.IndexAny(raw[start:], "/?")
+		if end < 0 {
+			end = len(raw) - start
+		}
+		authority := raw[start : start+end]
+		if i := strings.LastIndexByte(authority, ':'); i > strings.LastIndexAny(authority, "@]") && strings.ContainsAny(authority[i+1:], ",;-") {
+			ranges = authority[i+1:]
+			if len(normalizePortSpecGo(ranges)) == 0 {
+				return nil
+			}
+			first := strings.FieldsFunc(ranges, func(c rune) bool { return strings.ContainsRune(",;-", c) })[0]
+			raw = raw[:start+i+1] + first + raw[start+end:]
+		}
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" {
@@ -90,7 +114,10 @@ func parseShareURI(raw string) map[string]any {
 		tag = proto + "-" + u.Hostname()
 	}
 	host := u.Hostname()
-	port, _ := strconv.Atoi(u.Port())
+	port := parsePort(u.Port())
+	if u.Port() != "" && port == 0 {
+		return nil
+	}
 	if port <= 0 {
 		switch proto {
 		case "ssh":
@@ -110,30 +137,13 @@ func parseShareURI(raw string) map[string]any {
 	}
 	authFull := fullUserPass(u)
 	sni := firstNonEmpty(q.Get("sni"), q.Get("peer"), host)
-	insec := q.Get("insecure") == "1" || q.Get("insecure") == "true" || q.Get("allowInsecure") == "1" || q.Get("allow_insecure") == "1"
+	insec := q.Get("insecure") == "1" || q.Get("insecure") == "true" || q.Get("allowInsecure") == "1" || q.Get("allow_insecure") == "1" || q.Get("allow_insecure") == "true" || q.Get("allowInsecure") == "true"
+	network := firstNonEmpty(q.Get("type"), q.Get("net"), q.Get("network"))
+	if unsupportedNetwork(network) {
+		return nil
+	}
 	addTransport := func(ob map[string]any) {
-		switch strings.ToLower(firstNonEmpty(q.Get("type"), q.Get("net"))) {
-		case "ws":
-			tr := map[string]any{"type": "ws", "path": firstNonEmpty(q.Get("path"), "/")}
-			if h := firstNonEmpty(q.Get("host"), q.Get("wsHost")); h != "" {
-				tr["headers"] = map[string]string{"Host": h}
-			}
-			ob["transport"] = tr
-		case "httpupgrade", "xhttp", "splithttp":
-			tr := map[string]any{"type": "httpupgrade", "path": firstNonEmpty(q.Get("path"), "/")}
-			if h := q.Get("host"); h != "" {
-				tr["headers"] = map[string]string{"Host": h}
-			}
-			ob["transport"] = tr
-		case "grpc":
-			ob["transport"] = map[string]any{"type": "grpc", "service_name": firstNonEmpty(q.Get("serviceName"), q.Get("service_name"), strings.TrimPrefix(q.Get("path"), "/"))}
-		case "http", "h2":
-			tr := map[string]any{"type": "http", "path": firstNonEmpty(q.Get("path"), "/")}
-			if h := q.Get("host"); h != "" {
-				tr["host"] = strings.Split(h, ",")
-			}
-			ob["transport"] = tr
-		}
+		attachTransport(ob, network, q.Get("path"), firstNonEmpty(q.Get("host"), q.Get("wsHost")), firstNonEmpty(q.Get("serviceName"), q.Get("service_name")), q.Get("ed"), q.Get("eh"))
 	}
 	switch proto {
 	case "hysteria2", "hy2":
@@ -141,7 +151,17 @@ func parseShareURI(raw string) map[string]any {
 			"type": "hysteria2", "tag": tag, "server": host, "server_port": port, "password": firstNonEmpty(authFull, q.Get("auth")),
 			"tls": map[string]any{"enabled": true, "server_name": sni, "alpn": []string{"h3"}, "insecure": insec},
 		}
-		if hop := normalizePortSpecGo(firstNonEmpty(q.Get("mport"), q.Get("ports"))); len(hop) > 0 {
+		setALPN(ob["tls"].(map[string]any), q.Get("alpn"))
+		for _, dir := range []string{"up", "down"} {
+			if n, e := strconv.Atoi(q.Get(dir + "mbps")); e == nil && n > 0 {
+				ob[dir+"_mbps"] = n
+			}
+		}
+		if spec := firstNonEmpty(q.Get("mport"), q.Get("ports"), ranges); spec != "" {
+			hop := normalizePortSpecGo(spec)
+			if len(hop) == 0 {
+				return nil
+			}
 			ob["server_ports"] = hop
 		}
 		if o := q.Get("obfs"); o != "" && o != "none" {
@@ -157,18 +177,21 @@ func parseShareURI(raw string) map[string]any {
 		if down <= 0 {
 			down = 200
 		}
-		return map[string]any{
+		ob := map[string]any{
 			"type": "hysteria", "tag": tag, "server": host, "server_port": port,
 			"auth_str": firstNonEmpty(q.Get("auth"), authFull), "up_mbps": up, "down_mbps": down,
 			"tls": map[string]any{"enabled": true, "server_name": sni, "alpn": []string{"h3"}, "insecure": insec},
 		}
+		setALPN(ob["tls"].(map[string]any), q.Get("alpn"))
+		if v := firstNonEmpty(q.Get("obfsParam"), q.Get("obfs")); v != "" {
+			ob["obfs"] = v
+		}
+		return ob
 	case "vless":
 		sec := strings.ToLower(q.Get("security"))
 		if sec == "" {
 			if q.Get("pbk") != "" {
 				sec = "reality"
-			} else if port == 80 {
-				sec = "none"
 			} else {
 				sec = "tls"
 			}
@@ -177,6 +200,7 @@ func parseShareURI(raw string) map[string]any {
 		if insec {
 			tls["insecure"] = true
 		}
+		setALPN(tls, q.Get("alpn"))
 		if fp := q.Get("fp"); fp != "" {
 			tls["utls"] = map[string]any{"enabled": true, "fingerprint": fp}
 		}
@@ -198,6 +222,7 @@ func parseShareURI(raw string) map[string]any {
 		return ob
 	case "trojan":
 		tls := map[string]any{"enabled": true, "server_name": sni, "insecure": insec}
+		setALPN(tls, q.Get("alpn"))
 		if fp := q.Get("fp"); fp != "" {
 			tls["utls"] = map[string]any{"enabled": true, "fingerprint": fp}
 		}
@@ -212,6 +237,7 @@ func parseShareURI(raw string) map[string]any {
 		return ob
 	case "anytls":
 		tls := map[string]any{"enabled": true, "server_name": sni, "insecure": insec}
+		setALPN(tls, q.Get("alpn"))
 		if fp := q.Get("fp"); fp != "" {
 			tls["utls"] = map[string]any{"enabled": true, "fingerprint": fp}
 		}
@@ -260,15 +286,42 @@ func parseShareURI(raw string) map[string]any {
 		if mtu <= 0 {
 			mtu = 1408
 		}
-		return map[string]any{
+		ob := map[string]any{
 			"type": "wireguard", "tag": tag, "server": host, "server_port": port,
-			"local_address": addrs,
-			"private_key":   firstNonEmpty(user, q.Get("privateKey"), q.Get("private_key")),
+			"local_address":   addrs,
+			"private_key":     firstNonEmpty(user, q.Get("privateKey"), q.Get("private_key")),
 			"peer_public_key": firstNonEmpty(q.Get("publicKey"), q.Get("public_key")),
-			"mtu": mtu,
+			"mtu":             mtu,
 		}
-	case "socks", "socks5", "socks5h":
+		if key := firstNonEmpty(q.Get("presharedKey"), q.Get("pre_shared_key")); key != "" {
+			ob["pre_shared_key"] = key
+		}
+		if raw := q.Get("reserved"); raw != "" {
+			var nums []int
+			for _, part := range strings.Split(raw, ",") {
+				n, e := strconv.ParseUint(strings.TrimSpace(part), 10, 8)
+				if e != nil {
+					return nil
+				}
+				nums = append(nums, int(n))
+			}
+			if len(nums) != 3 {
+				return nil
+			}
+			ob["reserved"] = nums
+		}
+		return ob
+	case "socks", "socks5", "socks5h", "http", "https":
 		ob := map[string]any{"type": "socks", "tag": tag, "server": host, "server_port": port, "version": "5"}
+		if proto == "http" || proto == "https" {
+			ob["type"] = "http"
+			delete(ob, "version")
+			if proto == "https" {
+				tls := map[string]any{"enabled": true, "server_name": sni, "insecure": insec}
+				setALPN(tls, q.Get("alpn"))
+				ob["tls"] = tls
+			}
+		}
 		if user != "" {
 			ob["username"] = user
 		}

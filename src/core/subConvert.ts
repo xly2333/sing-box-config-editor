@@ -15,6 +15,7 @@ import {
 
 export { PROXY_OUTBOUND_TYPES, decodeBase64Utf8, dedupOutbounds, parseAnyShareLink } from './subShareUri';
 export { isXrayConfigObject, parseClashProxyProviders, parseClashYamlProxies, parseXrayOutbounds } from './subClashXray';
+export { exportNodeToShareUri as exportShareUri, exportNodesToSubscription as exportShareSubscription } from './subShareUri';
 export { extractZipWorkspace } from './zipWorkspace';
 
 function stripLeadingComments(raw: string): string {
@@ -35,7 +36,18 @@ function stripLeadingComments(raw: string): string {
   return s;
 }
 
-export function convertAnyInputToNodes(raw: string): { format: string; outbounds: Record<string, any>[]; failed: number } {
+const clashHeader = /^\s*["']?proxies["']?\s*:/m;
+
+export function convertAnyInputToNodes(raw: string): {
+  format: string; outbounds: Record<string, any>[]; failed: number; error?: string;
+} {
+  try { return convertNodes(raw); }
+  catch (e: any) {
+    return { format: 'unsupported', outbounds: [], failed: 1, error: e.message || '节点转换失败' };
+  }
+}
+
+function convertNodes(raw: string) {
   const tr = raw.trim();
   if (!tr) return { format: 'empty', outbounds: [], failed: 0 };
 
@@ -44,9 +56,11 @@ export function convertAnyInputToNodes(raw: string): { format: string; outbounds
   if (body.startsWith('{') || body.startsWith('[')) {
     const parsed = parseJsonc<any>(body);
     if (parsed.data) {
-      if (Array.isArray(parsed.data?.servers) && parsed.data.servers.some((x: any) => x?.server && x?.method && x?.password)) {
-        const sipNodes = parsed.data.servers
-          .filter((x: any) => x?.server && Number(x?.server_port) > 0 && x?.method)
+      const servers = Array.isArray(parsed.data) ? parsed.data : parsed.data.servers;
+      if (Array.isArray(servers) && servers.some((x: any) => !x?.type && x?.server && x?.method && x.password !== undefined)) {
+        const sipNodes = servers
+          .filter((x: any) => x?.server && Number.isInteger(Number(x.server_port)) && Number(x.server_port) > 0 &&
+            Number(x.server_port) <= 65535 && x.method && typeof x.password === 'string')
           .map((x: any) => {
             const ob: Record<string, any> = {
               type: 'shadowsocks',
@@ -66,7 +80,7 @@ export function convertAnyInputToNodes(raw: string): { format: string; outbounds
       }
       if (isXrayConfigObject(parsed.data)) {
         const xr = parseXrayOutbounds(parsed.data);
-        if (xr.length > 0) return { format: 'xray-json', outbounds: xr, failed: 0 };
+        return { format: 'xray-json', outbounds: xr, failed: xr.length ? 0 : 1 };
       }
       const list = Array.isArray(parsed.data)
         ? parsed.data
@@ -74,11 +88,11 @@ export function convertAnyInputToNodes(raw: string): { format: string; outbounds
           ? parsed.data.outbounds
           : [];
       const nodes = list.filter((o: any) => o && typeof o === 'object' && PROXY_OUTBOUND_TYPES.has(String(o.type || '').toLowerCase()));
-      if (nodes.length > 0) return { format: 'sing-box-json', outbounds: dedupOutbounds(nodes), failed: 0 };
+      if (nodes.length > 0) return { format: Array.isArray(parsed.data) ? 'sing-box-array' : 'sing-box-json', outbounds: dedupOutbounds(nodes), failed: 0 };
     }
   }
 
-  if (tr.includes('proxies:')) {
+  if (clashHeader.test(tr)) {
     const clashNodes = parseClashYamlProxies(tr);
     if (clashNodes.length > 0) return { format: 'clash-yaml', outbounds: clashNodes, failed: 0 };
   }
@@ -86,33 +100,39 @@ export function convertAnyInputToNodes(raw: string): { format: string; outbounds
   const parseUriLines = (txt: string) => {
     const outbounds: Record<string, any>[] = [];
     let failed = 0;
+    let error: string | undefined;
     for (const ln of txt.split(/\r?\n/)) {
       const s = ln.trim();
       if (!s || s.startsWith('#')) continue;
       const r = parseAnyShareLink(s);
       if (r.outbound) outbounds.push(r.outbound);
-      else failed++;
+      else {
+        failed++;
+        if (r.error?.includes('不支持的传输')) error = r.error;
+      }
     }
-    return { outbounds: dedupOutbounds(outbounds), failed };
+    return { outbounds: dedupOutbounds(outbounds), failed, error };
   };
 
   const direct = parseUriLines(tr);
-  if (direct.outbounds.length > 0) return { format: 'share-links', ...direct };
+  if (direct.outbounds.length > 0 || direct.error) return { format: 'share-links', ...direct };
 
   const dec = decodeBase64Utf8(tr);
   if (dec) {
-    if (dec.includes('proxies:')) {
+    if (clashHeader.test(dec)) {
       const cy = parseClashYamlProxies(dec);
       if (cy.length > 0) return { format: 'base64-clash-yaml', outbounds: cy, failed: 0 };
     }
     const b64Res = parseUriLines(dec);
-    if (b64Res.outbounds.length > 0) return { format: 'base64-links', ...b64Res };
+    if (b64Res.outbounds.length > 0 || b64Res.error) return { format: 'base64-links', ...b64Res };
   }
 
   return { format: 'unknown', outbounds: direct.outbounds, failed: direct.failed };
 }
 
 export function buildSingBoxTemplateWithNodes(nodes: Record<string, any>[], sourceLabel: string): string {
+  nodes = dedupOutbounds(nodes, ['📦 sing-box', '🟢 自动-测速', '🇨🇳 国内流量', 'FINAL', 'direct']);
+  sourceLabel = sourceLabel.replace(/[\r\n]+/g, ' ');
   const tags = nodes.map((n) => String(n.tag));
   const doc = {
     $schema: 'https://sing-box.sagernet.org/schema.json',
@@ -207,7 +227,9 @@ export function convertExternalConfigToSingBox(rawText: string, fileName = ''): 
     const parsed = parseJsonc<any>(trimmed);
     if (parsed.data && !isXrayConfigObject(parsed.data)) {
       const d = parsed.data;
-      const isFullSingBox = Boolean(d.inbounds || d.route || d.dns || d.providers || d.outbound_providers || d.endpoints || d.services);
+      const isFullSingBox = Boolean(d.inbounds || d.route || d.dns || d.providers || d.outbound_providers || d.endpoints || d.services ||
+        (Array.isArray(d.outbounds) && (Object.keys(d).some(k => k !== 'outbounds') ||
+          d.outbounds.some((o: any) => !PROXY_OUTBOUND_TYPES.has(String(o?.type || '').toLowerCase())))));
       if (isFullSingBox) {
         return { kind: 'sing-box', format: 'sing-box-jsonc', nodeCount: Array.isArray(d.outbounds) ? d.outbounds.length : 0, content: rawText };
       }
@@ -215,7 +237,13 @@ export function convertExternalConfigToSingBox(rawText: string, fileName = ''): 
   }
 
   const conv = convertAnyInputToNodes(trimmed);
-  if (conv.outbounds.length > 0) {
+  if (conv.error || (conv.format === 'xray-json' && !conv.outbounds.length)) {
+    return { kind: 'invalid', format: conv.format, nodeCount: 0, content: '', error: conv.error || '没有可转换的 Xray 节点' };
+  }
+  const providerYaml = conv.format === 'base64-clash-yaml' ? decodeBase64Utf8(trimmed) || '' : trimmed;
+  const hasClashSettings = /^\s*["']?(?:proxy-providers|proxy-groups|mixed-port|tproxy-port|redir-port)["']?\s*:/m.test(providerYaml);
+  const providers = hasClashSettings ? parseClashProxyProviders(providerYaml).filter(p => /^https?:\/\//i.test(p.url)) : [];
+  if (conv.outbounds.length > 0 && !providers.length) {
     const label = fileName ? `${fileName} (${conv.format})` : conv.format;
     return {
       kind: 'converted',
@@ -225,11 +253,10 @@ export function convertExternalConfigToSingBox(rawText: string, fileName = ''): 
     };
   }
 
-  if (/(?:^|\n)\s*(?:proxy-providers|proxy-groups|mixed-port|tproxy-port|redir-port)\s*:/m.test(trimmed)) {
-    const pps = parseClashProxyProviders(trimmed);
-    const validRemote = pps.filter((p) => /^https?:\/\//i.test(p.url));
-    const label = fileName || 'Clash/Mihomo YAML';
-    const baseTxt = buildSingBoxTemplateWithNodes([], label);
+  if (hasClashSettings) {
+    const validRemote = dedupOutbounds(providers.map(p => ({ ...p, tag: p.tag.replace(/[\\/\0\r\n]/g, '_') })));
+    const label = (fileName || 'Clash/Mihomo YAML').replace(/[\r\n]/g, ' ');
+    const baseTxt = buildSingBoxTemplateWithNodes(conv.outbounds, label);
     const parsedBase = parseJsonc<any>(baseTxt).data;
     if (parsedBase) {
       if (validRemote.length > 0) {
@@ -245,17 +272,18 @@ export function convertExternalConfigToSingBox(rawText: string, fileName = ''): 
           http_client: 'provider-dl',
           update_interval: p.interval || '12h'
         }));
-        parsedBase.outbounds = [
-          { type: 'selector', tag: '📦 sing-box', outbounds: ['🟢 自动-测速', 'direct'], use_all_providers: true, interrupt_exist_connections: true },
-          { type: 'urltest', tag: '🟢 自动-测速', use_all_providers: true, exclude: DEFAULT_EXCLUDE, url: 'https://www.gstatic.com/generate_204', interval: '10m', tolerance: 50 },
-          { type: 'selector', tag: '🇨🇳 国内流量', outbounds: ['direct', '📦 sing-box'], default: 'direct' },
-          { type: 'selector', tag: 'FINAL', outbounds: ['📦 sing-box', 'direct'], default: '📦 sing-box' },
-          { type: 'direct', tag: 'direct', domain_resolver: { server: 'alidns-quic', strategy: 'prefer_ipv4' } }
-        ];
+        const [selector, auto] = parsedBase.outbounds;
+        selector.use_all_providers = true;
+        auto.use_all_providers = true;
+        auto.exclude = DEFAULT_EXCLUDE;
+        if (!conv.outbounds.length) {
+          selector.outbounds.push('direct');
+          delete auto.outbounds;
+        }
         return {
           kind: 'converted',
           format: 'clash-provider-yaml',
-          nodeCount: validRemote.length,
+          nodeCount: conv.outbounds.length || validRemote.length,
           content: `// 由 ${label} 自动转换生成（提取 ${validRemote.length} 个远程订阅源 providers）\n` + JSON.stringify(parsedBase, null, 2) + '\n'
         };
       }

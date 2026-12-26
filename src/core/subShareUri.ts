@@ -1,3 +1,6 @@
+import { applyTransport, stringList, truthy } from './subTransport';
+export { applyWsEarlyData } from './subTransport';
+export { exportNodeToShareUri, exportNodesToSubscription } from './subExport';
 import { PROXY_OUTBOUND_TYPES } from './outboundTypes';
 
 export { PROXY_OUTBOUND_TYPES };
@@ -24,13 +27,15 @@ export function decodeBase64Utf8(s: string): string | null {
   }
 }
 
-export function dedupOutbounds<T extends Record<string, any>>(obs: T[]): T[] {
-  const used = new Set<string>();
+export function dedupOutbounds<T extends Record<string, any>>(obs: T[], reserved: Iterable<string> = []): T[] {
+  const used = new Set(reserved);
+  const next = new Map<string, number>();
   return obs.map((ob) => {
-    const base = String(ob.tag || ob.type || 'node').trim() || 'node';
+    const base = String(ob.tag || 'node').trim() || 'node';
     let tag = base;
-    let seq = 2;
+    let seq = next.get(base) ?? 2;
     while (used.has(tag)) tag = `${base} #${seq++}`;
+    next.set(base, seq);
     used.add(tag);
     return tag === ob.tag ? ob : { ...ob, tag };
   });
@@ -46,45 +51,13 @@ export function normalizePortSpec(spec: string | null): string[] | undefined {
   return out.length > 0 ? out : undefined;
 }
 
-export function applyWsEarlyData(tr: Record<string, any>, rawPath: string) {
-  const qIdx = rawPath.indexOf('?ed=');
-  if (qIdx !== -1) {
-    const ed = Number(rawPath.slice(qIdx + 4).split('&')[0]);
-    tr.path = rawPath.slice(0, qIdx) || '/';
-    if (Number.isFinite(ed) && ed > 0) {
-      tr.max_early_data = ed;
-      tr.early_data_header_name = 'Sec-WebSocket-Protocol';
-    }
-  } else {
-    tr.path = rawPath || '/';
-  }
-}
-
 function applyUriTransport(ob: Record<string, any>, q: URLSearchParams) {
-  const t = (q.get('type') || q.get('net') || '').toLowerCase();
-  const host = q.get('host') || q.get('wsHost') || '';
-  const rawPath = q.get('path') || '/';
-  if (t === 'ws') {
-    const tr: Record<string, any> = { type: 'ws' };
-    applyWsEarlyData(tr, rawPath);
-    if (host) tr.headers = { Host: host };
-    ob.transport = tr;
-  } else if (t === 'httpupgrade' || t === 'xhttp' || t === 'splithttp') {
-    const tr: Record<string, any> = { type: 'httpupgrade', path: rawPath };
-    if (host) tr.headers = { Host: host };
-    ob.transport = tr;
-  } else if (t === 'grpc') {
-    ob.transport = {
-      type: 'grpc',
-      service_name: q.get('serviceName') || q.get('service_name') || rawPath.replace(/^\//, '')
-    };
-  } else if (t === 'http' || t === 'h2') {
-    const tr: Record<string, any> = { type: 'http', path: rawPath };
-    if (host) tr.host = host.split(',').map((h) => h.trim()).filter(Boolean);
-    ob.transport = tr;
-  } else if (t === 'quic') {
-    ob.transport = { type: 'quic' };
-  }
+  applyTransport(ob, q.get('type') || q.get('net'), {
+    path: q.get('path'), host: q.get('host') || q.get('wsHost') || q.get('Host'),
+    serviceName: q.get('serviceName') || q.get('service_name'),
+    ed: q.get('ed') || q.get('max_early_data'),
+    header: q.get('eh') || q.get('early_data_header_name')
+  });
 }
 
 function fullUserPass(u: URL): string {
@@ -115,34 +88,21 @@ export function parseAnyShareLink(uri: string): { outbound?: Record<string, any>
         security: String(m.scy || 'auto'),
         alter_id: Number(m.aid) || 0
       };
-      const isTls = m.tls === true || String(m.tls || '').toLowerCase() === 'tls' || String(m.tls || '') === '1';
-      if (isTls) {
-        const tls: Record<string, any> = { enabled: true, server_name: String(m.sni || m.host || server) };
-        if (m.insecure === true || m.allowInsecure === true || m.insecure === '1' || m.allowInsecure === '1') tls.insecure = true;
+      if (truthy(m.tls)) {
+        const tls: Record<string, any> = { enabled: true, server_name: String(m.sni || stringList(m.host)[0] || server) };
+        if (truthy(m.insecure) || truthy(m.allowInsecure)) tls.insecure = true;
         if (m.fp) tls.utls = { enabled: true, fingerprint: String(m.fp) };
-        if (m.alpn) tls.alpn = String(m.alpn).split(',').map((s) => s.trim()).filter(Boolean);
+        if (m.alpn) tls.alpn = stringList(m.alpn);
         ob.tls = tls;
       }
-      const net = String(m.net || '').toLowerCase();
-      if (net === 'ws') {
-        const tr: Record<string, any> = { type: 'ws' };
-        applyWsEarlyData(tr, String(m.path || '/'));
-        if (m.host) tr.headers = { Host: String(m.host) };
-        ob.transport = tr;
-      } else if (net === 'grpc') {
-        ob.transport = { type: 'grpc', service_name: String(m.path || m.serviceName || '') };
-      } else if (net === 'httpupgrade') {
-        const tr: Record<string, any> = { type: 'httpupgrade', path: String(m.path || '/') };
-        if (m.host) tr.headers = { Host: String(m.host) };
-        ob.transport = tr;
-      } else if (net === 'h2' || net === 'http') {
-        const tr: Record<string, any> = { type: 'http', path: String(m.path || '/') };
-        if (m.host) tr.host = String(m.host).split(',').map((s) => s.trim()).filter(Boolean);
-        ob.transport = tr;
-      }
+      if (m.packetEncoding) ob.packet_encoding = m.packetEncoding;
+      applyTransport(ob, m.net, {
+        path: m.path, host: m.host || m.wsHost, serviceName: m.serviceName || m.service_name,
+        ed: m.ed || m.max_early_data, header: m.eh || m.early_data_header_name
+      });
       return { outbound: ob };
-    } catch {
-      return { error: 'vmess JSON 解析失败' };
+    } catch (e: any) {
+      return { error: e.message?.startsWith('不支持的传输') ? e.message : 'vmess JSON 解析失败' };
     }
   }
 
@@ -213,13 +173,8 @@ export function parseAnyShareLink(uri: string): { outbound?: Record<string, any>
     const defaultPort = proto === 'ssh' ? 22 : proto === 'http' ? 80 : proto === 'socks' || proto === 'socks5' || proto === 'socks5h' ? 1080 : 443;
     const port = Number(u.port) || defaultPort;
     const sni = q.get('sni') || q.get('peer') || server;
-    const insecure =
-      q.get('insecure') === '1' ||
-      q.get('insecure') === 'true' ||
-      q.get('allowInsecure') === '1' ||
-      q.get('allow_insecure') === '1' ||
-      q.get('allow_insecure') === 'true';
-    const alpn = q.get('alpn') ? q.get('alpn')!.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
+    const insecure = ['insecure', 'allowInsecure', 'allow_insecure'].some(k => truthy(q.get(k)));
+    const alpn = q.get('alpn') ? stringList(q.get('alpn')) : undefined;
 
     if (proto === 'hysteria2' || proto === 'hy2') {
       const ob: Record<string, any> = {
@@ -256,7 +211,7 @@ export function parseAnyShareLink(uri: string): { outbound?: Record<string, any>
     }
 
     if (proto === 'vless') {
-      const sec = (q.get('security') || 'tls').toLowerCase();
+      const sec = (q.get('security') || (port === 80 ? 'none' : 'tls')).toLowerCase();
       const tls: Record<string, any> = { enabled: sec !== 'none', server_name: sni };
       if (insecure) tls.insecure = true;
       if (alpn) tls.alpn = alpn;
@@ -272,7 +227,7 @@ export function parseAnyShareLink(uri: string): { outbound?: Record<string, any>
         server,
         server_port: port,
         uuid: safeDecodeUri(u.username || ''),
-        packet_encoding: q.get('packetEncoding') || 'xudp'
+        packet_encoding: q.get('packetEncoding') ?? q.get('packet_encoding') ?? 'xudp'
       };
       if (tls.enabled) ob.tls = tls;
       if (q.get('flow')) ob.flow = q.get('flow');
@@ -353,7 +308,7 @@ export function parseAnyShareLink(uri: string): { outbound?: Record<string, any>
       }
       if (q.get('reserved')) {
         const nums = q.get('reserved')!.split(',').map((n) => Number(n.trim())).filter((n) => Number.isFinite(n));
-        if (nums.length === 3) ob.reserved = nums;
+        if (nums.length === 3 && nums.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) ob.reserved = nums;
       }
       return { outbound: ob };
     }
@@ -369,7 +324,7 @@ export function parseAnyShareLink(uri: string): { outbound?: Record<string, any>
       const ob: Record<string, any> = { type: 'http', tag, server, server_port: port };
       if (u.username) ob.username = safeDecodeUri(u.username);
       if (u.password) ob.password = safeDecodeUri(u.password);
-      if (proto === 'https') ob.tls = { enabled: true, server_name: sni, insecure };
+      if (proto === 'https') ob.tls = { enabled: true, server_name: sni, insecure, ...(alpn ? { alpn } : {}) };
       return { outbound: ob };
     }
 

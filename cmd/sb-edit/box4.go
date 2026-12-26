@@ -22,60 +22,6 @@ type box4Info struct {
 	Raw             map[string]string `json:"raw"`
 }
 
-func parseShellKV(content string) map[string]string {
-	out := map[string]string{}
-	content = strings.TrimPrefix(content, "\uFEFF")
-	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
-	for i := 0; i < len(lines); i++ {
-		line := strings.TrimSpace(lines[i])
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") || strings.HasPrefix(line, "[") {
-			continue
-		}
-		line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
-		idx := strings.IndexByte(line, '=')
-		if idx <= 0 {
-			continue
-		}
-		k := strings.TrimSpace(line[:idx])
-		v := strings.TrimSpace(line[idx+1:])
-		if len(v) > 0 && (v[0] == '"' || v[0] == '\'') {
-			q := v[0]
-			var buf strings.Builder
-			closed := false
-			j := 1
-			for {
-				for ; j < len(v); j++ {
-					ch := v[j]
-					if q == '"' && ch == '\\' && j+1 < len(v) {
-						j++
-						buf.WriteByte(v[j])
-						continue
-					}
-					if ch == q {
-						closed = true
-						break
-					}
-					buf.WriteByte(ch)
-				}
-				if closed || i+1 >= len(lines) {
-					break
-				}
-				buf.WriteByte(' ')
-				i++
-				v = lines[i]
-				j = 0
-			}
-			out[k] = strings.TrimSpace(buf.String())
-		} else {
-			if hi := strings.IndexByte(v, '#'); hi >= 0 {
-				v = strings.TrimSpace(v[:hi])
-			}
-			out[k] = v
-		}
-	}
-	return out
-}
-
 func parseIntPtr(s string) *int {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -88,7 +34,10 @@ func parseIntPtr(s string) *int {
 }
 
 func detectBoxRoot(workDir, explicitBoxRoot string) string {
-	for _, b := range []string{explicitBoxRoot, filepath.Dir(workDir), "/data/adb/box", "/data/adb/box4"} {
+	if root := strings.TrimSpace(explicitBoxRoot); root != "" {
+		return filepath.Clean(root)
+	}
+	for _, b := range []string{filepath.Dir(workDir), "/data/adb/box", "/data/adb/box4"} {
 		b = strings.TrimSpace(b)
 		if b == "" {
 			continue
@@ -115,26 +64,15 @@ func detectBox4(workDir, explicitBoxRoot string) *box4Info {
 		return nil
 	}
 	br := detectBoxRoot(workDir, explicitBoxRoot)
-	m := map[string]string{}
-	variant, cfgFile := "box4magisk", ""
-	for _, p := range []struct{ path, vr string }{
-		{filepath.Join(br, "scripts", "tproxy.conf"), "box4magisk"},
-		{filepath.Join(br, "scripts", "box.config"), "box4magisk"},
-		{filepath.Join(br, "settings.ini"), "bfr"},
-	} {
-		if b, err := os.ReadFile(p.path); err == nil {
-			if cfgFile == "" {
-				cfgFile, variant = p.path, p.vr
-			}
-			for k, val := range parseShellKV(string(b)) {
-				if _, exists := m[k]; !exists {
-					m[k] = val
-				}
-			}
-		}
-	}
-	if cfgFile == "" {
+	snap, err := readBoxSnapshot(br)
+	if err != nil || len(snap.files) == 0 {
 		return nil
+	}
+	m := snap.values
+	cfgFile := snap.files[0].path
+	variant := "box4magisk"
+	if filepath.Base(cfgFile) == "settings.ini" {
+		variant = "bfr"
 	}
 	bn := m["bin_name"]
 	if bn == "" {
@@ -145,14 +83,14 @@ func detectBox4(workDir, explicitBoxRoot string) *box4Info {
 	}
 	pm := strings.ToLower(strings.TrimSpace(m["proxy_mode"]))
 	if pm == "" {
-		if m["APP_PROXY_ENABLE"] == "1" {
+		if flag := boxBool(m["APP_PROXY_ENABLE"]); flag != nil && *flag {
 			pm = strings.ToLower(strings.TrimSpace(m["APP_PROXY_MODE"]))
 		}
 		if pm == "" {
 			pm = "blacklist"
 		}
 	}
-	rawModeNum := parseIntPtr(m["PROXY_MODE"])
+	rawModeNum := boxMode(m["PROXY_MODE"])
 	mtd := strings.ToUpper(strings.TrimSpace(m["proxy_method"]))
 	if mtd == "" {
 		switch strings.TrimSpace(m["PROXY_MODE"]) {
@@ -176,13 +114,6 @@ func detectBox4(workDir, explicitBoxRoot string) *box4Info {
 	if td == "" {
 		td = "tun0"
 	}
-	var iv6 *bool
-	if val, ok := m["PROXY_IPV6"]; ok {
-		b := strings.TrimSpace(val) == "1" || strings.EqualFold(strings.TrimSpace(val), "true")
-		iv6 = &b
-	} else if val, ok := m["ipv6"]; ok {
-		b := strings.EqualFold(strings.TrimSpace(val), "true") || strings.TrimSpace(val) == "1"
-		iv6 = &b
-	}
+	iv6 := boxBool(firstNonEmpty(m["PROXY_IPV6"], m["ipv6"]))
 	return &box4Info{variant, cfgFile, bn, pm, mtd, rawModeNum, tp, rp, td, iv6, m}
 }

@@ -16,137 +16,105 @@ func hideWindow(cmd *exec.Cmd) {}
 
 func openBrowser(url string) {}
 
-type fileOwnership struct {
-	has  bool
-	uid  int
-	gid  int
-	mode os.FileMode
-}
-
-func captureFileOwnership(path string) fileOwnership {
-	fi, err := os.Stat(path)
-	if err != nil {
-		return fileOwnership{mode: 0644}
-	}
-	res := fileOwnership{mode: fi.Mode().Perm()}
-	if res.mode == 0 {
-		res.mode = 0644
-	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-		res.has = true
-		res.uid = int(st.Uid)
-		res.gid = int(st.Gid)
-	}
-	return res
-}
-
-func applyFileOwnership(path string, own fileOwnership) {
-	mode := own.mode
-	if mode == 0 {
-		mode = 0644
-	}
-	_ = os.Chmod(path, mode)
-	if own.has {
-		_ = os.Chown(path, own.uid, own.gid)
-	}
-}
-
-func isZombieProc(pidDir string) bool {
-	b, err := os.ReadFile(filepath.Join(pidDir, "stat"))
-	if err != nil {
-		return false
-	}
-	s := string(b)
-	idx := strings.LastIndexByte(s, ')')
-	if idx < 0 || idx+2 >= len(s) {
-		return false
-	}
-	st := s[idx+2]
-	return st == 'Z' || st == 'X' || st == 'x'
-}
-
-func matchProcBin(pidDir, binName string) bool {
-	if isZombieProc(pidDir) {
-		return false
-	}
-	if commBytes, err := os.ReadFile(filepath.Join(pidDir, "comm")); err == nil {
-		if strings.TrimSpace(string(commBytes)) == binName {
-			return true
-		}
-	}
-	if cmdBytes, err := os.ReadFile(filepath.Join(pidDir, "cmdline")); err == nil && len(cmdBytes) > 0 {
-		parts := strings.Split(string(cmdBytes), "\x00")
-		if len(parts) > 0 && filepath.Base(parts[0]) == binName {
-			return true
-		}
-	}
-	return false
-}
-
-func findMatchingPIDs(binName string) ([]int, bool) {
-	myPID := os.Getpid()
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		return nil, false
-	}
-	var pids []int
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		pid, err := strconv.Atoi(e.Name())
-		if err != nil || pid == myPID {
-			continue
-		}
-		if matchProcBin(filepath.Join("/proc", e.Name()), binName) {
-			pids = append(pids, pid)
-		}
-	}
-	return pids, true
-}
-
-func isProcessRunning(binName string) bool {
-	if binName == "" {
-		binName = "sing-box"
-	}
-	if pids, ok := findMatchingPIDs(binName); ok {
-		return len(pids) > 0
-	}
-	out, err := runCmdTimeout(5*time.Second, "", "pidof", binName)
-	return err == nil && strings.TrimSpace(out) != ""
-}
-
-func killExactCoreProcess(binName string) {
-	if binName == "" {
-		binName = "sing-box"
-	}
-	pids, ok := findMatchingPIDs(binName)
+func applyFileOwnership(f *os.File, info os.FileInfo) error {
+	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
-		_, _ = runCmdTimeout(5*time.Second, "", "killall", binName)
-		return
+		return syscall.EINVAL
 	}
-	for _, pid := range pids {
-		if proc, err := os.FindProcess(pid); err == nil {
-			_ = proc.Signal(syscall.SIGTERM)
+	if err := f.Chown(int(st.Uid), int(st.Gid)); err != nil {
+		return err
+	}
+	return f.Chmod(info.Mode().Perm())
+}
+
+func readCore(pid int) (coreProcess, error) {
+	dir := filepath.Join("/proc", strconv.Itoa(pid))
+	p := coreProcess{pid: pid}
+	b, err := os.ReadFile(filepath.Join(dir, "stat"))
+	if err != nil {
+		return p, err
+	}
+	fields := strings.Fields(string(b[strings.LastIndexByte(string(b), ')')+1:]))
+	if len(fields) < 20 || strings.Contains("ZXx", fields[0]) {
+		return p, os.ErrNotExist
+	}
+	p.started, err = strconv.ParseInt(fields[19], 10, 64)
+	if err != nil {
+		return p, err
+	}
+	p.exe, err = os.Readlink(filepath.Join(dir, "exe"))
+	if err != nil {
+		return p, err
+	}
+	p.cwd, _ = os.Readlink(filepath.Join(dir, "cwd"))
+	b, err = os.ReadFile(filepath.Join(dir, "cmdline"))
+	if err != nil {
+		return p, err
+	}
+	p.args = strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00")[1:]
+	return p, nil
+}
+
+func listCoreProcesses(name string) ([]coreProcess, error) {
+	dirs, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil, err
+	}
+	var ps []coreProcess
+	for _, d := range dirs {
+		pid, err := strconv.Atoi(d.Name())
+		if err != nil || pid <= 1 || pid == os.Getpid() {
+			continue
+		}
+		p, err := readCore(pid)
+		if err != nil {
+			if b, e := os.ReadFile(filepath.Join("/proc", d.Name(), "comm")); e == nil && strings.TrimSpace(string(b)) == name && !os.IsNotExist(err) {
+				return nil, err
+			}
+			continue
+		}
+		if filepath.Base(p.exe) == name {
+			ps = append(ps, p)
 		}
 	}
-	if len(pids) == 0 {
-		return
+	return ps, nil
+}
+
+func stopCore(p coreProcess) error {
+	proc, err := os.FindProcess(p.pid)
+	if err != nil {
+		return err
 	}
-	for i := 0; i < 10; i++ {
-		time.Sleep(100 * time.Millisecond)
-		if !isProcessRunning(binName) {
-			return
+	defer proc.Release()
+	for i := 0; i <= 25; i++ {
+		now, err := readCore(p.pid)
+		if err == nil && now.started != p.started {
+			if i == 0 {
+				return syscall.ESRCH
+			}
+			return nil
 		}
-	}
-	if remain, ok2 := findMatchingPIDs(binName); ok2 {
-		for _, pid := range remain {
-			if proc, err := os.FindProcess(pid); err == nil {
-				_ = proc.Signal(syscall.SIGKILL)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if p.exe != now.exe || strings.Join(now.args, "\x00") != strings.Join(p.args, "\x00") {
+			return syscall.EPERM
+		}
+		if i == 0 || i == 15 {
+			sig := syscall.SIGTERM
+			if i == 15 {
+				sig = syscall.SIGKILL
+			}
+			if err = proc.Signal(sig); err != nil && err != os.ErrProcessDone {
+				return err
 			}
 		}
-		time.Sleep(150 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond)
 	}
+	return syscall.ETIMEDOUT
 }
 
 func detectPlatformLabel(hasBox4 bool) string {

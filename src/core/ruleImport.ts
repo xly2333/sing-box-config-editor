@@ -280,7 +280,7 @@ export function evaluatePolicyMatrix(
 
   const pickDns = (target: string, qType: 'A' | 'AAAA') => {
     const res = simulateDomainMatch(cfg, { domain: target, clashMode: 'Rule', queryType: qType, ipVersion: qType === 'AAAA' ? 6 : 4, localRules });
-    const hit = res.dnsTrace.find((s) => s.matched);
+    const hit = res.dnsTrace.filter((s) => s.matched).at(-1);
     return hit ? hit.result.replace('server → ', '') : '-';
   };
 

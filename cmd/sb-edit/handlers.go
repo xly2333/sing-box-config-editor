@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -56,15 +60,73 @@ func (a *appState) handleAPI(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, 403, map[string]any{"error": "Forbidden cross-origin or untrusted Host request"})
 		return
 	}
+	var expected *string
+	var scope struct {
+		Expected json.RawMessage `json:"expectedWorkDir"`
+	}
+	if r.Method == http.MethodPost {
+		b, err := requestBytes(r)
+		if err == nil {
+			if bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
+				sendJSON(w, 400, map[string]any{"error": "请求内容必须为 JSON 对象"})
+				return
+			}
+			err = json.Unmarshal(b, &scope)
+		}
+		if err != nil {
+			apiError(w, 400, err)
+			return
+		}
+		if scope.Expected != nil {
+			var dir string
+			if err := json.Unmarshal(scope.Expected, &dir); err != nil {
+				apiError(w, 400, err)
+				return
+			}
+			expected = &dir
+		}
+		r.Body = &jsonPayload{io.NopCloser(bytes.NewReader(b)), b}
+		if r.URL.Path != "/api/sub/fetch" && r.URL.Path != "/api/core/check" {
+			a.serialAPI(w, r, expected)
+			return
+		}
+	}
+	a.dispatchAPI(w, r, expected)
+}
+
+// Serialize workspace changes, config writes and process transitions together.
+// Subscription I/O runs outside this lock and rechecks the workspace at commit.
+func (a *appState) serialAPI(w http.ResponseWriter, r *http.Request, expected *string) {
+	a.svcMu.Lock()
+	defer a.svcMu.Unlock()
+	a.dispatchAPI(w, r, expected)
+}
+
+func samePath(x, y string) bool {
+	if x == "" || y == "" {
+		return false
+	}
+	x, e1 := filepath.Abs(x)
+	y, e2 := filepath.Abs(y)
+	return e1 == nil && e2 == nil && (x == y || runtime.GOOS == "windows" && strings.EqualFold(x, y))
+}
+
+func (a *appState) dispatchAPI(w http.ResponseWriter, r *http.Request, expected *string) {
 	p, wd := r.URL.Path, a.getWorkDir()
+	dirs := r.Header.Values("X-SB-WorkDir")
+	if expected != nil {
+		dirs = append(dirs, *expected)
+	}
+	for _, v := range dirs {
+		if !samePath(wd, strings.TrimSpace(v)) {
+			sendJSON(w, 409, map[string]any{"ok": false, "error": "workDir mismatch"})
+			return
+		}
+	}
 	switch {
 	case p == "/api/env" && r.Method == http.MethodGet:
 		b4 := detectBox4(wd, a.explicitBoxRoot)
 		bin := findSingBoxBin(wd, a.explicitBoxRoot)
-		bn := "sing-box"
-		if b4 != nil && b4.BinName != "" {
-			bn = b4.BinName
-		}
 		var binPtr, verPtr *string
 		if bin != "" {
 			binPtr = &bin
@@ -78,7 +140,7 @@ func (a *appState) handleAPI(w http.ResponseWriter, r *http.Request) {
 			"adapter": "http", "backend": "sb-edit-go", "version": appVersion,
 			"platform": detectPlatformLabel(b4 != nil), "workDir": wd,
 			"configFiles": listWorkspaceConfigFiles(wd),
-			"binPath": binPtr, "coreVersion": verPtr, "running": isProcessRunning(bn),
+			"binPath":     binPtr, "coreVersion": verPtr, "running": workspaceRunning(wd, a.explicitBoxRoot),
 			"hasStartVbs": hs == nil, "hasStopVbs": hp == nil, "box4": b4,
 		})
 	case p == "/api/env/workdir" && r.Method == http.MethodPost:
@@ -86,7 +148,7 @@ func (a *appState) handleAPI(w http.ResponseWriter, r *http.Request) {
 			WorkDir string `json:"workDir"`
 		}
 		if err := readJSONBody(r, &body); err != nil {
-			sendJSON(w, 400, map[string]any{"error": err.Error()})
+			apiError(w, 400, err)
 			return
 		}
 		rawDir := strings.TrimSpace(body.WorkDir)
@@ -124,14 +186,9 @@ func (a *appState) handleAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		full := filepath.Join(wd, ".editor-backups", nm)
-		fi, err := os.Stat(full)
-		if err != nil || fi.IsDir() {
-			sendJSON(w, 404, map[string]any{"error": "备份不存在"})
-			return
-		}
-		b, err := os.ReadFile(full)
+		b, err := readLimited(full)
 		if err != nil {
-			sendJSON(w, 404, map[string]any{"error": "备份不存在"})
+			fileError(w, err)
 			return
 		}
 		sendJSON(w, 200, map[string]any{"name": nm, "content": string(b)})
@@ -140,7 +197,11 @@ func (a *appState) handleAPI(w http.ResponseWriter, r *http.Request) {
 			Content string `json:"content"`
 		}
 		if err := readJSONBody(r, &body); err != nil {
-			sendJSON(w, 400, map[string]any{"error": err.Error()})
+			apiError(w, 400, err)
+			return
+		}
+		if strings.TrimSpace(body.Content) == "" {
+			sendJSON(w, 400, map[string]any{"error": "content 不能为空"})
 			return
 		}
 		sendJSON(w, 200, runSingBoxCheck(wd, a.explicitBoxRoot, body.Content))
@@ -150,25 +211,33 @@ func (a *appState) handleAPI(w http.ResponseWriter, r *http.Request) {
 			ConfigFile string `json:"configFile"`
 		}
 		if err := readJSONBody(r, &body); err != nil {
-			sendJSON(w, 400, map[string]any{"error": err.Error()})
+			apiError(w, 400, err)
 			return
 		}
-		if body.Action == "" {
+		switch body.Action {
+		case "":
 			body.Action = "status"
+		case "start", "stop", "restart", "status", "recover", "emergency-recover":
+		default:
+			sendJSON(w, 400, map[string]any{"error": "不支持的服务操作", "message": "不支持的服务操作"})
+			return
 		}
-		a.svcMu.Lock()
 		res := controlService(wd, a.explicitBoxRoot, body.Action, body.ConfigFile)
-		a.svcMu.Unlock()
 		sendJSON(w, 200, res)
 	case p == "/api/logs" && r.Method == http.MethodGet:
 		a.handleLogs(w, r, wd)
 	case p == "/api/sub/fetch" && r.Method == http.MethodPost:
 		a.handleSubFetch(w, r, wd)
-	case strings.HasPrefix(p, "/api/profiles"):
+	case p == "/api/profiles" || strings.HasPrefix(p, "/api/profiles/"):
 		a.handleProfiles(w, r, wd)
 	case p == "/api/box4/extra" || p == "/api/box4/fix-cgnat" || p == "/api/box4/update":
 		a.handleBox4Extra(w, r, wd)
 	default:
-		sendJSON(w, 404, map[string]any{"error": "API endpoint not found"})
+		switch p {
+		case "/api/env", "/api/env/workdir", "/api/fs/configs", "/api/fs/list", "/api/fs/read", "/api/fs/write", "/api/backups", "/api/backups/read", "/api/core/check", "/api/service", "/api/logs", "/api/sub/fetch":
+			sendJSON(w, 405, map[string]any{"ok": false, "error": "Method not allowed"})
+		default:
+			sendJSON(w, 404, map[string]any{"ok": false, "error": "API endpoint not found"})
+		}
 	}
 }

@@ -102,6 +102,35 @@ export interface Box4ExtraInfo {
   proxyAppsList?: string;
 }
 
+export interface WriteOptions {
+  backup?: boolean;
+  checkBeforeWrite?: boolean;
+  expectedWorkDir?: string;
+}
+
+export interface ActivateOptions {
+  forceSkipCheck?: boolean;
+  expectedWorkDir?: string;
+}
+
+export interface ActivateResult {
+  ok: boolean;
+  name?: string;
+  content?: string;
+  check?: CheckResult;
+  skipped?: boolean;
+  needsConfirm?: boolean;
+  error?: string;
+}
+
+export interface SubscriptionOptions {
+  url: string;
+  savePath?: string;
+  tag?: string;
+  proxyUrl?: string;
+  expectedWorkDir?: string;
+}
+
 export interface PlatformBridge {
   kind: AdapterKind;
   getEnv(): Promise<EnvInfo>;
@@ -109,22 +138,22 @@ export interface PlatformBridge {
   listDir(rel?: string): Promise<DirEntry[]>;
   listConfigFiles?(): Promise<string[]>;
   readFile(rel: string): Promise<{ content: string; bytes: number; mtime: number }>;
-  writeFile(rel: string, content: string, opts?: { backup?: boolean; checkBeforeWrite?: boolean }): Promise<WriteResult>;
+  writeFile(rel: string, content: string, opts?: WriteOptions): Promise<WriteResult>;
   checkConfig(content: string): Promise<CheckResult>;
   listBackups(): Promise<BackupEntry[]>;
   readBackup(name: string): Promise<string>;
   controlService(action: ServiceAction, configFile?: string): Promise<ServiceResult>;
   readLogs(rel?: string, tail?: number): Promise<LogResult>;
-  fetchSubscription?(opts: { url: string; savePath?: string; tag?: string; proxyUrl?: string }): Promise<SubFetchResult>;
+  fetchSubscription?(opts: SubscriptionOptions): Promise<SubFetchResult>;
   listProfiles?(): Promise<ProfileEntry[]>;
   saveProfile?(name: string, content: string): Promise<{ ok: boolean; name: string }>;
-  activateProfile?(name: string, targetConfig?: string): Promise<{ ok: boolean; name?: string; content?: string; check?: CheckResult; error?: string }>;
+  activateProfile?(name: string, targetConfig?: string, opts?: ActivateOptions): Promise<ActivateResult>;
   deleteProfile?(name: string): Promise<{ ok: boolean }>;
   renameProfile?(from: string, to: string): Promise<{ ok: boolean; name: string }>;
   getBox4Extra?(): Promise<Box4ExtraInfo>;
   fixBox4Cgnat?(): Promise<{ ok: boolean; message?: string; error?: string }>;
   updateBox4Settings?(patch: Record<string, string | number | boolean>): Promise<{ ok: boolean; message?: string; error?: string }>;
-  importWorkspaceBundle?(files: Record<string, string>, box4?: Box4ConfigInfo | null): void;
+  importWorkspaceBundle?(files: Record<string, string>, box4?: Box4ConfigInfo | null, primaryConfig?: string): void;
   toast?(msg: string): void;
 }
 
@@ -184,7 +213,17 @@ export interface ProviderNode {
   raw: Record<string, unknown>;
 }
 
+export interface CompanionFileStatus {
+  relPath: string;
+  status: 'ok' | 'missing' | 'read_error' | 'parse_error';
+  error?: string;
+}
+
 export interface ParsedProviderFile {
+  raw?: string;
+  relPath?: string;
+  loadError?: string;
+  notFound?: boolean;
   meta: SubscriptionMeta | null;
   nodes: ProviderNode[];
   parseError?: string;

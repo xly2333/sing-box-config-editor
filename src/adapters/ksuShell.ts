@@ -1,4 +1,5 @@
-import { CGNAT8_RE } from './bridge';
+export const CGNAT8_RE = /(^|[\s"'=(])100\.0\.0\.0\/8(?=$|[\s"')])/;
+export const bypassKeys = ['BYPASS_IPv4_LIST', 'BYPASS_IPV4', 'intranet'];
 
 declare global {
   interface Window {
@@ -75,48 +76,66 @@ export function base64ToUtf8(b64: string): string {
   return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
 }
 
-export function parseShellKeyValues(text: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim().replace(/^export\s+/, '');
-    if (!line || line.startsWith('#')) continue;
-    const m = /^([A-Za-z0-9_]+)\s*=\s*(.*)$/.exec(line);
-    if (!m) continue;
-    let val = m[2].trim();
-    if (val.startsWith('"') || val.startsWith("'")) {
-      const q = val[0];
-      let endIdx = -1;
-      for (let i = 1; i < val.length; i++) {
-        if (val[i] === q && (q === "'" || val[i - 1] !== '\\')) {
-          endIdx = i;
-          break;
-        }
+// Read only simple assignments. Never evaluate shell syntax. Keep offsets so
+// comments and unrelated statements survive replacement of multi-line values.
+function assignments(text: string, strict = false) {
+  const re = /^[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)[ \t]*=[ \t]*/gm;
+  const result = [];
+  let m;
+  while ((m = re.exec(text))) {
+    const start = re.lastIndex, key = m[1];
+    let quote = '', depth = 0, i = start;
+    const array = text[start] === '(';
+    for (; i < text.length; i++) {
+      const c = text[i];
+      if (c === '\\' && quote !== "'") { i++; continue; }
+      if (quote) {
+        if (quote === c) quote = '';
+        continue;
       }
-      if (endIdx !== -1) val = val.slice(1, endIdx);
-      if (q === '"') val = val.replace(/\\"/g, '"').replace(/\\\\/g, '\\');
-    } else {
-      const hashIdx = val.indexOf('#');
-      if (hashIdx !== -1) val = val.slice(0, hashIdx).trim();
+      if (c === '"' || c === "'") quote = c;
+      else if (c === '#' && (i === start || /\s/.test(text[i - 1]))) {
+        if (!depth) break;
+        const nl = text.indexOf('\n', i);
+        if (nl < 0) { i = text.length; break; }
+        i = nl;
+      } else if (c === '(') depth++;
+      else if (c === ')' && depth) depth--;
+      else if (c === '\n' && !depth) break;
     }
-    const key = m[1];
-    out[key] = val;
-    const low = key.toLowerCase();
-    // Do not overwrite an existing exact-case key with a lowercased alias (e.g. PROXY_MODE vs proxy_mode)
-    if (!(low in out)) out[low] = val;
+    if (depth || quote || i > text.length) {
+      if (strict) throw new Error(`${key} 赋值未闭合，已取消修改`);
+      break;
+    }
+    const raw = text.slice(start, i).trimEnd();
+    const q = raw[0];
+    const quoted = (q === '"' || q === "'") && raw.endsWith(q);
+    const val = quoted ? raw.slice(1, -1) : raw;
+    result.push({ key, start, end: start + raw.length, raw, array,
+      value: quoted && q === '"' ? val.replace(/\\(["\\])/g, '$1') : val });
+    re.lastIndex = i;
   }
+  return result;
+}
+
+export function parseShellKeyValues(text: string): Record<string, string> {
+  const out: Record<string, string> = Object.create(null);
+  for (const { key, value } of assignments(text)) out[key] = value;
+  for (const [key, value] of Object.entries(out)) out[key.toLowerCase()] ??= value;
   return out;
 }
 
-const VALID_APP_LIST_RE = /^[a-zA-Z0-9._\-\s,]*$/;
+const VALID_APP_LIST_RE = /^[a-zA-Z0-9._: \t-]*$/;
 
 export function validateBox4Setting(key: string, val: string | number | boolean): string {
   if (key === 'PROXY_MODE') {
-    const n = Number(val);
-    if (![0, 1, 2, 3].includes(n)) throw new Error(`非法的 PROXY_MODE 值: ${val}`);
-    return String(n);
+    const mode = String(val).trim();
+    if (!/^[0-3]$/.test(mode)) throw new Error(`非法的 PROXY_MODE 值: ${val}`);
+    return mode;
   }
   if (key === 'PROXY_IPV6' || key === 'PERFORMANCE_MODE' || key === 'BLOCK_QUIC' || key === 'DNS_HIJACK_ENABLE' || key === 'APP_PROXY_ENABLE') {
-    const s = typeof val === 'boolean' ? (val ? '1' : '0') : String(val).trim();
+    const b = parseBool(String(val).trim());
+    const s = b === null ? '' : b ? '1' : '0';
     if (s !== '0' && s !== '1') throw new Error(`非法的开关值 ${key}=${val}`);
     return s;
   }
@@ -128,7 +147,7 @@ export function validateBox4Setting(key: string, val: string | number | boolean)
   if (key === 'BYPASS_APPS_LIST' || key === 'PROXY_APPS_LIST') {
     const s = String(val ?? '').trim();
     if (/[\r\n$`\\";|&<>]/.test(s) || !VALID_APP_LIST_RE.test(s)) {
-      throw new Error(`${key} 包含非法字符，仅允许包名与空格`);
+      throw new Error(`${key} 仅允许包名、进程名以及空格或制表符`);
     }
     return `'${s}'`;
   }
@@ -137,31 +156,57 @@ export function validateBox4Setting(key: string, val: string | number | boolean)
 
 export function replaceShellKVLine(txt: string, key: string, val: string | number | boolean): string {
   const formatted = validateBox4Setting(key, val);
-  const re = new RegExp(`^(\\s*(?:export\\s+)?${key}\\s*=).*$`, 'm');
-  if (re.test(txt)) return txt.replace(re, (_m, p1) => `${p1}${formatted}`);
-  return txt.replace(/\s*$/, '') + `\n${key}=${formatted}\n`;
+  const hit = assignments(txt, true).reverse().find(a => a.key === key);
+  if (hit && /[;|&`]|\$\(|\\\n/.test(hit.raw)) throw new Error(`${key} 含复杂表达式，无法安全替换`);
+  const next = hit ? txt.slice(0, hit.start) + formatted + txt.slice(hit.end)
+    : txt.trimEnd() + `\n${key}=${formatted}\n`;
+  if (parseShellKeyValues(next)[key] !== formatted.replace(/^['"]|['"]$/g, '')) {
+    throw new Error(`${key} 回读校验失败`);
+  }
+  return next;
+}
+
+const splitRange = '100.0.0.0/10 100.128.0.0/9';
+
+export function splitCgnat(value: string) {
+  return value.replace(new RegExp(CGNAT8_RE.source, 'g'), (_, left) => left + splitRange);
+}
+
+function rangeValues(text: string, strict = false) {
+  return assignments(text, strict).filter(a => bypassKeys.includes(a.key));
+}
+
+function withoutComments(value: string) {
+  return value.replace(/(^|\s)#[^\n]*/g, '$1');
+}
+
+export function bypassRanges(text: string) {
+  return rangeValues(text).map(a => a.array ? withoutComments(a.raw) : a.value).join(' ');
 }
 
 export function rewriteBox4CgnatText(txt: string): string {
-  const lines = txt.replace(/\r\n/g, '\n').split('\n');
-  let inIntranet = false;
-  return lines.map((line) => {
-    const trim = line.trim();
-    if (trim.startsWith('#')) return line;
-    if (/^\s*(?:export\s+)?intranet=\(/.test(line)) inIntranet = true;
-    const shouldTouch = inIntranet || /^\s*(?:export\s+)?(?:BYPASS_IPv4_LIST|BYPASS_IPV4)\s*=/.test(line);
-    let out = line;
-    if (shouldTouch && CGNAT8_RE.test(line)) {
-      out = line.replace(CGNAT8_RE, (_m, p1, p2) => {
-        if (inIntranet && (p1 === '"' || p1 === "'") && p2 === p1) {
-          return `${p1}100.0.0.0/10${p2} ${p1}100.128.0.0/9${p2}`;
-        }
-        return `${p1}100.0.0.0/10 100.128.0.0/9${p2}`;
-      });
+  let next = txt;
+  for (const a of rangeValues(txt, true).reverse()) {
+    if (!CGNAT8_RE.test(a.raw)) continue;
+    let value: string;
+    if (a.array) {
+      value = a.raw.replace(/(^|\s)#[^\n]*|(["'])100\.0\.0\.0\/8\2|100\.0\.0\.0\/8/g,
+        (token, comment, quote, index, input) => {
+          if (comment !== undefined) return token;
+          if (quote) return `${quote}100.0.0.0/10${quote} ${quote}100.128.0.0/9${quote}`;
+          return /[\s(]/.test(input[index - 1]) && /[\s)]/.test(input[index + token.length]) ? splitRange : token;
+        });
+    } else {
+      value = splitCgnat(a.raw);
+      if (!/^['"]/.test(a.raw)) {
+        if (!/^[0-9./\s]+$/.test(a.raw)) throw new Error('无法安全拆分复杂旁路网段');
+        value = `"${value}"`;
+      }
     }
-    if (inIntranet && line.includes(')')) inIntranet = false;
-    return out;
-  }).join('\n');
+    next = next.slice(0, a.start) + value + next.slice(a.end);
+  }
+  if (CGNAT8_RE.test(bypassRanges(next))) throw new Error('拆分后仍存在 100.0.0.0/8，已取消写入');
+  return next;
 }
 
 export function parseNum(v?: string): number | null {
@@ -172,7 +217,7 @@ export function parseNum(v?: string): number | null {
 
 export function parseBool(v?: string): boolean | null {
   if (!v) return null;
-  const low = v.toLowerCase();
+  const low = v.trim().toLowerCase();
   if (low === 'true' || low === '1' || low === 'enable' || low === 'yes') return true;
   if (low === 'false' || low === '0' || low === 'disable' || low === 'no') return false;
   return null;
@@ -182,8 +227,30 @@ export function cleanProfileName(s: string): string {
   return String(s || '').trim().replace(/[/\\]/g, '_').replace(/\.\./g, '').replace(/\.json$/i, '').trim();
 }
 
+let backupSeq = 0;
 export function timestamp(): string {
   const d = new Date();
   const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}${String(d.getMilliseconds()).padStart(3, '0')}-${++backupSeq}`;
+}
+
+
+export async function backupFile(abs: string, dir: string, label: string, required = false): Promise<string | null> {
+  const name = `${label.replace(/[\\/]/g, '_')}.${timestamp()}.bak`;
+  const dest = sq(`${dir}/${name}`);
+  const src = sq(abs);
+  const r = await ksuExec(
+    `if [ ! -f ${src} ]; then [ -e ${src} ] && exit 1; echo MISSING; exit 0; fi; ` +
+    `[ ! -L ${sq(dir)} ] && ` +
+    `mkdir -p ${sq(dir)} && (set -C; : > ${dest}) && cp ${src} ${dest}`
+  );
+  if (r.errno === 0 && r.stdout.trim() === 'MISSING') {
+    if (required) throw new Error('源文件已消失，已取消写入');
+    return null;
+  }
+  if (r.errno !== 0) throw new Error(`备份失败，已取消写入（${r.errno}）${r.stderr}`);
+  // Retention is best-effort and must never hide the copy's exit status.
+  await ksuExec(`ls -1t ${sq(dir)} | tail -n +31 | while IFS= read -r f; do case "$f" in *.bak) rm -f ${sq(dir)}/"$f";; esac; done`)
+    .catch(() => {});
+  return name;
 }

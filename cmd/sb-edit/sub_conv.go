@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -34,128 +33,158 @@ func parseUserinfoHeader(h string) map[string]int64 {
 
 func dedupOutboundTags(obs []map[string]any) []map[string]any {
 	used := map[string]bool{}
+	next := map[string]int{}
 	for _, ob := range obs {
-		base, _ := ob["tag"].(string)
-		base = strings.TrimSpace(base)
-		if base == "" {
-			base = "node"
+		tag, _ := ob["tag"].(string)
+		typ, _ := ob["type"].(string)
+		base := firstNonEmpty(strings.TrimSpace(tag), typ, "node")
+		name := base
+		for n := max(2, next[base]); used[name]; n++ {
+			name = fmt.Sprintf("%s #%d", base, n)
+			next[base] = n + 1
 		}
-		cand := base
-		for n := 2; used[cand]; n++ {
-			cand = fmt.Sprintf("%s #%d", base, n)
-		}
-		used[cand] = true
-		ob["tag"] = cand
+		used[name] = true
+		ob["tag"] = name
 	}
 	return obs
 }
 
-func filterProxyNodes(obs []map[string]any) []map[string]any {
-	var out []map[string]any
-	for _, o := range obs {
-		t, _ := o["type"].(string)
-		if proxyOutboundTypes[strings.ToLower(t)] {
-			out = append(out, o)
-		}
-	}
-	return out
+type conversion struct {
+	format, reason string
+	nodes          []map[string]any
+	failed         int
 }
 
-func convertSubBody(rawText string) (string, []map[string]any) {
-	tr := strings.TrimSpace(strings.TrimPrefix(rawText, "\uFEFF"))
-	lines := strings.Split(strings.ReplaceAll(tr, "\r\n", "\n"), "\n")
-	i := 0
-	for i < len(lines) {
-		lt := strings.TrimSpace(lines[i])
-		if lt == "" || strings.HasPrefix(lt, "#") || strings.HasPrefix(lt, "//") {
-			i++
-			continue
-		}
-		break
+func (c *conversion) add(node map[string]any, reason string) {
+	if node != nil {
+		c.nodes = append(c.nodes, node)
+		return
 	}
-	nc := strings.TrimSpace(strings.Join(lines[i:], "\n"))
-	if strings.HasPrefix(nc, "{") || strings.HasPrefix(nc, "[") {
-		cleanJSON := stripJSONCComments(nc)
-		if strings.HasPrefix(nc, "{") {
-			var rawObj map[string]any
-			if json.Unmarshal([]byte(cleanJSON), &rawObj) == nil {
-				if srvs, ok := rawObj["servers"].([]any); ok && len(srvs) > 0 {
-					var sip []map[string]any
-					for _, it := range srvs {
-						m, _ := it.(map[string]any)
-						srv, _ := m["server"].(string)
-						portF, _ := m["server_port"].(float64)
-						mth, _ := m["method"].(string)
-						pw, _ := m["password"].(string)
-						rem, _ := m["remarks"].(string)
-						if srv != "" && int(portF) > 0 && mth != "" {
-							ob := map[string]any{"type": "shadowsocks", "tag": firstNonEmpty(rem, "ss-"+srv), "server": srv, "server_port": int(portF), "method": mth, "password": pw}
-							if pl, _ := m["plugin"].(string); pl != "" {
-								if pl == "simple-obfs" {
-									pl = "obfs-local"
-								}
-								ob["plugin"] = pl
-								if po, _ := m["plugin_opts"].(string); po != "" {
-									ob["plugin_opts"] = po
-								}
-							}
-							sip = append(sip, ob)
-						}
+	c.failed++
+	if c.reason == "" {
+		c.reason = fmt.Sprintf("第 %d 项转换失败，%s，未覆盖原快照", len(c.nodes)+c.failed, reason)
+	}
+}
+
+func convertSubBody(raw string) (string, []map[string]any) {
+	c := convertSubscription(raw, true)
+	if c.failed > 0 {
+		return c.format, nil
+	}
+	return c.format, c.nodes
+}
+
+func stripSubHeader(s string) string {
+	s = strings.TrimSpace(strings.TrimPrefix(s, "\uFEFF"))
+	for len(s) > 0 {
+		line, rest, _ := strings.Cut(s, "\n")
+		low := strings.ToLower(line)
+		if !strings.HasPrefix(line, "#") && !strings.HasPrefix(line, "//") && !strings.HasPrefix(low, "subscription-userinfo:") && !strings.HasPrefix(low, "profile-title:") && !strings.HasPrefix(low, "profile-update-interval:") {
+			break
+		}
+		s = strings.TrimSpace(rest)
+	}
+	return s
+}
+
+func convertSubscription(raw string, decode bool) (c conversion) {
+	text := stripSubHeader(raw)
+	c.format = "unknown"
+	defer func() { c.nodes = dedupOutboundTags(c.nodes) }()
+	if strings.HasPrefix(text, "{") || strings.HasPrefix(text, "[") || strings.HasPrefix(text, "/*") {
+		var obj any
+		if err := decodeJSONC([]byte(text), &obj); err != nil {
+			c.add(nil, "JSONC 格式无效")
+			return
+		}
+		doc, _ := obj.(map[string]any)
+		if servers, ok := doc["servers"].([]any); ok {
+			c.format = "sip008-json"
+			for _, raw := range servers {
+				m, _ := raw.(map[string]any)
+				srv, method := strField(m, "server"), strField(m, "method")
+				port := parsePort(m["server_port"])
+				if srv == "" || method == "" || port == 0 {
+					c.add(nil, "SIP008 地址、端口或加密方式无效")
+					continue
+				}
+				node := map[string]any{"type": "shadowsocks", "tag": firstNonEmpty(strField(m, "remarks"), "ss-"+srv), "server": srv, "server_port": port, "method": method, "password": strField(m, "password")}
+				if p := strField(m, "plugin"); p != "" {
+					if p == "simple-obfs" {
+						p = "obfs-local"
 					}
-					if len(sip) > 0 {
-						return "sip008-json", dedupOutboundTags(sip)
+					node["plugin"] = p
+					if opts := strField(m, "plugin_opts"); opts != "" {
+						node["plugin_opts"] = opts
 					}
 				}
-				if xr := parseXrayJSONOutbounds(rawObj); len(xr) > 0 {
-					return "xray-json", dedupOutboundTags(xr)
+				c.add(node, "")
+			}
+			return
+		}
+		items, ok := obj.([]any)
+		if !ok {
+			items, _ = doc["outbounds"].([]any)
+		}
+		for _, raw := range items {
+			m, _ := raw.(map[string]any)
+			if strField(m, "protocol") != "" {
+				c.format = "xray-json"
+				parseXrayJSONOutbounds(items, &c)
+				return
+			}
+		}
+		c.format = "sing-box-json"
+		for _, raw := range items {
+			m, _ := raw.(map[string]any)
+			typ := strings.ToLower(strField(m, "type"))
+			switch typ {
+			case "selector", "urltest", "direct", "block", "dns":
+				continue
+			}
+			if !proxyOutboundTypes[typ] {
+				c.add(nil, "不支持的出站类型")
+				continue
+			}
+			if v, ok := m["server_port"]; ok {
+				port := parsePort(v)
+				if port == 0 {
+					c.add(nil, "出站端口无效")
+					continue
 				}
+				m["server_port"] = port
 			}
-			var obj struct {
-				Outbounds []map[string]any `json:"outbounds"`
+			c.add(m, "")
+		}
+		return
+	}
+	if clashHeader.MatchString(text) {
+		c.format = "clash-yaml"
+		parseClashYAMLProxies(text, &c)
+		return
+	}
+	if strings.Contains(text, "://") {
+		c.format = "share-links"
+		for _, line := range strings.Split(text, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
+				continue
 			}
-			if json.Unmarshal([]byte(cleanJSON), &obj) == nil && len(obj.Outbounds) > 0 {
-				nodes := filterProxyNodes(obj.Outbounds)
-				if len(nodes) > 0 {
-					return "sing-box-json", dedupOutboundTags(nodes)
+			c.add(parseShareURI(line), "链接无效或传输不受支持（含 XHTTP / SplitHTTP）")
+		}
+		return
+	}
+	if decode {
+		if data, err := decodeB64Loose(text); err == nil && len(data) > 0 {
+			inner := convertSubscription(string(data), false)
+			if inner.format != "unknown" {
+				if inner.format == "share-links" {
+					inner.format = "links"
 				}
+				inner.format = "base64-" + inner.format
 			}
-		} else {
-			var arr []map[string]any
-			if json.Unmarshal([]byte(cleanJSON), &arr) == nil && len(arr) > 0 {
-				nodes := filterProxyNodes(arr)
-				if len(nodes) > 0 {
-					return "sing-box-array", dedupOutboundTags(nodes)
-				}
-			}
+			return inner
 		}
 	}
-	if strings.Contains(tr, "proxies:") {
-		if obs := parseClashYAMLProxies(tr); len(obs) > 0 {
-			return "clash-yaml", dedupOutboundTags(obs)
-		}
-	}
-	parseL := func(s string) []map[string]any {
-		var obs []map[string]any
-		for _, l := range strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n") {
-			if ob := parseShareURI(l); ob != nil {
-				obs = append(obs, ob)
-			}
-		}
-		return obs
-	}
-	if obs := parseL(tr); len(obs) > 0 {
-		return "share-links", dedupOutboundTags(obs)
-	}
-	if dec, err := decodeB64Loose(tr); err == nil {
-		decStr := strings.TrimPrefix(string(dec), "\uFEFF")
-		if strings.Contains(decStr, "proxies:") {
-			if obs := parseClashYAMLProxies(decStr); len(obs) > 0 {
-				return "base64-clash-yaml", dedupOutboundTags(obs)
-			}
-		}
-		if obs := parseL(decStr); len(obs) > 0 {
-			return "base64-links", dedupOutboundTags(obs)
-		}
-	}
-	return "unknown", nil
+	return
 }

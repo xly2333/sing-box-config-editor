@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,6 +25,23 @@ type serviceResult struct {
 	Message string `json:"message"`
 }
 
+const commandOutputLimit = 256 << 10
+
+type commandOutput struct {
+	buf       bytes.Buffer
+	truncated bool
+}
+
+func (o *commandOutput) Write(b []byte) (int, error) {
+	n := len(b)
+	if left := commandOutputLimit - o.buf.Len(); n > left {
+		o.truncated = true
+		b = b[:left]
+	}
+	_, _ = o.buf.Write(b)
+	return n, nil
+}
+
 func runCmdTimeout(timeout time.Duration, dir, name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -31,11 +50,24 @@ func runCmdTimeout(timeout time.Duration, dir, name string, args ...string) (str
 		cmd.Dir = dir
 	}
 	hideWindow(cmd)
-	var buf bytes.Buffer
+	cmd.WaitDelay = 2 * time.Second
+	var buf commandOutput
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf
 	err := cmd.Run()
-	return strings.TrimSpace(buf.String()), err
+	out := strings.TrimSpace(buf.buf.String())
+	if buf.truncated {
+		out += "\n[输出超过 256 KiB，已截断]"
+	}
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = fmt.Errorf("子进程退出后输出管道仍未关闭（等待 2 秒）: %w", err)
+	} else if ctx.Err() != nil && err != nil {
+		err = fmt.Errorf("命令超时: %w", ctx.Err())
+	}
+	if err != nil && (errors.Is(err, exec.ErrWaitDelay) || ctx.Err() != nil) {
+		out = strings.TrimSpace(out + "\n" + err.Error())
+	}
+	return out, err
 }
 
 func findSingBoxBin(workDir, explicitBoxRoot string) string {
@@ -113,7 +145,9 @@ func runSingBoxCheck(workDir, explicitBoxRoot, content string) checkResult {
 		_ = f.Close()
 		return checkResult{OK: false, Output: "写入临时预检文件失败: " + err.Error()}
 	}
-	_ = f.Close()
+	if err := f.Close(); err != nil {
+		return checkResult{Output: err.Error()}
+	}
 
 	out, err := runCmdTimeout(15*time.Second, workDir, bin, "check", "-D", workDir, "-c", tmpPath, "--disable-color")
 	if err != nil {
@@ -137,13 +171,13 @@ func checkDiskConfigBeforeStart(workDir, explicitBoxRoot, configFile string) *ch
 	if err != nil {
 		return &checkResult{OK: false, Output: err.Error()}
 	}
-	b, err := os.ReadFile(cfgPath)
+	b, err := readLimited(cfgPath)
 	if err != nil {
-		return nil
+		return &checkResult{Output: "目标配置不可读: " + err.Error()}
+	}
+	if err := validateConfig(b); err != nil {
+		return &checkResult{Output: err.Error()}
 	}
 	r := runSingBoxCheck(workDir, explicitBoxRoot, string(b))
-	if r.Skipped {
-		return nil
-	}
 	return &r
 }

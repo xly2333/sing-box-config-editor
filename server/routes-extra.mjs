@@ -1,20 +1,24 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import {
-  atomicWrite, backupDir, cleanProfileName, isWindows, profilesDir,
-  pruneBackups, readTailLines, resolveSafeFilePath, uniqueBackupStamp
+  atomicWrite, backupDir, backupExisting, cleanProfileName, httpError, isWindows,
+  parseConfig, prepareWrite, profilesDir, pruneBackups, readTailLines, readText,
+  resolveSafeFilePath, writeWithBackup
 } from './fs-utils.mjs';
 import {
-  ALLOWED_BOX4_KEYS, CGNAT8_RE, formatValidatedBox4Value,
+  ALLOWED_BOX4_KEYS, CGNAT8_RE, flagValue, formatValidatedBox4Value, modeValue,
   locateBox4Cgnat, replaceShellKVLine, resolveBoxRoot, rewriteCgnatInBox4Text
 } from './box4.mjs';
-import { runSingBoxCheck } from './service.mjs';
+import { runSingBoxCheck, stopProxy } from './service.mjs';
 
-const execFileAsync = promisify(execFile);
+// 列表返回的名称即身份。只在创建新名称时剥掉一次可选扩展名。
+function profileName(input, creating = false) {
+  const name = typeof input === 'string' ? (creating ? cleanProfileName(input) : input.trim()) : '';
+  if (!name || /[/\\:\0]/.test(name) || name === '.' || name === '..') throw httpError(400, '方案名称为空或无效');
+  return name;
+}
 
-export async function handleProfilesRoute(req, res, pathname, workDir, boxRoot, readBody, sendJson) {
+export async function handleProfilesRoute(req, res, pathname, workDir, boxRoot, body, sendJson) {
   const pdir = profilesDir(workDir);
   if (pathname === '/api/profiles' && req.method === 'GET') {
     if (!fs.existsSync(pdir)) return sendJson(res, 200, { profiles: [] });
@@ -22,106 +26,133 @@ export async function handleProfilesRoute(req, res, pathname, workDir, boxRoot, 
     for (const fn of fs.readdirSync(pdir)) {
       if (!fn.endsWith('.json')) continue;
       try {
-        const st = fs.statSync(path.join(pdir, fn));
-        if (!st.isDirectory()) profiles.push({ name: fn.slice(0, -5), bytes: st.size, mtime: Math.trunc(st.mtimeMs) });
+        const st = fs.lstatSync(path.join(pdir, fn));
+        if (st.isFile()) profiles.push({ name: fn.slice(0, -5), bytes: st.size, mtime: Math.trunc(st.mtimeMs) });
       } catch { /* ignore */ }
     }
     profiles.sort((a, b) => b.mtime - a.mtime);
     return sendJson(res, 200, { profiles });
   }
   if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed' });
-  const body = await readBody(req);
-  if (pathname === '/api/profiles/save') {
-    const nm = cleanProfileName(body.name ?? body.Name);
-    if (!nm) return sendJson(res, 400, { error: '方案名称不能为空' });
-    atomicWrite(path.join(pdir, `${nm}.json`), String(body.content ?? body.Content ?? ''));
-    return sendJson(res, 200, { ok: true, name: nm });
-  }
-  if (pathname === '/api/profiles/activate') {
-    const nm = cleanProfileName(body.name ?? body.Name);
-    const targetRel = String(body.targetConfig || 'config.json').trim() || 'config.json';
-    const fp = path.join(pdir, `${nm}.json`);
-    if (!nm || !fs.existsSync(fp)) return sendJson(res, 404, { error: '方案不存在' });
-    const cfgPath = resolveSafeFilePath(workDir, targetRel);
-    const content = fs.readFileSync(fp, 'utf8');
-    const chk = await runSingBoxCheck(workDir, boxRoot, content);
-    if (!chk.ok && !chk.skipped) return sendJson(res, 422, { ok: false, error: '该方案未通过 sing-box check', check: chk });
-    if (fs.existsSync(cfgPath)) {
-      const bdir = backupDir(workDir);
-      fs.mkdirSync(bdir, { recursive: true });
-      fs.copyFileSync(cfgPath, path.join(bdir, `${targetRel.replace(/[\\/]/g, '_')}.pre-profile-${uniqueBackupStamp()}.bak`));
-      pruneBackups(bdir, 30);
-    }
-    atomicWrite(cfgPath, content);
-    return sendJson(res, 200, { ok: true, name: nm, content, check: chk });
-  }
-  if (pathname === '/api/profiles/delete') {
-    const nm = cleanProfileName(body.name ?? body.Name);
-    const fp = path.join(pdir, `${nm}.json`);
-    if (!nm || !fs.existsSync(fp)) return sendJson(res, 404, { error: '方案不存在' });
-    fs.unlinkSync(fp);
-    return sendJson(res, 200, { ok: true });
-  }
-  if (pathname === '/api/profiles/rename') {
-    const f = cleanProfileName(body.from ?? body.From), t = cleanProfileName(body.to ?? body.To);
-    if (!f || !t) return sendJson(res, 400, { error: '名称不能为空' });
-    const src = path.join(pdir, `${f}.json`), dst = path.join(pdir, `${t}.json`);
-    if (!fs.existsSync(src)) return sendJson(res, 404, { error: '原方案不存在' });
-    if (f !== t) {
-      if (fs.existsSync(dst)) return sendJson(res, 409, { error: `目标方案名已存在: ${t}` });
-      fs.renameSync(src, dst);
-    }
-    return sendJson(res, 200, { ok: true, name: t });
-  }
-  return sendJson(res, 404, { error: 'Profile endpoint not found' });
-}
-
-export async function handleBox4Route(req, res, pathname, workDir, explicitBoxRoot, enqueueMutation, readBody, sendJson) {
-  const isPost = pathname !== '/api/box4/extra';
-  if ((isPost && req.method !== 'POST') || (!isPost && req.method !== 'GET')) {
+  if (!['save', 'activate', 'delete', 'rename'].some(op => pathname === '/api/profiles/' + op)) {
     return sendJson(res, 405, { ok: false, error: 'Method not allowed' });
   }
-  const runBox4 = async () => {
-    const boxRoot = resolveBoxRoot(workDir, explicitBoxRoot);
-    const loc = locateBox4Cgnat(boxRoot);
-    if (!loc) {
-      return sendJson(res, 200, isPost ? { ok: false, available: false, error: '未找到 tproxy.conf 或 box.config' } : { available: false });
+  if (typeof body === 'function') body = await body(req);
+  const rename = pathname.endsWith('/rename'), save = pathname.endsWith('/save');
+  const input = rename ? body.from ?? body.From : body.name ?? body.Name;
+  const exact = typeof input === 'string' ? input.trim() : '';
+  const existing = save && /\.json$/i.test(exact) && !/[/\\:\0]/.test(exact) &&
+    fs.existsSync(resolveSafeFilePath(pdir, exact + '.json'));
+  const name = profileName(input, save && !existing);
+  const fp = resolveSafeFilePath(pdir, name + '.json');
+  if (save) {
+    const content = body.content ?? body.Content;
+    parseConfig(content);
+    const backupName = writeWithBackup(workDir, fp, content);
+    return sendJson(res, 200, { ok: true, name, backupName });
+  }
+  if (!fs.existsSync(fp)) return sendJson(res, 404, { ok: false, error: '方案不存在' });
+  if (pathname.endsWith('/activate')) {
+    const rel = String(body.targetConfig || 'config.json').trim() || 'config.json';
+    const target = resolveSafeFilePath(workDir, rel);
+    const content = readText(fp);
+    parseConfig(content);
+    const check = await runSingBoxCheck(workDir, boxRoot, content);
+    if (check.skipped && body.forceSkipCheck !== true) {
+      return sendJson(res, 409, {
+        ok: false, skipped: true, needsConfirm: true, rel, check, error: '未找到内核，需明确确认跳过预检才能激活方案'
+      });
     }
-    const hasIssue = CGNAT8_RE.test(loc.v4);
-    const baseName = path.basename(loc.fp);
-    if (pathname === '/api/box4/fix-cgnat') {
-      if (!hasIssue) return sendJson(res, 200, { ok: true, message: `${baseName} 已放行 Tailscale 网段，无需修改` });
-      fs.writeFileSync(`${loc.fp}.bak`, loc.txt, 'utf8');
-      atomicWrite(loc.fp, rewriteCgnatInBox4Text(loc.txt));
-      return sendJson(res, 200, { ok: true, message: `已修复 ${baseName}（拆分 100.0.0.0/8 放行 Tailscale 100.64.0.0/10）` });
+    if (!check.ok && !check.skipped) {
+      return sendJson(res, 422, { ok: false, rel, error: '该方案未通过 sing-box check', check });
     }
-    if (pathname === '/api/box4/update') {
-      const patch = await readBody(req);
-      const validated = {};
-      for (const [k, val] of Object.entries(patch || {})) {
-        if (ALLOWED_BOX4_KEYS.has(k)) validated[k] = formatValidatedBox4Value(k, val);
-      }
-      if (!isWindows() && validated.PROXY_MODE === '3' && loc.kv.PROXY_MODE !== '3') {
-        const tpScript = path.join(boxRoot, 'scripts', 'box.tproxy');
-        const shBin = fs.existsSync('/system/bin/sh') ? '/system/bin/sh' : 'sh';
-        if (fs.existsSync(tpScript)) await execFileAsync(shBin, [tpScript, 'stop'], { timeout: 15000 }).catch(() => {});
-      }
-      fs.writeFileSync(`${loc.fp}.bak`, loc.txt, 'utf8');
-      let next = loc.txt;
-      for (const [k, formatted] of Object.entries(validated)) next = replaceShellKVLine(next, k, formatted);
-      atomicWrite(loc.fp, next);
-      return sendJson(res, 200, { ok: true, message: `已更新 ${baseName} 设置` });
+    const backupName = writeWithBackup(workDir, target, content);
+    return sendJson(res, 200, { ok: true, name, content, check, backupName });
+  }
+  if (rename) {
+    const to = profileName(body.to ?? body.To, true);
+    const dst = resolveSafeFilePath(pdir, to + '.json');
+    if (name !== to) {
+      if (fs.existsSync(dst)) return sendJson(res, 409, { ok: false, error: '目标方案名已存在' });
+      fs.renameSync(fp, dst);
     }
-    const isTruthy = (v) => ['1', 'true'].includes(String(v || '').trim().toLowerCase());
+    return sendJson(res, 200, { ok: true, name: to });
+  }
+  fs.unlinkSync(fp);
+  return sendJson(res, 200, { ok: true });
+}
+
+async function commitBoxChanges(workDir, changes, cleanup) {
+  const prepared = [], committed = [], backups = new Set();
+  try {
+    for (const [file, data] of changes) {
+      if (data === file.txt) continue;
+      prepared.push({ file, write: prepareWrite(file.fp, data) });
+      backups.add(backupExisting(workDir, file.fp, 'box4_' + path.basename(file.fp)));
+    }
+    if (cleanup) await cleanup();
+    for (const { file, write } of prepared) {
+      write.commit();
+      committed.push(file);
+    }
+    if (committed.length) pruneBackups(backupDir(workDir), 30, backups);
+  } catch (err) {
+    for (const file of committed.reverse()) atomicWrite(file.fp, file.txt);
+    throw err;
+  } finally {
+    for (const { write } of prepared) write.discard();
+  }
+}
+
+export async function handleBox4Route(req, res, pathname, workDir, explicitBoxRoot, body, sendJson, legacySend) {
+  // 兼容原先传入 enqueueMutation、readBody、sendJson 的调用方。新入口已统一读取和排队。
+  if (legacySend) {
+    const enqueue = body, read = sendJson;
+    const dispatch = async () => handleBox4Route(req, res, pathname, workDir, explicitBoxRoot,
+      req.method === 'POST' ? await read(req) : {}, legacySend);
+    return req.method === 'POST' ? enqueue(dispatch) : dispatch();
+  }
+  const isPost = pathname !== '/api/box4/extra';
+  if (req.method !== (isPost ? 'POST' : 'GET')) return sendJson(res, 405, { ok: false, error: 'Method not allowed' });
+  const root = resolveBoxRoot(workDir, explicitBoxRoot);
+  const loc = locateBox4Cgnat(root);
+  if (!loc) {
+    return sendJson(res, 200, isPost ? { ok: false, available: false, error: '未找到 box4 配置' } : { available: false });
+  }
+  const { kv, origins, files } = loc;
+  const hasIssue = CGNAT8_RE.test(loc.v4);
+  if (!isPost) {
+    const ipv6 = flagValue(kv.PROXY_IPV6);
     return sendJson(res, 200, {
       available: true, tproxyConf: loc.fp, hasTailscaleCgnatIssue: hasIssue, bypassIpv4: loc.v4,
-      blockQuic: isTruthy(loc.kv.BLOCK_QUIC), perfMode: isTruthy(loc.kv.PERFORMANCE_MODE),
-      proxyMode: Number(loc.kv.PROXY_MODE) || 0, proxyIpv6: Number(loc.kv.PROXY_IPV6) || 0,
-      appProxyEnable: isTruthy(loc.kv.APP_PROXY_ENABLE), appProxyMode: loc.kv.APP_PROXY_MODE || 'blacklist',
-      bypassAppsList: loc.kv.BYPASS_APPS_LIST || '', proxyAppsList: loc.kv.PROXY_APPS_LIST || ''
+      blockQuic: flagValue(kv.BLOCK_QUIC) ?? undefined, perfMode: flagValue(kv.PERFORMANCE_MODE) ?? undefined,
+      proxyMode: modeValue(kv.PROXY_MODE) ?? undefined, proxyIpv6: ipv6 === null ? undefined : Number(ipv6),
+      appProxyEnable: flagValue(kv.APP_PROXY_ENABLE) ?? undefined, appProxyMode: kv.APP_PROXY_MODE || 'blacklist',
+      bypassAppsList: kv.BYPASS_APPS_LIST || '', proxyAppsList: kv.PROXY_APPS_LIST || ''
     });
-  };
-  return isPost ? await enqueueMutation(runBox4) : await runBox4();
+  }
+  const changes = new Map();
+  if (pathname.endsWith('/fix-cgnat')) {
+    if (!hasIssue) return sendJson(res, 200, { ok: true, message: '已放行 Tailscale 网段，无需修改' });
+    for (const file of files) if (CGNAT8_RE.test(file.v4)) changes.set(file, rewriteCgnatInBox4Text(file.txt));
+    await commitBoxChanges(workDir, changes);
+    if (CGNAT8_RE.test(locateBox4Cgnat(root).v4)) throw httpError(409, 'CGNAT 修复未生效');
+    return sendJson(res, 200, { ok: true, message: '已拆分 100.0.0.0/8 放行 Tailscale 100.64.0.0/10' });
+  }
+  let cleanup;
+  for (const [key, val] of Object.entries(body)) {
+    if (!ALLOWED_BOX4_KEYS.has(key)) continue;
+    const formatted = formatValidatedBox4Value(key, val);
+    const alias = { PROXY_IPV6: 'ipv6', APP_PROXY_MODE: 'proxy_mode' }[key];
+    const field = alias && !origins.has(key) && origins.has(alias) ? alias : key;
+    const file = origins.get(field) || files[0];
+    changes.set(file, replaceShellKVLine(changes.get(file) ?? file.txt, field, formatted));
+    if (!isWindows() && key === 'PROXY_MODE' && formatted === '3' && modeValue(kv.PROXY_MODE) !== 3) {
+      cleanup = () => stopProxy(root, true);
+    }
+  }
+  await commitBoxChanges(workDir, changes, cleanup);
+  return sendJson(res, 200, { ok: true, message: '已更新 box4 设置' });
 }
 
 export function handleLogsRoute(url, res, workDir, explicitBoxRoot, sendJson) {

@@ -1,267 +1,283 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 )
 
-var cgnat8Re = regexp.MustCompile(`(^|[\s"'=(])100\.0\.0\.0/8($|[\s"')])`)
-var cgnat8QuotedRe = regexp.MustCompile(`(["'])100\.0\.0\.0/8(["'])`)
-var intranetArrRe = regexp.MustCompile(`(?m)^\s*intranet=\(([^)]*)\)`)
 var safeAppListRe = regexp.MustCompile(`^[A-Za-z0-9._: \t-]*$`)
 
-var allowedBox4Keys = map[string]bool{
-	"PROXY_MODE":        true,
-	"PROXY_IPV6":        true,
-	"PERFORMANCE_MODE":  true,
-	"BLOCK_QUIC":        true,
-	"DNS_HIJACK_ENABLE": true,
-	"APP_PROXY_ENABLE":  true,
-	"APP_PROXY_MODE":    true,
-	"BYPASS_APPS_LIST":  true,
-	"PROXY_APPS_LIST":   true,
+func boxBool(s string) *bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "true", "1":
+		v := true
+		return &v
+	case "false", "0":
+		v := false
+		return &v
+	}
+	return nil
+}
+func boxMode(s string) *int {
+	s = strings.TrimSpace(s)
+	if len(s) != 1 || s[0] < '0' || s[0] > '3' {
+		return nil
+	}
+	return parseIntPtr(s)
 }
 
 func formatValidatedBox4Value(key string, val any) (string, error) {
+	s := strings.TrimSpace(fmt.Sprint(val))
 	switch key {
 	case "PROXY_MODE":
-		n, err := strconv.Atoi(strings.TrimSpace(fmt.Sprint(val)))
-		if err != nil || n < 0 || n > 3 {
-			return "", fmt.Errorf("invalid PROXY_MODE: %v", val)
+		if n := boxMode(s); n != nil {
+			return strconv.Itoa(*n), nil
 		}
-		return strconv.Itoa(n), nil
 	case "PROXY_IPV6", "PERFORMANCE_MODE", "BLOCK_QUIC", "DNS_HIJACK_ENABLE", "APP_PROXY_ENABLE":
-		switch v := val.(type) {
-		case bool:
-			if v {
+		if b := boxBool(s); b != nil {
+			if *b {
 				return "1", nil
 			}
 			return "0", nil
-		case float64:
-			if int(v) != 0 {
-				return "1", nil
-			}
-			return "0", nil
-		case int:
-			if v != 0 {
-				return "1", nil
-			}
-			return "0", nil
-		default:
-			s := strings.ToLower(strings.TrimSpace(fmt.Sprint(v)))
-			if s == "1" || s == "true" {
-				return "1", nil
-			}
-			if s == "0" || s == "false" {
-				return "0", nil
-			}
-			return "", fmt.Errorf("invalid boolean value for %s: %v", key, val)
 		}
 	case "APP_PROXY_MODE":
-		s := strings.ToLower(strings.TrimSpace(fmt.Sprint(val)))
-		if s != "blacklist" && s != "whitelist" {
-			return "", fmt.Errorf("invalid APP_PROXY_MODE: %q", s)
+		s = strings.ToLower(s)
+		if s == "blacklist" || s == "whitelist" {
+			return strconv.Quote(s), nil
 		}
-		return "\"" + s + "\"", nil
 	case "BYPASS_APPS_LIST", "PROXY_APPS_LIST":
-		s := strings.TrimSpace(fmt.Sprint(val))
-		if strings.ContainsAny(s, "\r\n") || !safeAppListRe.MatchString(s) {
-			return "", fmt.Errorf("invalid characters in %s (only package names and spaces allowed)", key)
+		if raw, ok := val.(string); ok && !strings.ContainsAny(raw, "\r\n") && safeAppListRe.MatchString(s) {
+			return `"` + s + `"`, nil
 		}
-		return "\"" + s + "\"", nil
 	}
-	return "", fmt.Errorf("disallowed box4 key: %s", key)
+	return "", fmt.Errorf("无效的 box4 设置: %s", key)
 }
 
-func replaceShellKVLine(txt, key, formatted string) string {
-	re := regexp.MustCompile(`(?m)^(\s*(?:export\s+)?` + regexp.QuoteMeta(key) + `\s*=).*$`)
-	if re.MatchString(txt) {
-		return re.ReplaceAllStringFunc(txt, func(match string) string {
-			if eq := strings.IndexByte(match, '='); eq >= 0 {
-				return match[:eq+1] + formatted
-			}
-			return match
-		})
-	}
-	return strings.TrimRight(txt, " \t\r\n") + "\n" + key + "=" + formatted + "\n"
+type boxFile struct {
+	path, original, next string
+}
+type boxSnapshot struct {
+	files  []*boxFile
+	values map[string]string
+	source map[string]*boxFile
 }
 
-func rewriteCgnatInBox4Text(txt string) string {
-	lines := strings.Split(txt, "\n")
-	inTarget := false
-	for i, line := range lines {
-		trim := strings.TrimSpace(line)
-		if strings.HasPrefix(trim, "#") {
+func readBoxSnapshot(root string) (boxSnapshot, error) {
+	s := boxSnapshot{values: map[string]string{}, source: map[string]*boxFile{}}
+	for _, name := range []string{"scripts/tproxy.conf", "scripts/box.config", "settings.ini"} {
+		path := filepath.Join(root, name)
+		b, err := readLimited(path)
+		if os.IsNotExist(err) {
 			continue
 		}
-		if strings.Contains(trim, "BYPASS_IPv4_LIST=") || strings.Contains(trim, "BYPASS_IPV4=") || strings.HasPrefix(trim, "intranet=") {
-			inTarget = true
+		if err != nil {
+			return s, err
 		}
-		if inTarget && cgnat8Re.MatchString(line) {
-			line = cgnat8QuotedRe.ReplaceAllString(line, `${1}100.0.0.0/10${2} ${1}100.128.0.0/9${2}`)
-			line = cgnat8Re.ReplaceAllString(line, `${1}100.0.0.0/10 100.128.0.0/9${2}`)
-			lines[i] = line
+		txt := string(normalizeLFBytes(b))
+		entries, err := scanAssignments(txt)
+		if err != nil {
+			return s, fmt.Errorf("%s: %w", name, err)
 		}
-		if inTarget {
-			// End of single-line assignment or closing quote/paren
-			if strings.Contains(trim, ")") || (strings.Count(trim, "\"")%2 == 0 && !strings.HasSuffix(trim, "\\")) {
-				if !(strings.HasPrefix(trim, "intranet=") && !strings.Contains(trim, ")")) {
-					inTarget = false
-				}
+		f := &boxFile{path, txt, txt}
+		s.files = append(s.files, f)
+		for _, a := range entries {
+			if owner := s.source[a.key]; owner == nil || owner == f {
+				s.values[a.key] = a.value()
+				s.source[a.key] = f
 			}
 		}
 	}
-	return strings.Join(lines, "\n")
+	return s, nil
 }
-
-func extractBox4BypassIPv4(txt string) string {
-	kv := parseShellKV(txt)
-	if v4 := kv["BYPASS_IPv4_LIST"]; v4 != "" {
-		return v4
-	}
-	if v4 := kv["BYPASS_IPV4"]; v4 != "" {
-		return v4
-	}
-	if m := intranetArrRe.FindStringSubmatch(txt); len(m) == 2 {
-		return strings.Join(strings.Fields(m[1]), " ")
-	}
-	return ""
-}
-
-func locateBox4CgnatFile(br string) (string, []byte, string) {
-	candidates := []string{
-		filepath.Join(br, "scripts", "tproxy.conf"),
-		filepath.Join(br, "scripts", "box.config"),
-	}
-	for _, p := range candidates {
-		if b, err := os.ReadFile(p); err == nil {
-			txt := string(b)
-			if v4 := extractBox4BypassIPv4(txt); v4 != "" || strings.HasSuffix(p, "tproxy.conf") {
-				return p, b, v4
-			}
+func (s boxSnapshot) bypass() string {
+	var parts []string
+	for _, k := range []string{"BYPASS_IPv4_LIST", "BYPASS_IPV4", "intranet"} {
+		if v := s.values[k]; v != "" {
+			parts = append(parts, v)
 		}
 	}
-	return "", nil, ""
+	return strings.Join(parts, " ")
+}
+func (s boxSnapshot) apply(patch map[string]string) error {
+	keys := make([]string, 0, len(patch))
+	for k := range patch {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		v := patch[key]
+		if key == "PROXY_IPV6" && s.source[key] == nil && s.source["ipv6"] != nil {
+			key = "ipv6"
+		}
+		if key == "APP_PROXY_MODE" && s.source["proxy_mode"] != nil {
+			key = "proxy_mode"
+		}
+		f := s.source[key]
+		if f == nil {
+			f = s.files[0]
+		} else {
+			if old := s.values[key]; old == strings.Trim(v, "\"") {
+				continue
+			} else if b := boxBool(old); key != "PROXY_MODE" && b != nil && (v == "1" && *b || v == "0" && !*b) {
+				continue
+			}
+		}
+		next, err := patchAssignment(f.next, key, v)
+		if err != nil {
+			return err
+		}
+		kv := parseShellKV(next)
+		if got, ok := kv[key]; !ok || got != strings.Trim(v, "\"") {
+			return fmt.Errorf("%s 改写复核失败", key)
+		}
+		f.next = next
+	}
+	return nil
+}
+
+func (s boxSnapshot) commit(wd, root string, toCore bool) error {
+	var changed []*boxFile
+	for _, f := range s.files {
+		if f.next == f.original {
+			continue
+		}
+		if _, err := backupExisting(wd, f.path, "box4_"+filepath.Base(f.path)); err != nil {
+			return err
+		}
+		changed = append(changed, f)
+	}
+	script, on, off := detectProxyScript(root)
+	if toCore {
+		if script == "" {
+			return errors.New("缺少透明代理清理脚本，已中止切换")
+		}
+		if _, err := runShellScript(script, off); err != nil {
+			return fmt.Errorf("清理透明代理失败，未切换 Core: %w", err)
+		}
+	}
+	for i, f := range changed {
+		if err := atomicWritePreservingMeta(f.path, []byte(f.next)); err != nil {
+			for j := i - 1; j >= 0; j-- {
+				prev := changed[j]
+				err = errors.Join(err, atomicWritePreservingMeta(prev.path, []byte(prev.original)))
+			}
+			if toCore && script != "" {
+				_, e := runShellScript(script, on)
+				err = errors.Join(err, e)
+			}
+			return err
+		}
+	}
+	if len(changed) > 0 {
+		pruneBackups(filepath.Join(wd, ".editor-backups"), 30)
+	}
+	return nil
 }
 
 func (a *appState) handleBox4Extra(w http.ResponseWriter, r *http.Request, wd string) {
-	isPostAction := r.URL.Path == "/api/box4/fix-cgnat" || r.URL.Path == "/api/box4/update"
-	if isPostAction && r.Method != http.MethodPost {
-		sendJSON(w, 405, map[string]any{"ok": false, "error": "Method not allowed"})
+	get := r.URL.Path == "/api/box4/extra"
+	if get && r.Method != "GET" || !get && r.Method != "POST" {
+		apiError(w, 405, errors.New("Method not allowed"))
 		return
 	}
-	if r.URL.Path == "/api/box4/extra" && r.Method != http.MethodGet {
-		sendJSON(w, 405, map[string]any{"ok": false, "error": "Method not allowed"})
+	root := detectBoxRoot(wd, a.explicitBoxRoot)
+	var s boxSnapshot
+	var err error
+	if runtime.GOOS != "windows" || a.explicitBoxRoot != "" {
+		s, err = readBoxSnapshot(root)
+	}
+	if err != nil {
+		apiError(w, 400, err)
 		return
 	}
-	if isPostAction {
-		a.box4Mu.Lock()
-		defer a.box4Mu.Unlock()
+	if len(s.files) == 0 {
+		sendJSON(w, 200, map[string]any{"available": false, "ok": false, "error": "未检测到 box4 配置"})
+		return
 	}
-
-	if runtime.GOOS == "windows" && strings.TrimSpace(a.explicitBoxRoot) == "" {
-		if isPostAction {
-			sendJSON(w, 200, map[string]any{"ok": false, "available": false, "error": "当前环境未检测到 box4"})
-		} else {
-			sendJSON(w, 200, map[string]any{"available": false})
+	kv := s.values
+	v4 := s.bypass()
+	if get {
+		var proxy6 *int
+		if b := boxBool(firstNonEmpty(kv["PROXY_IPV6"], kv["ipv6"])); b != nil {
+			n := 0
+			if *b {
+				n = 1
+			}
+			proxy6 = &n
 		}
-		return
-	}
-	br := detectBoxRoot(wd, a.explicitBoxRoot)
-	tp, b, v4 := locateBox4CgnatFile(br)
-	if tp == "" {
-		if isPostAction {
-			sendJSON(w, 200, map[string]any{"ok": false, "available": false, "error": "未找到 tproxy.conf 或 box.config"})
-		} else {
-			sendJSON(w, 200, map[string]any{"available": false})
+		sources := map[string]string{}
+		for k, f := range s.source {
+			sources[k] = f.path
 		}
+		view := map[string]any{
+			"available": true, "tproxyConf": s.files[0].path, "sources": sources,
+			"hasTailscaleCgnatIssue": hasCGNAT(v4), "bypassIpv4": v4,
+			"appProxyMode":   firstNonEmpty(kv["proxy_mode"], kv["APP_PROXY_MODE"], "blacklist"),
+			"bypassAppsList": kv["BYPASS_APPS_LIST"], "proxyAppsList": kv["PROXY_APPS_LIST"],
+		}
+		if proxy6 != nil {
+			view["proxyIpv6"] = *proxy6
+		}
+		if mode := boxMode(kv["PROXY_MODE"]); mode != nil {
+			view["proxyMode"] = *mode
+		}
+		for field, key := range map[string]string{"blockQuic": "BLOCK_QUIC", "perfMode": "PERFORMANCE_MODE", "appProxyEnable": "APP_PROXY_ENABLE"} {
+			if flag := boxBool(kv[key]); flag != nil {
+				view[field] = *flag
+			}
+		}
+		sendJSON(w, 200, view)
 		return
 	}
-	txt := strings.ReplaceAll(string(b), "\r\n", "\n")
-	kv := parseShellKV(txt)
-	hasIssue := cgnat8Re.MatchString(v4)
-	baseName := filepath.Base(tp)
-
+	toCore := false
+	msg := "已更新 box4 设置"
 	if r.URL.Path == "/api/box4/fix-cgnat" {
-		if !hasIssue {
-			sendJSON(w, 200, map[string]any{"ok": true, "message": baseName + " 已放行 Tailscale 网段，无需修改"})
+		msg = "已放行 Tailscale 网段，无需修改"
+		if hasCGNAT(v4) {
+			for _, f := range s.files {
+				f.next, err = rewriteBypass(f.original, func(key string) bool { return s.source[key] == f })
+				if err != nil {
+					apiError(w, 400, err)
+					return
+				}
+			}
+			msg = "已拆分 100.0.0.0/8 放行 Tailscale 网段"
+		}
+	} else {
+		var body map[string]any
+		if err := readJSONBody(r, &body); err != nil {
+			apiError(w, 400, err)
 			return
 		}
-		_ = os.WriteFile(tp+".bak", b, 0644)
-		next := rewriteCgnatInBox4Text(txt)
-		if err := atomicWritePreservingMeta(tp, []byte(next)); err != nil {
-			sendJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-		sendJSON(w, 200, map[string]any{"ok": true, "message": "已修复 " + baseName + "（拆分 100.0.0.0/8 放行 Tailscale 100.64.0.0/10）"})
-		return
-	}
-
-	if r.URL.Path == "/api/box4/update" {
-		var patch map[string]any
-		if err := readJSONBody(r, &patch); err != nil {
-			sendJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-		validated := map[string]string{}
-		for k, val := range patch {
-			if !allowedBox4Keys[k] {
+		patch := map[string]string{}
+		for k, val := range body {
+			if k == "expectedWorkDir" {
 				continue
 			}
-			formatted, err := formatValidatedBox4Value(k, val)
+			v, err := formatValidatedBox4Value(k, val)
 			if err != nil {
-				sendJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+				apiError(w, 400, err)
 				return
 			}
-			validated[k] = formatted
+			patch[k] = v
 		}
-		if pmFmt, ok := validated["PROXY_MODE"]; ok && pmFmt == "3" && kv["PROXY_MODE"] != "3" && runtime.GOOS != "windows" {
-			tproxyScript := filepath.Join(br, "scripts", "box.tproxy")
-			if _, err := os.Stat(tproxyScript); err == nil {
-				_, _ = runShellScript(tproxyScript, "stop")
-			}
-		}
-		_ = os.WriteFile(tp+".bak", b, 0644)
-		next := txt
-		for k, formatted := range validated {
-			next = replaceShellKVLine(next, k, formatted)
-		}
-		if err := atomicWritePreservingMeta(tp, []byte(next)); err != nil {
-			sendJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+		if err = s.apply(patch); err != nil {
+			apiError(w, 400, err)
 			return
 		}
-		sendJSON(w, 200, map[string]any{"ok": true, "message": "已更新 " + baseName + " 设置"})
+		toCore = patch["PROXY_MODE"] == "3" && kv["PROXY_MODE"] != "3"
+	}
+	if err = s.commit(wd, root, toCore); err != nil {
+		apiError(w, 500, err)
 		return
 	}
-
-	proxyMode, _ := strconv.Atoi(kv["PROXY_MODE"])
-	proxyIpv6, _ := strconv.Atoi(kv["PROXY_IPV6"])
-	appMode := kv["APP_PROXY_MODE"]
-	if appMode == "" {
-		appMode = "blacklist"
-	}
-	isTruthy := func(s string) bool {
-		t := strings.ToLower(strings.TrimSpace(s))
-		return t == "1" || t == "true"
-	}
-	sendJSON(w, 200, map[string]any{
-		"available":              true,
-		"tproxyConf":             tp,
-		"hasTailscaleCgnatIssue": hasIssue,
-		"bypassIpv4":             v4,
-		"blockQuic":              isTruthy(kv["BLOCK_QUIC"]),
-		"perfMode":               isTruthy(kv["PERFORMANCE_MODE"]),
-		"proxyMode":              proxyMode,
-		"proxyIpv6":              proxyIpv6,
-		"appProxyEnable":         isTruthy(kv["APP_PROXY_ENABLE"]),
-		"appProxyMode":           appMode,
-		"bypassAppsList":         kv["BYPASS_APPS_LIST"],
-		"proxyAppsList":          kv["PROXY_APPS_LIST"],
-	})
+	sendJSON(w, 200, map[string]any{"ok": true, "message": msg})
 }

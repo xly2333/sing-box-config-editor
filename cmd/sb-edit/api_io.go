@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,18 +12,21 @@ import (
 
 func (a *appState) handleWriteFile(w http.ResponseWriter, r *http.Request, wd string) {
 	var body struct {
-		Rel              string `json:"rel"`
-		Content          string `json:"content"`
-		Backup           *bool  `json:"backup"`
-		CheckBeforeWrite bool   `json:"checkBeforeWrite"`
+		Rel              string  `json:"rel"`
+		Content          *string `json:"content"`
+		CheckBeforeWrite bool    `json:"checkBeforeWrite"`
 	}
 	if err := readJSONBody(r, &body); err != nil {
-		sendJSON(w, 400, map[string]any{"error": err.Error()})
+		apiError(w, 400, err)
+		return
+	}
+	if body.Content == nil {
+		sendJSON(w, 400, map[string]any{"ok": false, "error": "content 必须为字符串"})
 		return
 	}
 	full, err := resolveSafeFilePath(wd, body.Rel)
 	if err != nil {
-		sendJSON(w, 400, map[string]any{"error": err.Error()})
+		apiError(w, 400, err)
 		return
 	}
 	rootNorm, _ := filepath.Abs(wd)
@@ -35,30 +37,22 @@ func (a *appState) handleWriteFile(w http.ResponseWriter, r *http.Request, wd st
 	}
 	canonSlash := strings.ToLower(filepath.ToSlash(canonRel))
 	isDataSubdir := strings.HasPrefix(canonSlash, "source/") || strings.HasPrefix(canonSlash, "ruleset/")
+	if !isDataSubdir && isCandidateConfigName(filepath.Base(full)) && strings.TrimSpace(*body.Content) == "" {
+		sendJSON(w, 400, map[string]any{"ok": false, "error": "配置不能为空"})
+		return
+	}
 	var chk *checkResult
 	if body.CheckBeforeWrite && !isDataSubdir {
-		res := runSingBoxCheck(wd, a.explicitBoxRoot, body.Content)
+		res := runSingBoxCheck(wd, a.explicitBoxRoot, *body.Content)
 		chk = &res
 		if !res.OK && !res.Skipped {
-			sendJSON(w, 422, map[string]any{"ok": false, "error": "sing-box check 未通过，已阻止写入", "check": chk})
+			sendJSON(w, 422, map[string]any{"rel": body.Rel, "ok": false, "error": "sing-box check 未通过，已阻止写入", "check": chk})
 			return
 		}
 	}
-	var backupName *string
-	if body.Backup == nil || *body.Backup {
-		if oldBytes, err := os.ReadFile(full); err == nil {
-			bdir := filepath.Join(wd, ".editor-backups")
-			_ = os.MkdirAll(bdir, 0755)
-			safeBase := strings.NewReplacer("/", "_", "\\", "_").Replace(filepath.ToSlash(canonRel))
-			bn := fmt.Sprintf("%s.%s.bak", safeBase, uniqueBackupStamp())
-			if err := os.WriteFile(filepath.Join(bdir, bn), oldBytes, 0644); err == nil {
-				backupName = &bn
-				pruneBackups(bdir, 30)
-			}
-		}
-	}
-	if err := atomicWritePreservingMeta(full, []byte(body.Content)); err != nil {
-		sendJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+	backupName, err := saveWithBackup(wd, full, canonRel, []byte(*body.Content))
+	if err != nil {
+		apiError(w, 500, err)
 		return
 	}
 	sendJSON(w, 200, map[string]any{"ok": true, "rel": body.Rel, "backupName": backupName, "check": chk})

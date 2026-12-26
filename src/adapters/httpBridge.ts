@@ -1,5 +1,6 @@
 import { normalizeUtf8Lf } from '../core/jsonc';
 import type {
+  ActivateOptions, ActivateResult, SubscriptionOptions, WriteOptions,
   BackupEntry,
   Box4ExtraInfo,
   ProfileEntry,
@@ -14,16 +15,50 @@ import type {
   WriteResult
 } from '../core/types';
 
-async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    ...init,
-    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) }
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok && res.status !== 422) {
-    throw new Error(data.error || `HTTP ${res.status}`);
+export async function primedOrNull<T>(pending: Promise<T>, ms = 8000): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      pending.catch(() => null),
+      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), ms); })
+    ]);
+  } finally {
+    clearTimeout(timer);
   }
-  return data as T;
+}
+
+function post(data: { expectedWorkDir?: string } & Record<string, unknown>): RequestInit {
+  const dir = data.expectedWorkDir;
+  // Fetch header values must be ByteStrings. The body always carries the original path.
+  return {
+    method: 'POST',
+    headers: dir === undefined ? {} : { 'X-SB-WorkDir': /[^\x20-\x7e]/.test(dir) ? encodeURIComponent(dir) : dir },
+    body: JSON.stringify(data)
+  };
+}
+
+async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), url.startsWith('/api/fs/read?') ? 8000 : 60000);
+  try {
+    const res = await fetch(url, {
+      ...init, signal: ctrl.signal,
+      headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) }
+    });
+    const data = await res.json().catch(() => null);
+    const validation = res.status === 422 && ['/api/fs/write', '/api/profiles/activate', '/api/sub/fetch'].includes(url);
+    if (validation || (res.status === 409 && url === '/api/profiles/activate' && data?.needsConfirm === true)) {
+      // Keep check/confirmation details while treating the HTTP failure as authoritative.
+      return { ...data, ok: false, error: data?.error || `HTTP ${res.status}` } as T;
+    }
+    if (!res.ok) {
+      throw Object.assign(new Error(data?.error || `HTTP ${res.status}`), { status: res.status });
+    }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('服务返回了无效的 JSON 响应');
+    return data as T;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function reqJsonSafe<T extends { ok?: boolean; error?: string }>(url: string, init?: RequestInit): Promise<T> {
@@ -36,12 +71,14 @@ async function reqJsonSafe<T extends { ok?: boolean; error?: string }>(url: stri
 
 export class HttpBridge implements PlatformBridge {
   readonly kind = 'http' as const;
+  private generation = 0;
   private primedEnv: EnvInfo | null;
   private primedRead: { rel: string; pending: Promise<any> } | null;
 
   constructor(primedEnv?: EnvInfo, primedRead?: { rel: string; pending: Promise<any> }) {
     this.primedEnv = primedEnv ?? null;
     this.primedRead = primedRead ?? null;
+    void primedRead?.pending.catch(() => null);
   }
 
   async getEnv(): Promise<EnvInfo> {
@@ -51,6 +88,9 @@ export class HttpBridge implements PlatformBridge {
   }
 
   async setWorkDir(workDir: string): Promise<{ ok: boolean; workDir: string }> {
+    this.generation++;
+    this.primedEnv = null;
+    this.primedRead = null;
     return reqJson('/api/env/workdir', { method: 'POST', body: JSON.stringify({ workDir }) });
   }
 
@@ -69,24 +109,27 @@ export class HttpBridge implements PlatformBridge {
   }
 
   async readFile(rel: string): Promise<{ content: string; bytes: number; mtime: number }> {
+    const generation = this.generation;
     const primed = this.primedRead;
     if (primed && primed.rel === rel) {
       this.primedRead = null;
-      const hit = await primed.pending;
+      const hit = await primedOrNull(primed.pending);
+      if (generation !== this.generation) throw new Error('工作目录已切换');
       if (hit && typeof hit.content === 'string') return hit;
     }
-    return reqJson(`/api/fs/read?rel=${encodeURIComponent(rel)}`);
+    const result = await reqJson<{ content: string; bytes: number; mtime: number }>(`/api/fs/read?rel=${encodeURIComponent(rel)}`);
+    if (generation !== this.generation) throw new Error('工作目录已切换');
+    if (typeof result.content !== 'string') throw new Error('文件响应缺少内容');
+    return result;
   }
 
   async writeFile(
     rel: string,
     content: string,
-    opts: { backup?: boolean; checkBeforeWrite?: boolean } = {}
+    opts: WriteOptions = {}
   ): Promise<WriteResult> {
-    return reqJson<WriteResult>('/api/fs/write', {
-      method: 'POST',
-      body: JSON.stringify({ rel, content: normalizeUtf8Lf(content), ...opts })
-    });
+    const result = await reqJson<WriteResult>('/api/fs/write', post({ rel, content: normalizeUtf8Lf(content), ...opts }));
+    return { ...result, rel: result.rel ?? rel };
   }
 
   async checkConfig(content: string): Promise<CheckResult> {
@@ -119,8 +162,8 @@ export class HttpBridge implements PlatformBridge {
     return reqJson<LogResult>(`/api/logs?${q.toString()}`);
   }
 
-  async fetchSubscription(opts: { url: string; savePath?: string; tag?: string; proxyUrl?: string }): Promise<SubFetchResult> {
-    return reqJsonSafe<SubFetchResult>('/api/sub/fetch', { method: 'POST', body: JSON.stringify(opts) });
+  async fetchSubscription(opts: SubscriptionOptions): Promise<SubFetchResult> {
+    return reqJsonSafe<SubFetchResult>('/api/sub/fetch', post({ ...opts }));
   }
 
   async listProfiles(): Promise<ProfileEntry[]> {
@@ -132,8 +175,10 @@ export class HttpBridge implements PlatformBridge {
     return reqJson('/api/profiles/save', { method: 'POST', body: JSON.stringify({ name, content: normalizeUtf8Lf(content) }) });
   }
 
-  async activateProfile(name: string, targetConfig = 'config.json'): Promise<{ ok: boolean; name?: string; content?: string; check?: CheckResult; error?: string }> {
-    return reqJsonSafe('/api/profiles/activate', { method: 'POST', body: JSON.stringify({ name, targetConfig }) });
+  async activateProfile(name: string, targetConfig = 'config.json', opts: ActivateOptions = {}): Promise<ActivateResult> {
+    const result = await reqJsonSafe<ActivateResult>('/api/profiles/activate', post({ name, targetConfig, ...opts }));
+    if (result.skipped === undefined && result.check?.skipped) return { ...result, skipped: true };
+    return result;
   }
 
   async deleteProfile(name: string): Promise<{ ok: boolean }> {

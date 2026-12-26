@@ -1,4 +1,6 @@
 import { normalizeUtf8Lf } from '../core/jsonc';
+import { configObject, configPaths } from './workspaceConfig';
+import { fetchKsuSubscription, relativePath } from './ksuSubscription';
 import {
   ksuControlService,
   ksuDetectBox4,
@@ -9,7 +11,7 @@ import {
   type KsuBox4Context
 } from './ksuBox4';
 import {
-  base64ToUtf8,
+  backupFile, base64ToUtf8,
   cleanProfileName,
   ksuExec,
   sq,
@@ -27,7 +29,7 @@ import type {
   ProfileEntry,
   ServiceResult,
   SubFetchResult,
-  SubscriptionMeta,
+  SubscriptionOptions, ActivateOptions, ActivateResult, WriteOptions,
   WriteResult
 } from '../core/types';
 
@@ -48,10 +50,12 @@ export class KsuBridge implements PlatformBridge {
   }
 
   private syncDerivedPaths() {
-    if (this.workDir.endsWith('/sing-box')) {
-      this.boxRoot = this.workDir.slice(0, -'/sing-box'.length) || '/data/adb/box';
-    }
+    this.boxRoot = this.workDir.endsWith('/sing-box') ? this.workDir.slice(0, -'/sing-box'.length) : this.workDir;
     this.binPath = `${this.boxRoot}/bin/sing-box`;
+  }
+
+  private assertDir(expected?: string) {
+    if (expected !== undefined && this.workDir !== expected) throw new Error('工作目录已切换，已取消操作');
   }
 
   private box4Ctx(): KsuBox4Context {
@@ -70,14 +74,24 @@ export class KsuBridge implements PlatformBridge {
   }
 
   private safeJoin(rel: string): string {
-    const clean = rel.replace(/\\/g, '/').replace(/^\/+/, '');
-    if (clean.split('/').includes('..')) throw new Error('非法相对路径');
-    return `${this.workDir.replace(/\/+$/, '')}/${clean}`;
+    return `${this.workDir}/${relativePath(rel)}`;
+  }
+
+  private async rejectLinks(rel: string) {
+    let path = this.workDir;
+    const checks = relativePath(rel).split('/').map(p => {
+      path += '/' + p;
+      return `if [ -L ${sq(path)} ]; then exit 1; fi`;
+    });
+    const r = await ksuExec(checks.join('; '));
+    if (r.errno !== 0) throw new Error('目标路径包含符号链接或不可访问');
   }
 
   private async readAbsFile(absPath: string): Promise<string | null> {
-    const r = await ksuExec(`if [ -f ${sq(absPath)} ]; then base64 ${sq(absPath)}; else exit 44; fi`);
-    if (r.errno !== 0) return null;
+    const path = sq(absPath);
+    const r = await ksuExec(`if [ -f ${path} ]; then base64 ${path}; elif [ -e ${path} ]; then exit 1; else exit 44; fi`);
+    if (r.errno === 44) return null;
+    if (r.errno !== 0) throw new Error(r.stderr || '读取文件失败');
     return base64ToUtf8(r.stdout);
   }
 
@@ -108,63 +122,71 @@ export class KsuBridge implements PlatformBridge {
   }
 
   async listConfigFiles(): Promise<string[]> {
-    const isCfg = (name: string) => {
-      if (name.startsWith('.')) return false;
-      const low = name.toLowerCase();
-      if (low.endsWith('.tmp.json') || low.includes('.bak-')) return false;
-      return /^config\.json/i.test(name) || /\.(json|jsonc)$/i.test(name);
-    };
     const entries = await this.listDir('.');
-    const files = entries.filter((e) => e.type === 'file' && isCfg(e.name)).map((e) => e.name);
+    const files = entries.filter((e) => e.type === 'file').map((e) => e.name);
     for (const sub of ['configs', 'confdir']) {
       if (entries.some((e) => e.type === 'directory' && e.name === sub)) {
         const subEntries = await this.listDir(sub);
         for (const se of subEntries) {
-          if (se.type === 'file' && isCfg(se.name)) files.push(`${sub}/${se.name}`);
+          if (se.type === 'file') files.push(`${sub}/${se.name}`);
         }
       }
     }
-    files.sort((a, b) => (a === 'config.json' ? -1 : b === 'config.json' ? 1 : a.localeCompare(b)));
-    return files.length ? files : ['config.json'];
+    const found = configPaths(files);
+    return found.length ? found : ['config.json'];
+  }
+
+  private async probePaths(dir: string) {
+    // A suite can store its config in sing-box/, a custom subdirectory, or
+    // directly under the suite root. Do not inherit paths from the previous suite.
+    const parent = dir.slice(0, dir.lastIndexOf('/'));
+    const roots = dir.endsWith('/sing-box') ? [parent, dir] : [dir, parent];
+    let box4 = null, root = '';
+    for (const candidate of roots) {
+      if (!candidate) continue;
+      box4 = await ksuDetectBox4({ ...this.box4Ctx(), workDir: dir, boxRoot: candidate });
+      if (box4) { root = candidate; break; }
+    }
+    const name = box4?.binName || 'sing-box';
+    if (!/^[a-zA-Z0-9_][\w.-]*$/.test(name)) throw new Error('无效的内核名称');
+    const binRoot = root || (dir.endsWith('/sing-box') && parent) || dir;
+    const preferred = `${binRoot}/bin/${name}`;
+    const fallback = `${dir}/${name}`;
+    const bin = await ksuExec(`if [ -x ${sq(preferred)} ]; then echo 1; elif [ -x ${sq(fallback)} ]; then echo 2; else echo 0; fi`);
+    if (bin.errno !== 0) throw new Error('探测内核路径失败');
+    const resolved = bin.stdout.trim() === '1' ? preferred : bin.stdout.trim() === '2' ? fallback : null;
+    return { root, box4, name, resolved, preferred };
   }
 
   async getEnv(): Promise<EnvInfo> {
-    const [binCheck, verRes, runRes, box4, cfgFiles] = await Promise.all([
-      ksuExec(`if [ -x ${sq(this.binPath)} ]; then echo 1; elif [ -x ${sq(this.workDir + '/sing-box')} ]; then echo 2; else echo 0; fi`),
-      ksuExec(`if [ -x ${sq(this.binPath)} ]; then ${sq(this.binPath)} version 2>/dev/null | head -n 1; elif [ -x ${sq(this.workDir + '/sing-box')} ]; then ${sq(this.workDir + '/sing-box')} version 2>/dev/null | head -n 1; fi`),
-      ksuExec(`pidof sing-box >/dev/null 2>&1 && echo 1 || echo 0`),
-      ksuDetectBox4(this.box4Ctx()),
-      this.listConfigFiles()
+    const dir = this.workDir;
+    const [paths, configFiles] = await Promise.all([this.probePaths(dir), this.listConfigFiles()]);
+    const { root, box4, name, resolved, preferred } = paths;
+    const [ver, run] = await Promise.all([
+      resolved ? ksuExec(`${sq(resolved)} version 2>/dev/null | head -n 1`) : null,
+      ksuExec(`pidof ${sq(name)} >/dev/null 2>&1 && echo 1 || echo 0`)
     ]);
-    const foundFlag = binCheck.stdout.trim();
-    const resolvedBin = foundFlag === '1' ? this.binPath : foundFlag === '2' ? `${this.workDir}/sing-box` : null;
-    if (resolvedBin) this.binPath = resolvedBin;
+    this.assertDir(dir);
+    this.boxRoot = root;
+    this.binPath = resolved ?? preferred;
     return {
-      adapter: 'ksu',
-      platform: 'android-kernelsu',
-      workDir: this.workDir,
-      configFiles: cfgFiles,
-      binPath: resolvedBin,
-      coreVersion: verRes.stdout.trim() || null,
-      running: runRes.stdout.trim() === '1',
-      box4
+      adapter: 'ksu', platform: 'android-kernelsu', workDir: dir, configFiles,
+      binPath: resolved, coreVersion: ver?.stdout.trim() || null, running: run.stdout.trim() === '1', box4
     };
   }
 
   async setWorkDir(workDir: string): Promise<{ ok: boolean; workDir: string }> {
     let clean = workDir.trim().replace(/\/+$/, '');
-    const subCheck = await ksuExec(`if [ ! -f ${sq(clean + '/config.json')} ] && [ -f ${sq(clean + '/sing-box/config.json')} ]; then echo SUB; elif [ -d ${sq(clean)} ]; then echo OK; else echo NO; fi`);
-    const flag = subCheck.stdout.trim();
-    if (flag === 'NO') throw new Error(`目录不存在: ${clean}`);
-    if (flag === 'SUB') {
-      this.boxRoot = clean;
-      clean = `${clean}/sing-box`;
-    } else if (clean.endsWith('/sing-box')) {
-      this.boxRoot = clean.slice(0, -'/sing-box'.length) || '/data/adb/box';
-    }
+    if (!clean.startsWith('/') || /[\0\r\n]/.test(clean) || clean.split('/').includes('..')) throw new Error('非法工作目录');
+    const probe = await ksuExec(`if [ ! -f ${sq(clean + '/config.json')} ] && [ -f ${sq(clean + '/sing-box/config.json')} ]; then echo SUB; elif [ -d ${sq(clean)} ]; then echo OK; else echo NO; fi`);
+    const flag = probe.stdout.trim();
+    if (probe.errno !== 0 || !['SUB', 'OK'].includes(flag)) throw new Error(`无法访问目录: ${clean}`);
+    if (flag === 'SUB') clean += '/sing-box';
+    const { root, resolved, preferred } = await this.probePaths(clean);
     this.workDir = clean;
-    this.syncDerivedPaths();
-    try { localStorage.setItem('sbe_ksu_workdir', clean); } catch { /* ignore */ }
+    this.boxRoot = root;
+    this.binPath = resolved ?? preferred;
+    try { localStorage.setItem('sbe_ksu_workdir', clean); } catch { /* storage unavailable */ }
     return { ok: true, workDir: clean };
   }
 
@@ -172,7 +194,8 @@ export class KsuBridge implements PlatformBridge {
     const target = rel === '.' ? this.workDir : this.safeJoin(rel);
     const cmd = `if [ -d ${sq(target)} ]; then for f in ${sq(target)}/*; do [ -e "$f" ] || continue; name=$(basename "$f"); if [ -d "$f" ]; then t=directory; sz=0; else t=file; sz=$(wc -c < "$f" 2>/dev/null || echo 0); fi; echo "$t|$sz|$name"; done; fi`;
     const r = await ksuExec(cmd);
-    if (r.errno !== 0 || !r.stdout.trim()) return [];
+    if (r.errno !== 0) throw new Error(r.stderr || '读取目录失败');
+    if (!r.stdout.trim()) return [];
     return r.stdout.split(/\r?\n/).filter(Boolean).map((line) => {
       const [type, sz, ...rest] = line.split('|');
       return { name: rest.join('|'), type: type === 'directory' ? 'directory' : 'file', bytes: Number(sz) || 0, mtime: 0 };
@@ -180,21 +203,27 @@ export class KsuBridge implements PlatformBridge {
   }
 
   async readFile(rel: string): Promise<{ content: string; bytes: number; mtime: number }> {
+    const dir = this.workDir;
     const abs = this.safeJoin(rel);
+    await this.rejectLinks(rel);
     const content = await this.readAbsFile(abs);
-    if (content === null) throw new Error(`文件不存在: ${abs}`);
+    this.assertDir(dir);
+    if (content === null) throw Object.assign(new Error(`文件不存在: ${abs}`), { code: 'ENOENT' });
     return { content, bytes: new TextEncoder().encode(content).length, mtime: Date.now() };
   }
 
   async checkConfig(content: string): Promise<CheckResult> {
-    const tmp = `${this.workDir}/.config.check.${Date.now()}.tmp.json`;
+    try { configObject(content); }
+    catch (e: any) { return { ok: false, output: e.message }; }
+    const { workDir, binPath } = this;
+    const tmp = `${workDir}/.config.check.${timestamp()}.tmp.json`;
     const binExists = await ksuExec(`[ -x ${sq(this.binPath)} ] && echo 1 || echo 0`);
     if (binExists.stdout.trim() !== '1') {
       return { ok: false, skipped: true, output: `未找到可执行内核 ${this.binPath}，跳过预检。` };
     }
     try {
       await this.writeAbsFileAtomic(tmp, content);
-      const r = await ksuExec(`${sq(this.binPath)} check -D ${sq(this.workDir)} -c ${sq(tmp)} --disable-color 2>&1`);
+      const r = await ksuExec(`${sq(binPath)} check -D ${sq(workDir)} -c ${sq(tmp)} --disable-color 2>&1`);
       const out = (r.stdout || r.stderr || '').trim();
       return { ok: r.errno === 0, output: out || (r.errno === 0 ? 'sing-box check 通过（0 错误）' : `exit ${r.errno}`) };
     } finally {
@@ -202,7 +231,11 @@ export class KsuBridge implements PlatformBridge {
     }
   }
 
-  async writeFile(rel: string, content: string, opts: { backup?: boolean; checkBeforeWrite?: boolean } = {}): Promise<WriteResult> {
+  async writeFile(rel: string, content: string, opts: WriteOptions = {}): Promise<WriteResult> {
+    const dir = this.workDir;
+    this.assertDir(opts.expectedWorkDir);
+    await this.rejectLinks(rel);
+    this.assertDir(dir);
     const abs = this.safeJoin(rel);
     const relLow = rel.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
     let checkResult: CheckResult | null = null;
@@ -212,14 +245,9 @@ export class KsuBridge implements PlatformBridge {
         return { ok: false, rel, error: 'sing-box check 未通过，已阻止写入', check: checkResult };
       }
     }
-    let backupName: string | null = null;
-    if (opts.backup !== false) {
-      const bdir = `${this.workDir}/.editor-backups`;
-      backupName = `${rel.replace(/[\\/]/g, '_')}.${timestamp()}.bak`;
-      await ksuExec(
-        `if [ -f ${sq(abs)} ]; then mkdir -p ${sq(bdir)} && cp -f ${sq(abs)} ${sq(`${bdir}/${backupName}`)}; ls -1t ${sq(bdir)} | tail -n +31 | while IFS= read -r f; do rm -f ${sq(bdir)}/"$f"; done; fi`
-      );
-    }
+    this.assertDir(dir);
+    const backupName = opts.backup === false ? null : await backupFile(abs, `${dir}/.editor-backups`, relativePath(rel));
+    this.assertDir(dir);
     await this.writeAbsFileAtomic(abs, content);
     return { ok: true, rel, backupName, check: checkResult };
   }
@@ -243,53 +271,9 @@ export class KsuBridge implements PlatformBridge {
     return content;
   }
 
-  async fetchSubscription(opts: { url: string; savePath?: string; tag?: string; proxyUrl?: string }): Promise<SubFetchResult> {
-    const u = String(opts.url || '').trim();
-    if (!u.startsWith('http://') && !u.startsWith('https://')) {
-      return { ok: false, error: '订阅链接须以 http:// 或 https:// 开头' };
-    }
-    const stamp = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
-    const tmpHdr = `/data/local/tmp/.sbe_hdr_${stamp}`;
-    const tmpBody = `/data/local/tmp/.sbe_body_${stamp}`;
-    const curlFind = `if [ -x ${sq(this.boxRoot + '/bin/curl')} ]; then CURL=${sq(this.boxRoot + '/bin/curl')}; elif command -v curl >/dev/null 2>&1; then CURL=curl; else CURL=""; fi`;
-    const explicitProxy = opts.proxyUrl && opts.proxyUrl !== 'auto' ? opts.proxyUrl : '';
-    const autoProxyCheck = opts.proxyUrl === 'auto'
-      ? `PROXY_OPT=""; for p in 7080 7890 10808; do if "$CURL" -s --max-time 1 -x "http://127.0.0.1:$p" http://127.0.0.1:1 >/dev/null 2>&1 || [ $? -eq 52 ] || [ $? -eq 56 ]; then PROXY_OPT="-x http://127.0.0.1:$p"; break; fi; done`
-      : '';
-    const fetchCmd = explicitProxy
-      ? `"$CURL" -fsSL -m 25 -A 'sing-box/1.15.0 (sb-edit)' -x ${sq(explicitProxy)} -D ${sq(tmpHdr)} -o ${sq(tmpBody)} ${sq(u)}`
-      : opts.proxyUrl === 'auto'
-        ? `${autoProxyCheck}; "$CURL" -fsSL -m 25 -A 'sing-box/1.15.0 (sb-edit)' -D ${sq(tmpHdr)} -o ${sq(tmpBody)} ${sq(u)} || { [ -n "$PROXY_OPT" ] && "$CURL" -fsSL -m 25 -A 'sing-box/1.15.0 (sb-edit)' $PROXY_OPT -D ${sq(tmpHdr)} -o ${sq(tmpBody)} ${sq(u)}; }`
-        : `"$CURL" -fsSL -m 25 -A 'sing-box/1.15.0 (sb-edit)' -D ${sq(tmpHdr)} -o ${sq(tmpBody)} ${sq(u)}`;
-    try {
-      const r = await ksuExec(`${curlFind}; if [ -z "$CURL" ]; then echo "NO_CURL" >&2; exit 45; fi; ${fetchCmd} && base64 ${sq(tmpBody)}`, {}, 40000);
-      if (r.errno !== 0) return { ok: false, error: `拉取失败: ${r.stderr.trim() || ('curl exit ' + r.errno)}` };
-      const rawBody = base64ToUtf8(r.stdout);
-      const hdrTxt = (await this.readAbsFile(tmpHdr)) || '';
-      let uiLine = '';
-      for (const ln of hdrTxt.split(/\r?\n/)) {
-        if (/^subscription-userinfo\s*:/i.test(ln)) uiLine = ln.slice(ln.indexOf(':') + 1).trim();
-      }
-      const { convertAnyInputToNodes } = await import('../core/subConvert');
-      const conv = convertAnyInputToNodes(rawBody);
-      if (conv.outbounds.length === 0) return { ok: false, error: '未解析出有效节点' };
-      let meta: SubscriptionMeta | null = null;
-      if (uiLine) {
-        const m: SubscriptionMeta = {};
-        for (const k of ['upload', 'download', 'total', 'expire'] as const) {
-          const hit = new RegExp(`${k}\\s*=\\s*(\\d+)`, 'i').exec(uiLine);
-          if (hit) m[k] = Number(hit[1]);
-        }
-        if (Object.keys(m).length > 0) meta = m;
-      }
-      const out = (uiLine ? `# ${uiLine}\n` : '') + JSON.stringify({ outbounds: conv.outbounds }, null, 2) + '\n';
-      let rel = String(opts.savePath || '').trim().replace(/^\.\//, '');
-      if (!rel && opts.tag) rel = `source/${opts.tag.replace(/[/\\]/g, '_')}.json`;
-      if (rel) await this.writeAbsFileAtomic(this.safeJoin(rel), out);
-      return { ok: true, format: conv.format, nodeCount: conv.outbounds.length, meta, savedPath: rel, content: out };
-    } finally {
-      await ksuExec(`rm -f ${sq(tmpHdr)} ${sq(tmpBody)}`).catch(() => {});
-    }
+  async fetchSubscription(opts: SubscriptionOptions): Promise<SubFetchResult> {
+    this.assertDir(opts.expectedWorkDir);
+    return fetchKsuSubscription(this, opts, this.workDir, this.boxRoot, p => this.readAbsFile(p));
   }
 
   async listProfiles(): Promise<ProfileEntry[]> {
@@ -307,30 +291,48 @@ export class KsuBridge implements PlatformBridge {
   async saveProfile(name: string, content: string): Promise<{ ok: boolean; name: string }> {
     const nm = cleanProfileName(name);
     if (!nm) throw new Error('方案名称不能为空');
+    configObject(content);
     await this.writeAbsFileAtomic(`${this.workDir}/.editor-profiles/${nm}.json`, content);
     return { ok: true, name: nm };
   }
 
-  async activateProfile(name: string, targetConfig = 'config.json'): Promise<{ ok: boolean; name?: string; content?: string; check?: CheckResult; error?: string }> {
+  async activateProfile(name: string, targetConfig = 'config.json', opts: ActivateOptions = {}): Promise<ActivateResult> {
+    const dir = this.workDir;
+    this.assertDir(opts.expectedWorkDir);
     const nm = cleanProfileName(name);
-    const content = nm ? await this.readAbsFile(`${this.workDir}/.editor-profiles/${nm}.json`) : null;
-    if (!nm || content === null) return { ok: false, error: '方案不存在' };
-    const w = await this.writeFile(targetConfig || 'config.json', content, { backup: true, checkBeforeWrite: true });
-    if (!w.ok) return { ok: false, error: w.error || '该方案未通过 sing-box check', check: w.check || undefined };
-    return { ok: true, name: nm, content, check: w.check || undefined };
+    const content = nm ? await this.readAbsFile(`${dir}/.editor-profiles/${nm}.json`) : null;
+    if (content === null) return { ok: false, error: '方案不存在' };
+    this.assertDir(dir);
+    try { configObject(content); }
+    catch (e: any) { return { ok: false, error: e.message }; }
+    const check = await this.checkConfig(content);
+    if (check.skipped && !opts.forceSkipCheck) {
+      return { ok: false, check, skipped: true, needsConfirm: true, error: '未执行内核检查，需确认后激活' };
+    }
+    if (!check.skipped && !check.ok) return { ok: false, check, error: '该方案未通过 sing-box check' };
+    const w = await this.writeFile(targetConfig?.trim() || 'config.json', content, { backup: true, expectedWorkDir: dir });
+    return { ok: w.ok, name: nm, content, check, skipped: check.skipped, error: w.error };
   }
 
   async deleteProfile(name: string): Promise<{ ok: boolean }> {
     const nm = cleanProfileName(name);
     if (!nm) throw new Error('方案不存在');
-    const r = await ksuExec(`rm -f ${sq(`${this.workDir}/.editor-profiles/${nm}.json`)}`);
-    return { ok: r.errno === 0 };
+    const r = await ksuExec(`rm ${sq(`${this.workDir}/.editor-profiles/${nm}.json`)}`);
+    if (r.errno !== 0) throw new Error(r.stderr || '删除方案失败');
+    return { ok: true };
   }
 
   async renameProfile(from: string, to: string): Promise<{ ok: boolean; name: string }> {
     const f = cleanProfileName(from), t = cleanProfileName(to);
     if (!f || !t) throw new Error('名称不能为空');
-    const r = await ksuExec(`mv -f ${sq(`${this.workDir}/.editor-profiles/${f}.json`)} ${sq(`${this.workDir}/.editor-profiles/${t}.json`)}`);
+    const src = sq(`${this.workDir}/.editor-profiles/${f}.json`);
+    if (f === t) {
+      if ((await ksuExec(`[ -f ${src} ]`)).errno !== 0) throw new Error('原方案不存在');
+      return { ok: true, name: t };
+    }
+    const dst = sq(`${this.workDir}/.editor-profiles/${t}.json`);
+    const r = await ksuExec(`[ -f ${src} ] || exit 44; if [ -e ${dst} ] || [ -L ${dst} ]; then exit 17; fi; mv -n ${src} ${dst} && [ ! -e ${src} ]`);
+    if (r.errno === 17) throw new Error('目标方案已存在');
     if (r.errno !== 0) throw new Error(r.stderr || '重命名失败');
     return { ok: true, name: t };
   }

@@ -1,79 +1,7 @@
-import { compileSingBoxRegex, toStringArray } from './analyzerHelpers';
+import {
+  compileSingBoxRegex, toStringArray, isRecord, ipToBigInt4, parseIpv6Words, matchIpv4Cidr, matchIpv6CidrWords
+} from './analyzerHelpers';
 import type { TraceStep } from './types';
-
-function ipToBigInt4(ip: string): number | null {
-  const parts = ip.split('.');
-  if (parts.length !== 4) return null;
-  let res = 0;
-  for (const p of parts) {
-    if (!/^\d+$/.test(p)) return null;
-    const n = Number(p);
-    if (n < 0 || n > 255) return null;
-    res = (res << 8) | n;
-  }
-  return res >>> 0;
-}
-
-function matchIpv4Cidr(ipNum: number, cidr: string): boolean {
-  const parts = cidr.split('/');
-  if (parts.length > 2) return false;
-  const netNum = ipToBigInt4(parts[0]);
-  if (netNum === null) return false;
-  let bits = 32;
-  if (parts.length === 2) {
-    if (!/^\d+$/.test(parts[1])) return false;
-    bits = Number(parts[1]);
-    if (!Number.isInteger(bits) || bits < 0 || bits > 32) return false;
-  }
-  if (bits === 0) return true;
-  if (bits === 32) return ipNum === netNum;
-  const mask = (~((1 << (32 - bits)) - 1)) >>> 0;
-  return (ipNum & mask) === (netNum & mask);
-}
-
-function parseIpv6Words(rawIp: string): number[] | null {
-  const ip = rawIp.split('%')[0].trim();
-  if (!ip.includes(':')) return null;
-  const halves = ip.split('::');
-  if (halves.length > 2) return null;
-  const left = halves[0] ? halves[0].split(':') : [];
-  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
-  if (halves.length === 1 && left.length !== 8) return null;
-  if (halves.length === 2 && left.length + right.length > 7) return null;
-  const zeros = Array(8 - left.length - right.length).fill('0');
-  const full = [...left, ...zeros, ...right];
-  if (full.length !== 8) return null;
-  const words: number[] = [];
-  for (const g of full) {
-    if (!/^[0-9a-fA-F]{1,4}$/.test(g)) return null;
-    words.push(parseInt(g, 16));
-  }
-  return words;
-}
-
-function matchIpv6CidrWords(ipWords: number[], cidr: string): boolean {
-  const parts = cidr.split('/');
-  if (parts.length > 2) return false;
-  const netWords = parseIpv6Words(parts[0]);
-  if (!netWords) return false;
-  let bits = 128;
-  if (parts.length === 2) {
-    if (!/^\d+$/.test(parts[1])) return false;
-    bits = Number(parts[1]);
-    if (!Number.isInteger(bits) || bits < 0 || bits > 128) return false;
-  }
-  if (bits === 0) return true;
-  const fullWords = Math.min(8, Math.floor(bits / 16));
-  for (let i = 0; i < fullWords; i++) {
-    if (ipWords[i] !== netWords[i]) return false;
-  }
-  const rem = bits % 16;
-  if (rem > 0 && fullWords < 8) {
-    const mask = (0xffff << (16 - rem)) & 0xffff;
-    if ((ipWords[fullWords] & mask) !== (netWords[fullWords] & mask)) return false;
-  }
-  return true;
-}
 
 function parseSimTarget(raw: string): { host: string; port?: number } {
   const t = raw.trim();
@@ -99,7 +27,7 @@ function matchDomainSuffix(domain: string, suffix: string): boolean {
 
 function normalizeQueryTypes(v: unknown): string[] {
   const list = Array.isArray(v) ? v : v !== undefined ? [v] : [];
-  return list.map((x) => {
+  return list.filter(x => typeof x === 'string' || typeof x === 'number').map((x) => {
     const s = String(x).trim().toUpperCase();
     if (s === '1') return 'A';
     if (s === '28') return 'AAAA';
@@ -122,9 +50,11 @@ export function simulateDomainMatch(
     ipVersion: 4 | 6;
     network?: 'tcp' | 'udp';
     port?: number;
+    inbound?: string;
     localRules?: Record<string, any>;
   }
 ): { dnsTrace: TraceStep[]; routeTrace: TraceStep[] } {
+  if (!isRecord(cfg)) return { dnsTrace: [], routeTrace: [] };
   const parsedTarget = parseSimTarget(input.domain);
   const domain = parsedTarget.host;
   const effPort = input.port || parsedTarget.port;
@@ -139,7 +69,8 @@ export function simulateDomainMatch(
     let portMatched = false;
     if (rule.port !== undefined) {
       hasPortRule = true;
-      const ports = (Array.isArray(rule.port) ? rule.port : [rule.port]).map(Number);
+      const ports = (Array.isArray(rule.port) ? rule.port : [rule.port])
+        .filter((p: unknown) => typeof p === 'string' || typeof p === 'number').map(Number);
       if (effPort && ports.includes(effPort)) portMatched = true;
     }
     if (rule.port_range !== undefined) {
@@ -169,175 +100,114 @@ export function simulateDomainMatch(
     );
   };
 
-  const matchSingleHeadlessRule = (rule: any): boolean => {
-    if (!rule || typeof rule !== 'object') return false;
-    if (rule.type === 'logical' && Array.isArray(rule.rules)) {
-      const res = rule.mode === 'or'
-        ? rule.rules.some((sub: any) => matchSingleHeadlessRule(sub))
-        : rule.rules.every((sub: any) => matchSingleHeadlessRule(sub));
-      return rule.invert ? !res : res;
+  type Match = boolean | 'unknown' | 'invalid';
+  function combine(values: Match[], or: boolean): Match {
+    if (values.includes('invalid')) return 'invalid';
+    if (values.includes(or)) return or;
+    return values.includes('unknown') ? 'unknown' : !or;
+  }
+  const invert = (m: Match, neg: boolean) => neg && typeof m === 'boolean' ? !m : m;
+  const known = new Set([
+    'type', 'invert', 'clash_mode', 'query_type', 'ip_version', 'network', 'inbound',
+    'domain', 'domain_suffix', 'domain_keyword', 'domain_regex', 'ip_cidr', 'ip_is_private',
+    'port', 'port_range', 'rule_set', 'package_name', 'process_name', 'protocol',
+    'action', 'outbound', 'server', 'method', 'no_drop', 'rcode', 'answer', 'ns', 'extra',
+    'strategy', 'disable_cache', 'rewrite_ttl', 'client_subnet', 'timeout', 'sniffer',
+    'udp_connect', 'udp_disable_domain_unmapping', 'override_address', 'override_port',
+    'udp_timeout', 'tls_fragment', 'tls_record_fragment', 'network_strategy', 'fallback_delay'
+  ]);
+  const evaluate = (r: any, dns: boolean, headless = false, depth = 0): Match => {
+    if (!isRecord(r) || depth > 64) return 'invalid';
+    if (r.type === 'logical') {
+      if (!['and', 'or'].includes(r.mode) || !Array.isArray(r.rules) || !r.rules.length) return 'invalid';
+      const values = r.rules.map((sub: any) => evaluate(sub, dns, headless, depth + 1));
+      return invert(combine(values, r.mode === 'or'), r.invert);
+    }
+    if ((r.type && r.type !== 'default') || r.rules !== undefined) return 'invalid';
+    const tests: Match[] = [];
+    if (Object.keys(r).some(k => !known.has(k)) || (dns && r.outbound)) tests.push('unknown');
+    if (r.inbound) tests.push(input.inbound ? toStringArray(r.inbound).includes(input.inbound) : 'unknown');
+    if (r.clash_mode) tests.push(toStringArray(r.clash_mode).some(m => m.toLowerCase() === input.clashMode.toLowerCase()));
+    if (r.query_type !== undefined) tests.push(dns ? normalizeQueryTypes(r.query_type).includes(input.queryType) : 'unknown');
+    if (r.ip_version !== undefined) {
+      const version = dns ? (input.queryType === 'AAAA' ? 6 : 4) : ip4 !== null ? 4 : ip6 ? 6 : input.ipVersion;
+      tests.push(r.ip_version === version);
+    }
+    if (r.network) tests.push(toStringArray(r.network).some(n => n.toLowerCase() === effNet));
+    for (const key of ['package_name', 'process_name']) {
+      if (r[key]) tests.push(toStringArray(r[key]).some(p => p.toLowerCase() === domain) ? true : 'unknown');
     }
 
-    let hasAnyGroup = false;
-    let ok = true;
-
-    const domHit = matchDomainGroup(rule);
-    if (domHit !== null) {
-      hasAnyGroup = true;
-      if (!domHit) ok = false;
-    }
-
-    const cidrs = toStringArray(rule.ip_cidr);
-    if (cidrs.length) {
-      hasAnyGroup = true;
-      const ipHit =
-        (ip4 !== null && cidrs.some((c) => !c.includes(':') && matchIpv4Cidr(ip4, c))) ||
-        (ip6 !== null && cidrs.some((c) => c.includes(':') && matchIpv6CidrWords(ip6, c)));
-      if (!ipHit) ok = false;
-    }
-
-    if (rule.port !== undefined || rule.port_range !== undefined) {
-      hasAnyGroup = true;
-      if (!matchPortCond(rule)) ok = false;
-    }
-
-    const pkgs = toStringArray(rule.package_name);
-    if (pkgs.length) {
-      hasAnyGroup = true;
-      if (!pkgs.some((p) => p.toLowerCase() === domain)) ok = false;
-    }
-
-    const procs = toStringArray(rule.process_name);
-    if (procs.length) {
-      hasAnyGroup = true;
-      if (!procs.some((p) => p.toLowerCase() === domain)) ok = false;
-    }
-
-    if (!hasAnyGroup) return false;
-    return rule.invert ? !ok : ok;
-  };
-
-  const matchInRuleSet = (rsName: string): boolean => {
-    const data = localSets[rsName];
-    if (!data || !Array.isArray(data.rules)) return false;
-    return data.rules.some((rule: any) => matchSingleHeadlessRule(rule));
-  };
-
-  const evalCond = (r: any, isDns: boolean): boolean => {
-    if (!r || typeof r !== 'object') return false;
-    if (r.type === 'logical' && Array.isArray(r.rules)) {
-      const res = r.mode === 'or'
-        ? r.rules.some((sub: any) => evalCond(sub, isDns))
-        : r.rules.every((sub: any) => evalCond(sub, isDns));
-      return r.invert ? !res : res;
-    }
-
-    let ok = true;
-    if (r.clash_mode && !toStringArray(r.clash_mode).some((m) => m.toLowerCase() === input.clashMode.toLowerCase())) ok = false;
-    if (isDns && r.query_type !== undefined) {
-      const qts = normalizeQueryTypes(r.query_type);
-      if (qts.length > 0 && !qts.includes(input.queryType.toUpperCase())) ok = false;
-    }
-    const effIpVer = ip4 !== null ? 4 : ip6 !== null ? 6 : input.ipVersion;
-    if (!isDns && r.ip_version && Number(r.ip_version) !== effIpVer) ok = false;
-    if (!isDns && r.network && !toStringArray(r.network).some((n) => n.toLowerCase() === effNet)) ok = false;
-    if (r.package_name && !toStringArray(r.package_name).some((p) => p.toLowerCase() === domain)) ok = false;
-    if (r.process_name && !toStringArray(r.process_name).some((p) => p.toLowerCase() === domain)) ok = false;
-
-    const domHit = matchDomainGroup(r);
-    if (domHit === false) ok = false;
-
+    const addresses: Match[] = [];
+    const hit = matchDomainGroup(r);
+    if (hit !== null) addresses.push(hit);
     if (r.ip_cidr) {
-      const cidrs = toStringArray(r.ip_cidr);
-      const matched =
-        (ip4 !== null && cidrs.some((c) => !c.includes(':') && matchIpv4Cidr(ip4, c))) ||
-        (ip6 !== null && cidrs.some((c) => c.includes(':') && matchIpv6CidrWords(ip6, c)));
-      if (!matched) ok = false;
+      addresses.push(!isIpInput ? 'unknown' : toStringArray(r.ip_cidr).some(c =>
+        ip4 !== null ? matchIpv4Cidr(ip4, c) : !!ip6 && matchIpv6CidrWords(ip6, c)));
     }
     if (r.ip_is_private) {
-      const isPriv4 = ip4 !== null && ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8', '169.254.0.0/16'].some((c) => matchIpv4Cidr(ip4, c));
-      const isPriv6 = ip6 !== null && ['fc00::/7', 'fe80::/10', '::1/128'].some((c) => matchIpv6CidrWords(ip6, c));
-      if (!isPriv4 && !isPriv6) ok = false;
+      const local4 = ip4 !== null && ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8', '169.254.0.0/16'].some(c => matchIpv4Cidr(ip4, c));
+      const local6 = !!ip6 && ['fc00::/7', 'fe80::/10', '::1/128'].some(c => matchIpv6CidrWords(ip6, c));
+      addresses.push(isIpInput ? local4 || local6 : 'unknown');
     }
+    if (addresses.length) tests.push(combine(addresses, true));
     if (r.rule_set) {
-      const sets = toStringArray(r.rule_set);
-      const matched = sets.some((rs) => {
-        if (rs in localSets) return matchInRuleSet(rs);
-        if (!isIpInput && (rs === 'cn' || rs === 'geosite-cn' || rs === 'cn-domain') && domain.endsWith('.cn')) return true;
-        return false;
+      if (headless) return 'invalid';
+      const results = toStringArray(r.rule_set).map((name): Match => {
+        const set = Object.hasOwn(localSets, name) ? localSets[name] : undefined;
+        if (!isRecord(set) || !Array.isArray(set.rules)) return 'unknown';
+        return combine(set.rules.map((sub: any) => evaluate(sub, dns, true, depth + 1)), true);
       });
-      if (!matched) ok = false;
+      tests.push(results.length ? combine(results, true) : 'invalid');
     }
-    if (r.port !== undefined || r.port_range !== undefined) {
-      if (!matchPortCond(r)) ok = false;
-    }
+    if (r.port !== undefined || r.port_range !== undefined) tests.push(effPort ? matchPortCond(r) : 'unknown');
     if (r.protocol) {
-      const protos = toStringArray(r.protocol).map((p) => p.toLowerCase());
-      const protoHit = (effPort === 53 && protos.includes('dns')) || (effNet === 'udp' && effPort === 123 && protos.includes('ntp'));
-      if (!protoHit) ok = false;
+      const proto = effPort === 53 ? 'dns' : effNet === 'udp' && effPort === 123 ? 'ntp' : '';
+      tests.push(proto ? toStringArray(r.protocol).includes(proto) : 'unknown');
     }
-    if (r.network_type || r.wifi_ssid) {
-      ok = false;
-    }
-    return r.invert ? !ok : ok;
+    if (headless && tests.length === 0) return 'invalid';
+    return invert(combine(tests, false), r.invert);
   };
 
-  const summarize = (r: any): string => {
-    const parts: string[] = [];
-    if (r.type === 'logical') parts.push(`${r.mode?.toUpperCase()}(${(r.rules || []).map(summarize).join(', ')})`);
-    if (r.clash_mode) parts.push(`mode=${toStringArray(r.clash_mode).join('|')}`);
-    if (r.network) parts.push(`net=${toStringArray(r.network).join('|')}`);
-    if (r.query_type !== undefined) parts.push(`qtype=${normalizeQueryTypes(r.query_type).join('|')}`);
-    if (r.ip_version) parts.push(`ipv${r.ip_version}`);
-    if (r.port !== undefined) parts.push(`port=${Array.isArray(r.port) ? r.port.join(',') : r.port}`);
-    if (r.package_name) parts.push(`pkg[${toStringArray(r.package_name).slice(0, 2).join(',')}…]`);
-    if (r.domain_suffix) parts.push(`suffix[${toStringArray(r.domain_suffix).slice(0, 2).join(',')}${toStringArray(r.domain_suffix).length > 2 ? '…' : ''}]`);
-    if (r.domain_regex) parts.push(`regex[${toStringArray(r.domain_regex)[0]}]`);
-    if (r.rule_set) parts.push(`rule_set=${toStringArray(r.rule_set).join(',')}`);
-    if (r.protocol) parts.push(`proto=${toStringArray(r.protocol).join(',')}`);
-    if (r.ip_cidr) parts.push(`cidr=${toStringArray(r.ip_cidr).join(',')}`);
-    if (r.ip_is_private) parts.push('ip_is_private');
-    if (r.invert) parts.push('(取反)');
-    if (parts.length === 0) parts.push('无条件匹配');
-    return parts.join(' & ');
-  };
-
-  const dnsTrace: TraceStep[] = [];
-  const dnsRules = Array.isArray(cfg.dns?.rules) ? cfg.dns.rules : [];
-  let dnsHit = false;
-  for (let i = 0; i < dnsRules.length; i++) {
-    const r = dnsRules[i];
-    const matched = !dnsHit && !isIpInput && evalCond(r, true);
-    const result = r.server
-      ? `server → ${r.server}`
-      : r.action
-        ? `${r.action}${r.rcode ? `(${r.rcode})` : ''}`
-        : 'server → ?';
-    dnsTrace.push({ index: i + 1, matched, summary: summarize(r), result });
-    if (matched) dnsHit = true;
-  }
-  if (!dnsHit && !isIpInput) {
-    dnsTrace.push({ index: dnsRules.length + 1, matched: true, summary: 'dns.final 兜底', result: `server → ${cfg.dns?.final || '默认'}` });
+  function summarize(r: any): string {
+    if (!isRecord(r)) return '无效规则';
+    if (r.type === 'logical') {
+      return (r.invert ? '取反 ' : '') + r.mode.toUpperCase() + '(' + r.rules.map(summarize).join(', ') + ')';
+    }
+    const parts = Object.keys(r)
+      .filter(k => !['type', 'action', 'server', 'method', 'rcode'].includes(k) && (k !== 'outbound' || Array.isArray(r[k])))
+      .map(k => k + '=' + JSON.stringify(r[k]));
+    return parts.join(' & ') || '无条件匹配';
   }
 
-  const routeTrace: TraceStep[] = [];
-  const routeRules = Array.isArray(cfg.route?.rules) ? cfg.route.rules : [];
-  let routeHit = false;
-  for (let i = 0; i < routeRules.length; i++) {
-    const r = routeRules[i];
-    const isNonTerminal = r.action === 'sniff' || r.action === 'route-options' || r.action === 'resolve';
-    const matched = !routeHit && evalCond(r, false);
-    const result = r.outbound
-      ? `outbound → ${r.outbound}`
-      : r.action
-        ? `action: ${r.action}${r.method ? `(${r.method})` : ''}`
-        : 'outbound → ?';
-    routeTrace.push({ index: i + 1, matched, summary: summarize(r), result });
-    if (matched && !isNonTerminal) routeHit = true;
+  function trace(dns: boolean): TraceStep[] {
+    const section = dns ? cfg.dns : cfg.route;
+    const rules = Array.isArray(section?.rules) ? section.rules : [];
+    const steps: TraceStep[] = [];
+    let terminal = dns && isIpInput;
+    const label = dns ? 'server → ' : 'outbound → ';
+    for (const [i, rule] of rules.entries()) {
+      const state = evaluate(rule, dns);
+      if (state === 'invalid') {
+        steps.push({ index: i + 1, matched: false, summary: '无效规则或 logical 子规则结构错误', result: '已跳过' });
+        continue;
+      }
+      const matched = !terminal && state === true;
+      const target = dns ? rule.server : rule.outbound;
+      const param = dns ? rule.rcode : rule.method;
+      const action = typeof rule.action === 'string' ? rule.action : '';
+      const result = typeof target === 'string' ? label + target : action
+        ? (dns ? '' : 'action: ') + action + (typeof param === 'string' ? '(' + param + ')' : '')
+        : label + '?';
+      const summary = state === 'unknown' ? '无法确定（缺少上下文或规则集） ' + summarize(rule) : summarize(rule);
+      steps.push({ index: i + 1, matched, summary, result });
+      if (matched && action !== 'route-options' && (dns || !['sniff', 'resolve'].includes(action))) terminal = true;
+    }
+    if (!terminal) steps.push({
+      index: rules.length + 1, matched: true, summary: (dns ? 'dns' : 'route') + '.final 兜底',
+      result: label + (typeof section?.final === 'string' ? section.final : '默认')
+    });
+    return steps;
   }
-  if (!routeHit) {
-    routeTrace.push({ index: routeRules.length + 1, matched: true, summary: 'route.final 兜底', result: `outbound → ${cfg.route?.final || '默认'}` });
-  }
-
-  return { dnsTrace, routeTrace };
+  return { dnsTrace: trace(true), routeTrace: trace(false) };
 }

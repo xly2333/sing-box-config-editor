@@ -1,0 +1,209 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import zlib from 'node:zlib';
+import { setTimeout as delay } from 'node:timers/promises';
+import { editor, listen } from './fixtures.mjs';
+
+const cfg = 'sing-box/config.json';
+
+test('A-04 gzip failure has one completed error response', async t => {
+  const { server, put } = await editor(t);
+  put('dist/fail.js', 'a'.repeat(1200));
+  const req = { method: 'GET', url: '/fail.js', headers: { 'accept-encoding': 'gzip' } };
+  const statuses = [];
+  const res = {
+    writeHead(code) { statuses.push(code); this.headersSent = true; },
+    end() { this.writableEnded = true; }
+  };
+  const original = Object.getOwnPropertyDescriptor(zlib, 'gzipSync');
+  try {
+    Object.defineProperty(zlib, 'gzipSync', { ...original, value() { throw new Error('injected'); } });
+    await server.listeners('request')[0](req, res);
+  } finally { Object.defineProperty(zlib, 'gzipSync', original); }
+  assert.deepEqual(statuses, [500]);
+  assert.equal(res.writableEnded, true);
+});
+
+test('A-30 gzip negotiation and cache revalidation', async t => {
+  const { base, put, file } = await editor(t);
+  const get = encoding => fetch(base + '/app.js', { headers: { 'accept-encoding': encoding } });
+  put('dist/app.js', 'a'.repeat(2048));
+  const plain = await get('gzip;q=0, *;q=1');
+  assert.equal(plain.headers.get('content-encoding'), null);
+  await plain.text();
+  for (const [c, time, length] of [['a', 100, 2048], ['b', 200, 2048], ['c', 200, 2049]]) {
+    put('dist/app.js', c.repeat(length));
+    fs.utimesSync(file('dist/app.js'), time, time);
+    const resp = await get('GZIP;q=0.8');
+    assert.equal(resp.headers.get('content-encoding'), 'gzip');
+    assert.equal(await resp.text(), c.repeat(length));
+  }
+});
+
+test('A-07 stale workDir fails on every mutation path before side effects', async t => {
+  const { api, root, dir, read } = await editor(t);
+  for (const route of ['fs/write', 'file', 'env/workdir', 'service', 'profiles/save', 'profiles/delete',
+    'profiles/rename', 'profiles/activate', 'box4/update', 'box4/fix-cgnat', 'sub/fetch']) {
+    for (const [body, headers] of [[{ expectedWorkDir: root }, {}], [{}, { 'X-SB-WorkDir': root }]]) {
+      const r = await api(route, { rel: 'config.json', content: '{"stale":1}', ...body }, headers);
+      assert.equal(r.status, 409, route);
+      assert.equal(r.error, 'workDir mismatch');
+    }
+  }
+  assert.equal(read(cfg), '{}');
+  assert.equal((await api('file', { expectedWorkDir: dir + '/.', rel: 'config.json', content: '{}' })).status, 200);
+});
+
+test('A-08 no missing, coerced or blank content', async t => {
+  const { api, read } = await editor(t);
+  for (const content of [undefined, 42, null, {}, ' ', '']) {
+    assert.equal((await api('fs/write', { rel: 'config.json', content })).status, 400);
+    assert.equal(read(cfg), '{}');
+  }
+});
+
+test('A-12 bounded disk read', async t => {
+  const { api, put } = await editor(t);
+  const bytes = 'a'.repeat(16 * 1024 * 1024 + 1);
+  put('sing-box/large', bytes);
+  assert.equal((await api('fs/read?rel=large')).status, 413);
+});
+
+test('A-31 structured 413 before disconnect', async t => {
+  const { api } = await editor(t);
+  const bytes = 'a'.repeat(16 * 1024 * 1024 + 1);
+  const r = await api('fs/write', { rel: 'config.json', content: bytes });
+  assert.equal(r.status, 413);
+  assert.equal(r.ok, false);
+});
+
+test('A-34 status codes for invalid routes and empty names', async t => {
+  const { api } = await editor(t);
+  assert.equal((await api('profiles/delete', {})).status, 400);
+  assert.equal((await api('profiles/unrecognized', {})).status, 405);
+  assert.deepEqual((await api('fs/list?rel=config.json')).entries, []);
+});
+
+test('A-46 duplicate extension identifies a single existing profile', async t => {
+  const { api, read } = await editor(t);
+  const save = (name, content) => api('profiles/save', { name, content });
+  await save('lab', '{"first":1}');
+  const second = await save('lab.json.json', '{"second":2}');
+  assert.equal(second.name, 'lab.json');
+  await save(second.name, '{"updated":3}');
+  assert.equal(read('sing-box/.editor-profiles/lab.json'), '{"first":1}');
+  assert.equal((await api('profiles/activate', { name: second.name, forceSkipCheck: true })).content, '{"updated":3}');
+  assert.equal((await api('profiles/rename', { from: second.name, to: 'second' })).status, 200);
+  await api('profiles/delete', { name: 'second' });
+  assert.deepEqual((await api('profiles')).profiles.map(p => p.name), ['lab']);
+});
+
+test('D-P0-05 profile JSONC validation at save and activation', async t => {
+  const { api, read, put } = await editor(t);
+  const save = content => api('profiles/save', { name: 'test', content });
+  for (const v of [undefined, '{}/*', '{"a":1,,}', '[]', 'null', '{,}', '']) assert.equal((await save(v)).status, 400);
+  assert.equal((await save('/*ok*/{"a":",]",}')).status, 200);
+  put('sing-box/.editor-profiles/test.json', '[]');
+  assert.equal((await api('profiles/activate', { name: 'test', forceSkipCheck: true })).status, 400);
+  assert.equal(read(cfg), '{}');
+});
+
+test('D-P0-05 skipped check needs explicit boolean true', async t => {
+  const { api, put, read } = await editor(t);
+  put('sing-box/.editor-profiles/test.json', '{"a":1}');
+  const activate = forceSkipCheck => api('profiles/activate', { name: 'test', forceSkipCheck });
+  for (const flag of [undefined, 'true', 1]) {
+    const r = await activate(flag);
+    assert.deepEqual([r.status, r.ok, r.skipped, r.needsConfirm], [409, false, true, true]);
+  }
+  assert.equal(read(cfg), '{}');
+  assert.equal((await activate(true)).status, 200);
+  assert.equal(read(cfg), '{"a":1}');
+});
+
+test('D-P0-03 backup failure aborts file, profile, box4 and subscription writes', async t => {
+  const { put, read, api } = await editor(t);
+  const url = await listen(t, http.createServer((_, res) => res.end('socks://one.invalid:1080')));
+  put('sing-box/source/cache.json', '{"outbounds":[]}');
+  put('sing-box/.editor-profiles/p.json', '{"new":1}');
+  put('sing-box/.editor-backups', 'not a directory');
+  for (const [route, body, file] of [
+    ['fs/write', { rel: 'config.json', content: '{"new":1}', backup: false }, cfg],
+    ['profiles/save', { name: 'p', content: '{}' }, 'sing-box/.editor-profiles/p.json'],
+    ['profiles/activate', { name: 'p', forceSkipCheck: true }, cfg],
+    ['box4/update', { BLOCK_QUIC: 1 }, 'scripts/tproxy.conf'],
+    ['sub/fetch', { url, savePath: 'source/cache.json' }, 'sing-box/source/cache.json']
+  ]) {
+    const before = read(file);
+    assert.equal((await api(route, body)).status, 500, route);
+    assert.equal(read(file), before);
+  }
+});
+
+test('D-P0-01 normalized config and local rules including batch tags are protected', async t => {
+  const { put, api } = await editor(t);
+  const url = await listen(t, http.createServer((_, res) => res.end('socks://one.invalid:1080')));
+  put(cfg, JSON.stringify({ route: { rule_set: [{ tag: ['a', 'b'], type: 'local', path: './source/{tag}.json' }] } }));
+  put('sing-box/source/r.json', '{"rules":[]}');
+  for (const savePath of ['source/../config.json', 'configs/main.json', 'source/a.json', 'source/r.json']) {
+    assert.equal((await api('sub/fetch', { url, savePath })).status, 409, savePath);
+  }
+});
+
+test('A-26 partial conversion leaves last snapshot intact', async t => {
+  const { put, read, api } = await editor(t);
+  const upstream = http.createServer((_, res) => res.end(
+    'proxies:\n  - {type: socks5, name: one, server: a, port: 1}\n  - {name: bad, type: unsupported}'));
+  const url = await listen(t, upstream);
+  put('sing-box/source/cache.json', '{"outbounds":[]}');
+  const r = await api('sub/fetch', { url, savePath: 'source/cache.json' });
+  assert.deepEqual([r.status, r.nodeCount, r.total], [422, 1, 2]);
+  assert.equal(read('sing-box/source/cache.json'), '{"outbounds":[]}');
+});
+
+test('A-47 serialized fetch and backup survive out-of-order network timing', async t => {
+  const { api, read } = await editor(t);
+  let hit = 0, active = 0, peak = 0, seen;
+  const ready = new Promise(resolve => { seen = resolve; });
+  const url = await listen(t, http.createServer(async (_, res) => {
+    const n = ++hit;
+    peak = Math.max(peak, ++active);
+    if (n === 1) { seen(); await delay(100); }
+    res.end('socks://one.invalid:1080#n' + n);
+    active--;
+  }));
+  const first = api('sub/fetch', { url, savePath: 'source/cache.json' });
+  await ready;
+  const second = api('sub/fetch', { url, savePath: './source/cache.json' });
+  const [a, b] = await Promise.all([first, second]);
+  assert.deepEqual([a.status, b.status, peak], [200, 200, 1]);
+  assert.match(read('sing-box/source/cache.json'), /"n2"/);
+  assert.match(read('sing-box/.editor-backups/' + b.backupName), /"n1"/);
+});
+
+test('A-07 stale in-flight subscription cannot commit after a directory switch', async t => {
+  const { api, file, put, dir } = await editor(t);
+  let ready, finish;
+  const started = new Promise(resolve => { ready = resolve; });
+  const url = await listen(t, http.createServer((_, res) => {
+    finish = () => res.end('socks://one.invalid:1080');
+    ready();
+  }));
+  put('alternate/config.json', '{}');
+  const pending = api('sub/fetch', { url, expectedWorkDir: dir, savePath: 'source/cache.json' });
+  await started;
+  assert.equal((await api('env/workdir', { workDir: file('alternate') })).status, 200);
+  finish();
+  assert.equal((await pending).status, 409);
+  for (const folder of ['alternate', 'sing-box']) assert.ok(!fs.existsSync(file(folder + '/source/cache.json')));
+});
+
+test('A-35 absent flags stay optional instead of false, zero or null', async t => {
+  const { api } = await editor(t);
+  const info = await api('box4/extra');
+  for (const field of ['blockQuic', 'perfMode', 'proxyIpv6', 'appProxyEnable']) {
+    assert.equal(info[field], undefined);
+  }
+});

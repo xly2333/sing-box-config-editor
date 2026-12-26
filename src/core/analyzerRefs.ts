@@ -1,4 +1,4 @@
-import { extractResolverServer, toStringArray } from './analyzerHelpers';
+import { isRecord, extractResolverServer, toStringArray } from './analyzerHelpers';
 import type { ExpandedRuleSet, LintIssue } from './types';
 
 export interface RefCheckContext {
@@ -56,7 +56,7 @@ export function checkConfigReferences(ctx: RefCheckContext, issues: LintIssue[])
 
   const checkResolverRef = (val: unknown, where: string) => {
     const srv = extractResolverServer(val);
-    if (srv && dnsServerTags.length > 0 && !dnsServerSet.has(srv)) {
+    if (srv && !dnsServerSet.has(srv)) {
       issues.push({
         id: `ref-resolver-${where}-${srv}`,
         severity: 'error',
@@ -79,7 +79,7 @@ export function checkConfigReferences(ctx: RefCheckContext, issues: LintIssue[])
       detail: '请检查 outbounds 或 endpoints 列表中是否存在该 tag。'
     });
   }
-  if (typeof cfg.dns?.final === 'string' && cfg.dns.final.trim() && dnsServerTags.length > 0 && !dnsServerSet.has(cfg.dns.final)) {
+  if (typeof cfg.dns?.final === 'string' && cfg.dns.final.trim() && !dnsServerSet.has(cfg.dns.final)) {
     issues.push({
       id: `ref-dns-final-${cfg.dns.final}`,
       severity: 'error',
@@ -90,6 +90,12 @@ export function checkConfigReferences(ctx: RefCheckContext, issues: LintIssue[])
   }
 
   for (const r of allDnsConds) {
+    for (const tag of toStringArray(r.outbound)) {
+      if (tag && tag !== 'any' && !outboundSet.has(tag)) issues.push({
+        id: 'ref-dns-ob-' + tag, severity: 'error', category: 'reference',
+        title: 'DNS 规则引用不存在的出站', detail: '未定义出站 ' + tag
+      });
+    }
     for (const rs of toStringArray(r.rule_set)) {
       if (!ruleSetSet.has(rs)) {
         issues.push({
@@ -101,7 +107,7 @@ export function checkConfigReferences(ctx: RefCheckContext, issues: LintIssue[])
         });
       }
     }
-    if (typeof r.server === 'string' && dnsServerTags.length > 0 && !dnsServerSet.has(r.server)) {
+    if (typeof r.server === 'string' && r.server.trim() && !dnsServerSet.has(r.server)) {
       issues.push({
         id: `ref-dns-srv-${r.server}`,
         severity: 'error',
@@ -168,10 +174,39 @@ export function checkConfigReferences(ctx: RefCheckContext, issues: LintIssue[])
     }
   }
 
+  // Topologically remove all nodes with no dependencies. A non-empty
+  // remainder proves a cycle, including selector → detour → selector.
+  const pending = new Map<string, number>();
+  const parents = new Map<string, string[]>();
+  for (const ob of [...outbounds, ...endpoints]) {
+    if (typeof ob?.tag !== 'string' || pending.has(ob.tag)) continue;
+    const deps = [...toStringArray(ob.outbounds), ...toStringArray(ob.detour)].filter(t => outboundSet.has(t));
+    pending.set(ob.tag, deps.length);
+    for (const tag of deps) {
+      if (!parents.has(tag)) parents.set(tag, []);
+      parents.get(tag)!.push(ob.tag);
+    }
+  }
+  const leaves = [...pending.keys()].filter(tag => !pending.get(tag));
+  while (leaves.length) {
+    const tag = leaves.pop()!;
+    pending.delete(tag);
+    for (const parent of parents.get(tag) ?? []) {
+      const left = pending.get(parent)! - 1;
+      pending.set(parent, left);
+      if (!left) leaves.push(parent);
+    }
+  }
+  if (pending.size) issues.push({
+    id: 'ref-ob-cycle', severity: 'error', category: 'reference', title: '出站引用成环',
+    detail: '请检查策略组成员与 detour，受影响的标签有 ' + [...pending.keys()].join('、')
+  });
+
   for (const ob of outbounds) {
     const subObs = toStringArray(ob?.outbounds);
     const provRefs = [...toStringArray(ob?.providers), ...toStringArray(ob?.outbound_providers)];
-    if ((ob?.type === 'selector' || ob?.type === 'urltest') && subObs.length === 0 && provRefs.length === 0 && !ob?.use_all_providers) {
+    const dynamic = (ob?.use_all_providers && providerSet.size > 0) || provRefs.some(t => providerSet.has(t));
+    if ((ob?.type === 'selector' || ob?.type === 'urltest') && subObs.length === 0 && !dynamic) {
       issues.push({
         id: `empty-group-${ob.tag}`,
         severity: 'error',
@@ -180,7 +215,7 @@ export function checkConfigReferences(ctx: RefCheckContext, issues: LintIssue[])
         detail: '空策略组会导致 sing-box 启动失败，请添加至少一个出站或绑定订阅。'
       });
     }
-    if (ob?.type === 'selector' && typeof ob.default === 'string' && ob.default && !ob.use_all_providers && provRefs.length === 0 && !subObs.includes(ob.default)) {
+    if (ob?.type === 'selector' && typeof ob.default === 'string' && ob.default && !dynamic && !subObs.includes(ob.default)) {
       issues.push({
         id: `ref-ob-default-${ob.tag}-${ob.default}`,
         severity: 'error',
@@ -248,9 +283,9 @@ export function checkConfigReferences(ctx: RefCheckContext, issues: LintIssue[])
     }
   }
 
-  if (httpClientTags.length > 0) {
+  {
     const checkHttpClientRef = (ref: unknown, where: string) => {
-      if (typeof ref === 'string' && !httpClientSet.has(ref)) {
+      if (typeof ref === 'string' && ref.trim() && !httpClientSet.has(ref)) {
         issues.push({
           id: `ref-http-${where}-${ref}`,
           severity: 'error',
@@ -261,6 +296,7 @@ export function checkConfigReferences(ctx: RefCheckContext, issues: LintIssue[])
       }
     };
     checkHttpClientRef(cfg.route?.default_http_client, 'route.default_http_client');
+    dnsServers.forEach((srv: any, i) => checkHttpClientRef(srv?.http_client, 'dns.servers[' + i + ']'));
     providers.forEach((p: any) => checkHttpClientRef(p?.http_client, `providers[${p?.tag}]`));
     expandedRuleSets.forEach((rs) => checkHttpClientRef(rs.http_client, `rule_set[${rs.tag}]`));
   }
@@ -295,4 +331,56 @@ export function checkConfigReferences(ctx: RefCheckContext, issues: LintIssue[])
       }
     }
   }
+}
+
+type Path = (string | number)[];
+type Reference = { path: Path; owner: Record<string, any>; key: string; tags: string[] };
+
+// Only tag-bearing fields are visited. In particular, DNS server names and
+// route targets live in different namespaces.
+export function outboundReferences(cfg: any): Reference[] {
+  const refs: Reference[] = [];
+  const field = (owner: any, path: Path, key: string) => {
+    if (!isRecord(owner)) return;
+    const tags = toStringArray(owner[key]);
+    if (tags.length) refs.push({ path: [...path, key], key, owner, tags });
+  };
+  function rules(items: any, path: Path) {
+    if (!Array.isArray(items)) return;
+    items.forEach((r, i) => {
+      field(r, [...path, i], 'outbound');
+      if (r?.type === 'logical') rules(r.rules, [...path, i, 'rules']);
+    });
+  }
+  for (const section of ['route', 'dns']) rules(cfg?.[section]?.rules, [section, 'rules']);
+  field(cfg?.route, ['route'], 'final');
+  const visit = (items: any, path: Path, keys: string[]) => {
+    if (Array.isArray(items)) items.forEach((v, i) => keys.forEach(k => field(v, [...path, i], k)));
+  };
+  visit(cfg?.outbounds, ['outbounds'], ['outbounds', 'default', 'detour']);
+  visit(cfg?.dns?.servers, ['dns', 'servers'], ['detour', 'endpoint']);
+  visit(cfg?.route?.rule_set, ['route', 'rule_set'], ['download_detour']);
+  for (const key of ['http_clients', 'endpoints', 'providers', 'outbound_providers', 'services']) {
+    visit(cfg?.[key], [key], ['detour', 'download_detour']);
+  }
+  field(cfg?.experimental?.clash_api, ['experimental', 'clash_api'], 'external_ui_download_detour');
+  field(cfg?.ntp, ['ntp'], 'detour');
+  return refs;
+}
+
+// A legacy DNS outbound has a direct action equivalent only as a route
+// target. Retain its definition if a group, dialer or final still needs it.
+export function blockedDnsOutbounds(cfg: any): Map<string, string> {
+  const blocked = new Map<string, string>();
+  const legacy = new Set<string>();
+  if (Array.isArray(cfg?.outbounds)) for (const o of cfg.outbounds) {
+    if (o?.type === 'dns' && typeof o.tag === 'string') legacy.add(o.tag);
+  }
+  if (!legacy.size) return blocked;
+  for (const { path, owner, tags } of outboundReferences(cfg)) {
+    if (path[0] === 'route' && path[1] === 'rules' && path.length === 4
+      && typeof owner.outbound === 'string' && (!owner.action || owner.action === 'route')) continue;
+    for (const tag of tags) if (legacy.has(tag)) blocked.set(tag, path.join('.'));
+  }
+  return blocked;
 }

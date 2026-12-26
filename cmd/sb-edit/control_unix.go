@@ -1,128 +1,103 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
-func controlUnixSvc(workDir, explicitBoxRoot, binName, action, cfgFile string) serviceResult {
-	br := detectBoxRoot(workDir, explicitBoxRoot)
-	svcScript := filepath.Join(br, "scripts", "box.service")
-	_, hasSvc := os.Stat(svcScript)
-	proxyScript, enableArg, disableArg := detectProxyScript(br)
-
-	if hasSvc != nil {
-		if action == "recover" || action == "stop" {
-			killExactCoreProcess(binName)
-			r := isProcessRunning(binName)
-			return serviceResult{OK: true, Running: &r, Message: "已终止 " + binName + " 进程"}
-		}
-		return serviceResult{OK: false, Message: fmt.Sprintf("未找到 %s，请在终端执行 %s", svcScript, action)}
+func controlUnixSvc(wd, explicitRoot, act, config string) serviceResult {
+	root := detectBoxRoot(wd, explicitRoot)
+	svc := filepath.Join(root, "scripts", "box.service")
+	_, svcErr := os.Stat(svc)
+	proxy, on, off := detectProxyScript(root)
+	start := act == "start" || act == "restart"
+	if !start && act != "stop" && act != "recover" {
+		return serviceResult{Message: "不支持的操作: " + act}
 	}
-
-	if action == "start" || action == "restart" {
-		if chk := checkDiskConfigBeforeStart(workDir, explicitBoxRoot, cfgFile); chk != nil && !chk.OK {
-			return serviceResult{OK: false, Message: "sing-box check 未通过，已中止操作以防断网：\n" + chk.Output}
+	rel := firstNonEmpty(strings.TrimSpace(config), "config.json")
+	full, err := resolveSafeFilePath(wd, rel)
+	if err != nil {
+		return serviceResult{Message: err.Error()}
+	}
+	if svcErr == nil || proxy != "" {
+		if !sameFile(wd, filepath.Join(root, "sing-box")) || !samePath(full, filepath.Join(wd, "config.json")) {
+			return serviceResult{Message: "box4 脚本仅支持其 sing-box/config.json，请先激活为启动配置"}
 		}
 	}
-
+	if start {
+		if svcErr != nil {
+			return serviceResult{Message: "未找到 box.service"}
+		}
+		if chk := checkDiskConfigBeforeStart(wd, explicitRoot, rel); !chk.OK {
+			return serviceResult{Message: "无法启动: " + chk.Output}
+		}
+	}
 	var logs []string
-	addLog := func(tag, out string, err error) {
-		if out != "" {
-			logs = append(logs, fmt.Sprintf("[%s] %s", tag, out))
-		} else if err != nil {
-			logs = append(logs, fmt.Sprintf("[%s] %v", tag, err))
+	var failure error
+	run := func(path, arg string) {
+		out, e := runShellScript(path, arg)
+		if e != nil {
+			failure = errors.Join(failure, e)
+			out += " " + e.Error()
+		}
+		logs = append(logs, fmt.Sprintf("[%s %s] %s", filepath.Base(path), arg, out))
+	}
+	if act != "start" {
+		canStop := svcErr == nil
+		if canStop {
+			own, foreign, e := scopedProcesses(wd, explicitRoot, rel)
+			if e != nil {
+				failure = e
+			} else if foreign || len(own) > 1 {
+				failure = errors.New("检测到其他配置或无法确认归属，拒绝调用停止脚本")
+			}
+			canStop = failure == nil
+			if !canStop && act != "recover" {
+				return serviceResult{Message: failure.Error()}
+			}
+		}
+		if act == "recover" {
+			for _, pair := range [][2]string{{"box.tproxy", "stop"}, {"box.iptables", "disable"}} {
+				script := filepath.Join(root, "scripts", pair[0])
+				if _, e := os.Stat(script); e == nil {
+					run(script, pair[1])
+				} else if !os.IsNotExist(e) {
+					failure = errors.Join(failure, e)
+				}
+			}
+		} else if proxy != "" {
+			run(proxy, off)
+		}
+		if canStop {
+			run(svc, "stop")
+		} else if svcErr != nil && !os.IsNotExist(svcErr) {
+			failure = errors.Join(failure, svcErr)
+		}
+		if svcErr != nil || act == "recover" {
+			failure = errors.Join(failure, stopWorkspace(wd, explicitRoot, config))
+		} else if ps, _, e := scopedProcesses(wd, explicitRoot, rel); e != nil {
+			failure = errors.Join(failure, e)
+		} else if len(ps) > 0 {
+			failure = errors.Join(failure, errors.New("内核未退出"))
 		}
 	}
-
-	switch action {
-	case "start":
-		out, err := runShellScript(svcScript, "start")
-		addLog("box.service start", out, err)
-		if err != nil {
-			r := isProcessRunning(binName)
-			return serviceResult{OK: false, Running: &r, Message: strings.Join(logs, "\n")}
+	if start && failure == nil {
+		run(svc, "start")
+		if failure == nil {
+			failure = waitForStart(wd, explicitRoot, rel)
 		}
-		proxyOK := true
-		if proxyScript != "" {
-			out2, err2 := runShellScript(proxyScript, enableArg)
-			addLog(filepath.Base(proxyScript)+" "+enableArg, out2, err2)
-			if err2 != nil {
-				proxyOK = false
+		if failure == nil && proxy != "" {
+			if b := detectBox4(wd, explicitRoot); b == nil || b.ProxyMethod != "CORE" {
+				run(proxy, on)
 			}
 		}
-		r := isProcessRunning(binName)
-		msg := strings.Join(logs, "\n")
-		if msg == "" {
-			msg = "box4 服务与透明代理已启动"
-		}
-		return serviceResult{OK: proxyOK, Running: &r, Message: msg}
-
-	case "stop":
-		if proxyScript != "" {
-			out, err := runShellScript(proxyScript, disableArg)
-			addLog(filepath.Base(proxyScript)+" "+disableArg, out, err)
-		}
-		out2, err2 := runShellScript(svcScript, "stop")
-		addLog("box.service stop", out2, err2)
-		r := isProcessRunning(binName)
-		msg := strings.Join(logs, "\n")
-		if msg == "" {
-			msg = "box4 服务与透明代理已停止"
-		}
-		return serviceResult{OK: err2 == nil, Running: &r, Message: msg}
-
-	case "restart":
-		if proxyScript != "" {
-			out, err := runShellScript(proxyScript, disableArg)
-			addLog(filepath.Base(proxyScript)+" "+disableArg, out, err)
-		}
-		out1, err1 := runShellScript(svcScript, "stop")
-		addLog("box.service stop", out1, err1)
-		time.Sleep(1 * time.Second)
-		out2, err2 := runShellScript(svcScript, "start")
-		addLog("box.service start", out2, err2)
-		if err2 != nil {
-			r := isProcessRunning(binName)
-			return serviceResult{OK: false, Running: &r, Message: strings.Join(logs, "\n")}
-		}
-		proxyOK := true
-		if proxyScript != "" {
-			out3, err3 := runShellScript(proxyScript, enableArg)
-			addLog(filepath.Base(proxyScript)+" "+enableArg, out3, err3)
-			if err3 != nil {
-				proxyOK = false
-			}
-		}
-		r := isProcessRunning(binName)
-		msg := strings.Join(logs, "\n")
-		if msg == "" {
-			msg = "box4 服务已安全重启并应用新配置"
-		}
-		return serviceResult{OK: proxyOK, Running: &r, Message: msg}
-
-	case "recover":
-		for _, pair := range [][2]string{
-			{filepath.Join(br, "scripts", "box.tproxy"), "stop"},
-			{filepath.Join(br, "scripts", "box.iptables"), "disable"},
-		} {
-			if _, err := os.Stat(pair[0]); err == nil {
-				out, err := runShellScript(pair[0], pair[1])
-				addLog(filepath.Base(pair[0])+" "+pair[1], out, err)
-			}
-		}
-		out2, err2 := runShellScript(svcScript, "stop")
-		addLog("box.service stop", out2, err2)
-		killExactCoreProcess(binName)
-		r := isProcessRunning(binName)
-		msg := "紧急恢复网络完成：已撤回透明代理规则并停止内核。"
-		if len(logs) > 0 {
-			msg += "\n" + strings.Join(logs, "\n")
-		}
-		return serviceResult{OK: true, Running: &r, Message: msg}
 	}
-	return serviceResult{OK: false, Message: "不支持的操作: " + action}
+	if failure != nil {
+		logs = append(logs, failure.Error())
+	}
+	running := workspaceRunning(wd, explicitRoot)
+	return serviceResult{OK: failure == nil, Running: &running, Message: strings.Join(logs, "\n")}
 }

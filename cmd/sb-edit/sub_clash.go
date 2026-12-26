@@ -16,260 +16,26 @@ func parseLeadingInt(s string) int {
 	return 0
 }
 
-func stripYAMLInlineComment(s string) string {
-	s = strings.TrimSpace(s)
-	if len(s) == 0 {
-		return ""
-	}
-	var quote byte
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if quote != 0 {
-			if ch == quote && (i == 0 || s[i-1] != '\\') {
-				quote = 0
-			}
-			continue
-		}
-		if ch == '"' || ch == '\'' {
-			quote = ch
-		} else if ch == '#' && (i == 0 || s[i-1] == ' ' || s[i-1] == '\t') {
-			return strings.TrimSpace(s[:i])
-		}
-	}
-	return s
-}
-
-func splitInlineYAMLMapInto(body, prefix string, out map[string]string) {
-	depth := 0
-	var quote byte
-	start := 0
-	push := func(seg string) {
-		idx := strings.IndexByte(seg, ':')
-		if idx <= 0 {
-			return
-		}
-		k := strings.TrimSpace(seg[:idx])
-		rawV := strings.TrimSpace(seg[idx+1:])
-		if k == "" {
-			return
-		}
-		if strings.HasPrefix(rawV, "{") && strings.HasSuffix(rawV, "}") {
-			nextPrefix := k
-			if prefix == "ws-opts" && k == "headers" {
-				nextPrefix = "ws-headers"
-			} else if prefix != "" {
-				nextPrefix = prefix + "." + k
-			}
-			splitInlineYAMLMapInto(rawV[1:len(rawV)-1], nextPrefix, out)
-			return
-		}
-		v := strings.Trim(rawV, "\"'")
-		fullKey := k
-		if prefix != "" {
-			fullKey = prefix + "." + k
-		}
-		out[fullKey] = v
-	}
-	for i := 0; i < len(body); i++ {
-		ch := body[i]
-		if quote != 0 {
-			if ch == quote && (i == 0 || body[i-1] != '\\') {
-				quote = 0
-			}
-			continue
-		}
-		if ch == '"' || ch == '\'' {
-			quote = ch
-		} else if ch == '{' || ch == '[' {
-			depth++
-		} else if ch == '}' || ch == ']' {
-			if depth > 0 {
-				depth--
-			}
-		} else if ch == ',' && depth == 0 {
-			push(body[start:i])
-			start = i + 1
-		}
-	}
-	push(body[start:])
-}
-
-func splitInlineYAMLMap(body string) map[string]string {
-	out := map[string]string{}
-	splitInlineYAMLMapInto(body, "", out)
-	return out
-}
-
-func parseClashYAMLProxies(text string) []map[string]any {
-	lines := strings.Split(strings.ReplaceAll(strings.TrimPrefix(text, "\uFEFF"), "\r\n", "\n"), "\n")
-	inP := false
-	var items []map[string]string
-	var cur map[string]string
-	itemIndent := -1
-	subSection := ""
-	subIndent := -1
-	listKey := ""
-	listIndent := -1
-
-	flush := func() {
-		if len(cur) > 0 {
-			items = append(items, cur)
-			cur = nil
-		}
-		subSection = ""
-		subIndent = -1
-		listKey = ""
-		listIndent = -1
-	}
-
-	for _, rl := range lines {
-		t := strings.TrimSpace(rl)
-		if t == "" || strings.HasPrefix(t, "#") {
-			continue
-		}
-		indent := len(rl) - len(strings.TrimLeft(rl, " \t"))
-		if indent == 0 && !strings.HasPrefix(t, "-") {
-			if strings.HasPrefix(t, "proxies:") {
-				inP = true
-				continue
-			}
-			if inP {
-				break
-			}
-		}
-		if !inP {
-			continue
-		}
-		// Nested block sequence item inside an active proxy (e.g. alpn:\n  - h3)
-		if cur != nil && listKey != "" && strings.HasPrefix(t, "- ") && indent > itemIndent && indent >= listIndent {
-			itemVal := strings.Trim(stripYAMLInlineComment(t[2:]), "\"'")
-			if itemVal != "" {
-				if cur[listKey] != "" {
-					cur[listKey] += "," + itemVal
-				} else {
-					cur[listKey] = itemVal
-				}
-			}
-			continue
-		}
-		if strings.HasPrefix(t, "- {") && strings.HasSuffix(stripYAMLInlineComment(t), "}") {
-			cleanT := stripYAMLInlineComment(t)
-			flush()
-			it := splitInlineYAMLMap(cleanT[3 : len(cleanT)-1])
-			if len(it) > 0 {
-				items = append(items, it)
-			}
-			continue
-		}
-		if strings.HasPrefix(t, "- ") && (itemIndent < 0 || indent <= itemIndent) {
-			flush()
-			itemIndent = indent
-			cur = map[string]string{}
-			t = strings.TrimSpace(t[2:])
-			indent = itemIndent + 2
-		}
-		if cur == nil {
-			continue
-		}
-		if listKey != "" && indent <= listIndent {
-			listKey = ""
-			listIndent = -1
-		}
-		if subSection != "" && indent <= subIndent {
-			subSection = ""
-			subIndent = -1
-		}
-		if idx := strings.IndexByte(t, ':'); idx > 0 {
-			k := strings.TrimSpace(t[:idx])
-			rawV := stripYAMLInlineComment(t[idx+1:])
-			if strings.HasPrefix(rawV, "{") && strings.HasSuffix(rawV, "}") {
-				prefix := k
-				if k == "headers" && subSection == "ws-opts" {
-					prefix = "ws-headers"
-				} else if subSection != "" {
-					prefix = subSection + "." + k
-				}
-				splitInlineYAMLMapInto(rawV[1:len(rawV)-1], prefix, cur)
-				continue
-			}
-			v := strings.Trim(rawV, "\"'")
-			if v == "" {
-				switch k {
-				case "ws-opts", "grpc-opts", "reality-opts", "httpupgrade-opts", "h2-opts", "http-opts", "plugin-opts", "headers":
-					if k == "headers" && subSection == "ws-opts" {
-						subSection = "ws-headers"
-					} else {
-						subSection = k
-					}
-					subIndent = indent
-				default:
-					if subSection != "" {
-						listKey = subSection + "." + k
-					} else {
-						listKey = k
-					}
-					listIndent = indent
-				}
-				continue
-			}
-			if subSection != "" {
-				cur[subSection+"."+k] = v
-			} else {
-				cur[k] = v
-			}
-		}
-	}
-	flush()
-	var out []map[string]any
-	for _, m := range items {
-		if ob := clashMapToSingBox(m); ob != nil {
-			out = append(out, ob)
-		}
-	}
-	return out
-}
-
 func applyClashTransport(ob map[string]any, m map[string]string) {
-	switch strings.ToLower(m["network"]) {
-	case "ws":
-		tr := map[string]any{"type": "ws", "path": firstNonEmpty(m["ws-opts.path"], m["ws-path"], "/")}
-		if h := firstNonEmpty(m["ws-headers.Host"], m["ws-headers.host"], m["ws-opts.Host"], m["servername"]); h != "" {
-			tr["headers"] = map[string]string{"Host": h}
-		}
-		if ed, err := strconv.Atoi(m["ws-opts.max-early-data"]); err == nil && ed > 0 {
-			tr["max_early_data"] = ed
-			tr["early_data_header_name"] = firstNonEmpty(m["ws-opts.early-data-header-name"], "Sec-WebSocket-Protocol")
-		}
-		ob["transport"] = tr
-	case "grpc":
-		ob["transport"] = map[string]any{"type": "grpc", "service_name": firstNonEmpty(m["grpc-opts.grpc-service-name"], m["grpc-service-name"])}
-	case "httpupgrade":
-		tr := map[string]any{"type": "httpupgrade", "path": firstNonEmpty(m["httpupgrade-opts.path"], m["ws-opts.path"], "/")}
-		if h := firstNonEmpty(m["httpupgrade-opts.host"], m["ws-headers.Host"]); h != "" {
-			tr["headers"] = map[string]string{"Host": h}
-		}
-		ob["transport"] = tr
+	net := strings.ToLower(m["network"])
+	path := firstNonEmpty(m[net+"-opts.path"], m["path"])
+	host := firstNonEmpty(m[net+"-opts.host"], m["host"])
+	switch net {
+	case "ws", "httpupgrade":
+		path = firstNonEmpty(path, m["ws-opts.path"], m["ws-path"])
+		host = firstNonEmpty(m["ws-opts.headers.Host"], m["ws-opts.headers.host"], m["ws-headers.Host"], m["ws-headers.host"], m["ws-opts.Host"], host, m["wsHost"], m["servername"])
 	case "h2", "http":
-		tr := map[string]any{"type": "http", "path": firstNonEmpty(m["h2-opts.path"], m["http-opts.path"], "/")}
-		if h := strings.Trim(m["h2-opts.host"], "[]"); h != "" {
-			var hosts []string
-			for _, p := range strings.Split(h, ",") {
-				if s := strings.Trim(strings.TrimSpace(p), "\"'"); s != "" {
-					hosts = append(hosts, s)
-				}
-			}
-			if len(hosts) > 0 {
-				tr["host"] = hosts
-			}
-		}
-		ob["transport"] = tr
+		host = firstNonEmpty(host, m["h2-opts.host"], m["http-opts.headers.Host"])
+		path = firstNonEmpty(path, m["http-opts.path"])
 	}
+	service := firstNonEmpty(m["grpc-opts.grpc-service-name"], m["grpc-opts.serviceName"], m["grpc-service-name"], m["serviceName"])
+	attachTransport(ob, net, path, host, service, m["ws-opts.max-early-data"], m["ws-opts.early-data-header-name"])
 }
 
 func clashMapToSingBox(m map[string]string) map[string]any {
 	typ, name, srv := strings.ToLower(m["type"]), m["name"], m["server"]
-	port, _ := strconv.Atoi(m["port"])
-	if name == "" || srv == "" || port <= 0 {
+	port := parsePort(m["port"])
+	if name == "" || srv == "" || port <= 0 || unsupportedNetwork(m["network"]) {
 		return nil
 	}
 	sni := firstNonEmpty(m["sni"], m["servername"], srv)
@@ -334,7 +100,7 @@ func clashMapToSingBox(m map[string]string) map[string]any {
 		return map[string]any{
 			"type": "hysteria", "tag": name, "server": srv, "server_port": port,
 			"auth_str": firstNonEmpty(m["auth-str"], m["auth_str"]),
-			"up_mbps": up, "down_mbps": down, "tls": tlsObj(true, true),
+			"up_mbps":  up, "down_mbps": down, "tls": tlsObj(true, true),
 		}
 	case "vless":
 		tlsEn := strings.EqualFold(m["tls"], "true") || m["reality-opts.public-key"] != ""
@@ -364,7 +130,7 @@ func clashMapToSingBox(m map[string]string) map[string]any {
 			"udp_relay_mode":     firstNonEmpty(m["udp-relay-mode"], "native"),
 			"tls":                tlsObj(true, true),
 		}
-	case "socks5":
+	case "socks", "socks5":
 		ob := map[string]any{"type": "socks", "tag": name, "server": srv, "server_port": port, "version": "5"}
 		if m["username"] != "" {
 			ob["username"] = m["username"]

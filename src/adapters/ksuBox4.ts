@@ -1,5 +1,5 @@
-import { CGNAT8_RE } from './bridge';
 import {
+  backupFile, bypassRanges, CGNAT8_RE,
   base64ToUtf8,
   ksuExec,
   parseBool,
@@ -21,6 +21,7 @@ export interface KsuBox4Context {
 }
 
 export async function ksuDetectBox4(ctx: KsuBox4Context): Promise<Box4ConfigInfo | null> {
+  if (!ctx.boxRoot) return null;
   const boxConfigPath = `${ctx.boxRoot}/scripts/box.config`;
   const tproxyConfPath = `${ctx.boxRoot}/scripts/tproxy.conf`;
   const settingsIniPath = `${ctx.boxRoot}/settings.ini`;
@@ -33,6 +34,7 @@ export async function ksuDetectBox4(ctx: KsuBox4Context): Promise<Box4ConfigInfo
 
   if (boxCfg !== null || tproxyCfg !== null) {
     const kv = {
+      ...(settingsIni ? parseShellKeyValues(settingsIni) : {}),
       ...(boxCfg ? parseShellKeyValues(boxCfg) : {}),
       ...(tproxyCfg ? parseShellKeyValues(tproxyCfg) : {})
     };
@@ -50,7 +52,7 @@ export async function ksuDetectBox4(ctx: KsuBox4Context): Promise<Box4ConfigInfo
       tproxyPort: parseNum(kv['tproxy_port'] || kv['PROXY_TCP_PORT']),
       redirPort: parseNum(kv['redir_port'] || kv['REDIR_PORT']),
       tunDevice: kv['tun_device'] || 'tun0',
-      ipv6: kv['PROXY_IPV6'] !== undefined ? kv['PROXY_IPV6'] === '1' : parseBool(kv['ipv6']),
+      ipv6: parseBool(kv['PROXY_IPV6'] ?? kv['ipv6']),
       raw: kv
     };
   }
@@ -73,75 +75,83 @@ export async function ksuDetectBox4(ctx: KsuBox4Context): Promise<Box4ConfigInfo
   return null;
 }
 
-async function locateBox4Cgnat(ctx: KsuBox4Context): Promise<{ fp: string; txt: string; v4: string } | null> {
-  for (const fn of ['tproxy.conf', 'box.config']) {
-    const fp = `${ctx.boxRoot}/scripts/${fn}`;
+async function boxFiles(ctx: KsuBox4Context) {
+  if (!ctx.boxRoot) return [];
+  const files = [];
+  for (const name of ['tproxy.conf', 'box.config']) {
+    const fp = `${ctx.boxRoot}/scripts/${name}`;
     const txt = await ctx.readAbsFile(fp);
-    if (txt !== null) {
-      const kv = parseShellKeyValues(txt);
-      const mArr = /^\s*intranet=\(([^)]*)\)/m.exec(txt);
-      const v4 = kv['BYPASS_IPv4_LIST'] || kv['BYPASS_IPV4'] || (mArr ? mArr[1].trim().replace(/\s+/g, ' ') : '');
-      if (v4 || fn === 'tproxy.conf') return { fp, txt, v4 };
-    }
+    if (txt !== null) files.push({ fp, txt, kv: parseShellKeyValues(txt), v4: bypassRanges(txt) });
   }
-  return null;
+  return files;
 }
 
 export async function ksuGetBox4Extra(ctx: KsuBox4Context): Promise<Box4ExtraInfo> {
-  const loc = await locateBox4Cgnat(ctx);
-  if (!loc) return { available: false };
-  const kv = parseShellKeyValues(loc.txt);
+  const files = await boxFiles(ctx);
+  if (!files.length) return { available: false };
+  const kv = { ...files[1]?.kv, ...files[0].kv };
+  const v4 = files.map(f => f.v4).filter(Boolean).join(' ');
   return {
-    available: true,
-    tproxyConf: loc.fp,
-    hasTailscaleCgnatIssue: CGNAT8_RE.test(loc.v4),
-    bypassIpv4: loc.v4,
-    blockQuic: kv['BLOCK_QUIC'] === '1',
-    perfMode: kv['PERFORMANCE_MODE'] === '1',
-    proxyMode: kv['PROXY_MODE'] !== undefined ? Number(kv['PROXY_MODE']) : 0,
-    proxyIpv6: kv['PROXY_IPV6'] !== undefined ? Number(kv['PROXY_IPV6']) : 0,
-    appProxyEnable: kv['APP_PROXY_ENABLE'] === '1',
-    appProxyMode: kv['APP_PROXY_MODE'] || 'blacklist',
-    bypassAppsList: kv['BYPASS_APPS_LIST'] || '',
-    proxyAppsList: kv['PROXY_APPS_LIST'] || ''
+    available: true, tproxyConf: files[0].fp,
+    hasTailscaleCgnatIssue: CGNAT8_RE.test(v4),
+    bypassIpv4: v4,
+    blockQuic: parseBool(kv.BLOCK_QUIC) === true,
+    perfMode: parseBool(kv.PERFORMANCE_MODE) === true,
+    proxyMode: Number(kv.PROXY_MODE) || 0,
+    proxyIpv6: Number(parseBool(kv.PROXY_IPV6)),
+    appProxyEnable: parseBool(kv.APP_PROXY_ENABLE) === true,
+    appProxyMode: kv.APP_PROXY_MODE || 'blacklist',
+    bypassAppsList: kv.BYPASS_APPS_LIST || '',
+    proxyAppsList: kv.PROXY_APPS_LIST || ''
   };
 }
 
-export async function ksuFixBox4Cgnat(ctx: KsuBox4Context): Promise<{ ok: boolean; message?: string; error?: string }> {
-  const loc = await locateBox4Cgnat(ctx);
-  if (!loc) return { ok: false, error: '未找到 tproxy.conf 或 box.config' };
-  const baseName = loc.fp.split('/').pop() || 'tproxy.conf';
-  if (!CGNAT8_RE.test(loc.v4)) {
-    return { ok: true, message: `${baseName} 已放行 Tailscale 网段，无需修改` };
-  }
-  await ksuExec(`cp -f ${sq(loc.fp)} ${sq(`${loc.fp}.bak`)}`).catch(() => {});
-  await ctx.writeAbsFileAtomic(loc.fp, rewriteBox4CgnatText(loc.txt));
-  return { ok: true, message: `已修复 ${baseName}（拆分 100.0.0.0/8 放行 Tailscale 100.64.0.0/10）` };
+type BoxResult = { ok: boolean; message?: string; error?: string };
+const queues = new Map<string, Promise<BoxResult>>();
+
+function editBox(ctx: KsuBox4Context, edit: () => Promise<BoxResult>) {
+  const root = ctx.boxRoot;
+  const next = (queues.get(root) ?? Promise.resolve()).then(edit)
+    .catch((e: Error) => ({ ok: false, error: e.message || 'box4 操作失败' }))
+    .finally(() => { if (queues.get(root) === next) queues.delete(root); });
+  queues.set(root, next);
+  return next;
 }
 
-export async function ksuUpdateBox4Settings(
-  ctx: KsuBox4Context,
-  patch: Record<string, string | number | boolean>
-): Promise<{ ok: boolean; message?: string; error?: string }> {
-  const loc = await locateBox4Cgnat(ctx);
-  if (!loc) return { ok: false, error: '未找到 tproxy.conf 或 box.config' };
-  const kv = parseShellKeyValues(loc.txt);
-  let next = loc.txt.replace(/\r\n/g, '\n');
-  const ALLOWED = new Set(['PROXY_MODE', 'PROXY_IPV6', 'PERFORMANCE_MODE', 'BLOCK_QUIC', 'DNS_HIJACK_ENABLE', 'APP_PROXY_ENABLE', 'APP_PROXY_MODE', 'BYPASS_APPS_LIST', 'PROXY_APPS_LIST']);
-  try {
-    for (const [k, v] of Object.entries(patch)) {
-      if (ALLOWED.has(k)) next = replaceShellKVLine(next, k, v);
+function backupBox(ctx: KsuBox4Context, fp: string) {
+  return backupFile(fp, `${ctx.boxRoot}/.editor-backups`, fp.split('/').pop()!, true);
+}
+
+export function ksuFixBox4Cgnat(ctx: KsuBox4Context) {
+  return editBox(ctx, async () => {
+    const files = await boxFiles(ctx);
+    if (!files.length) return { ok: false, error: '未找到 tproxy.conf 或 box.config' };
+    const changes = files.filter(f => CGNAT8_RE.test(f.v4))
+      .map(f => ({ ...f, next: rewriteBox4CgnatText(f.txt) }));
+    if (!changes.length) return { ok: true, message: '未检测到需要拆分的网段' };
+    for (const f of changes) await backupBox(ctx, f.fp);
+    for (const f of changes) await ctx.writeAbsFileAtomic(f.fp, f.next);
+    return { ok: true, message: '已拆分 100.0.0.0/8 放行 Tailscale 100.64.0.0/10' };
+  });
+}
+
+export function ksuUpdateBox4Settings(ctx: KsuBox4Context, patch: Record<string, string | number | boolean>) {
+  return editBox(ctx, async () => {
+    const files = await boxFiles(ctx);
+    const loc = files[0];
+    if (!loc) return { ok: false, error: '未找到 tproxy.conf 或 box.config' };
+    let next = loc.txt;
+    for (const [k, v] of Object.entries(patch)) next = replaceShellKVLine(next, k, v);
+    if (next === loc.txt) return { ok: true, message: '配置未变化' };
+    await backupBox(ctx, loc.fp);
+    if (parseShellKeyValues(next).PROXY_MODE === '3' && (loc.kv.PROXY_MODE ?? files[1]?.kv.PROXY_MODE) !== '3') {
+      const script = sq(`${ctx.boxRoot}/scripts/box.tproxy`);
+      const r = await ksuExec(`sh ${script} stop`);
+      if (r.errno !== 0) return { ok: false, error: `清理透明代理规则失败（${r.errno}）${r.stderr}` };
     }
-  } catch (e: any) {
-    return { ok: false, error: e?.message || '参数校验失败' };
-  }
-  if (patch.PROXY_MODE !== undefined && String(patch.PROXY_MODE) === '3' && kv['PROXY_MODE'] !== '3') {
-    const tproxyScript = `${ctx.boxRoot}/scripts/box.tproxy`;
-    await ksuExec(`if [ -f ${sq(tproxyScript)} ]; then sh ${sq(tproxyScript)} stop >/dev/null 2>&1 || true; fi`).catch(() => {});
-  }
-  await ksuExec(`cp -f ${sq(loc.fp)} ${sq(`${loc.fp}.bak`)}`).catch(() => {});
-  await ctx.writeAbsFileAtomic(loc.fp, next);
-  return { ok: true, message: `已更新 ${loc.fp.split('/').pop()} 设置` };
+    await ctx.writeAbsFileAtomic(loc.fp, next);
+    return { ok: true, message: `已更新 ${loc.fp.split('/').pop()} 设置` };
+  });
 }
 
 export async function ksuControlService(
@@ -149,11 +159,13 @@ export async function ksuControlService(
   action: 'start' | 'stop' | 'restart' | 'status' | 'recover',
   configFile = 'config.json'
 ): Promise<ServiceResult> {
+  const binName = ctx.binPath.split('/').pop() || 'sing-box';
   if (action === 'status') {
-    const r = await ksuExec(`pidof sing-box >/dev/null 2>&1 && echo 1 || echo 0`);
+    const r = await ksuExec(`pidof ${sq(binName)} >/dev/null 2>&1 && echo 1 || echo 0`);
     const running = r.stdout.trim() === '1';
     return { ok: true, running, message: running ? 'sing-box 运行中' : 'sing-box 未运行' };
   }
+  if (!ctx.boxRoot) return { ok: false, message: '当前目录未检测到 box4' };
   const svc = `${ctx.boxRoot}/scripts/box.service`;
   const tproxy = `${ctx.boxRoot}/scripts/box.tproxy`;
   const ipt = `${ctx.boxRoot}/scripts/box.iptables`;
@@ -167,7 +179,7 @@ export async function ksuControlService(
   } else if (action === 'stop') {
     cmd = `${netScript}; [ -n "$NET" ] && sh "$NET" "$DIS" 2>&1; sh ${sq(svc)} stop 2>&1`;
   } else if (action === 'recover') {
-    cmd = `[ -f ${sq(tproxy)} ] && sh ${sq(tproxy)} stop 2>&1; [ -f ${sq(ipt)} ] && sh ${sq(ipt)} disable 2>&1; sh ${sq(svc)} stop 2>&1; killall sing-box 2>/dev/null || true; echo "已撤回透明代理并停止内核"`;
+    cmd = `[ -f ${sq(tproxy)} ] && sh ${sq(tproxy)} stop 2>&1; [ -f ${sq(ipt)} ] && sh ${sq(ipt)} disable 2>&1; sh ${sq(svc)} stop 2>&1; [ $? -eq 0 ] && echo "已撤回透明代理并停止内核"`;
   } else {
     cmd = `${netScript}; (${precheck}) && { [ -n "$NET" ] && sh "$NET" "$DIS" 2>&1; sh ${sq(svc)} stop 2>&1; sleep 1; sh ${sq(svc)} start 2>&1 && { [ -z "$NET" ] || sh "$NET" "$EN" 2>&1; }; }`;
   }
@@ -178,9 +190,11 @@ export async function ksuControlService(
 
 export async function ksuReadLogs(ctx: KsuBox4Context, rel?: string, tail = 150): Promise<LogResult> {
   const candidates = [
-    `${ctx.boxRoot}/run/run.log`,
-    `${ctx.boxRoot}/run/runs.log`,
-    `${ctx.boxRoot}/run/error_sing-box.log`,
+    ...(ctx.boxRoot ? [
+      `${ctx.boxRoot}/run/run.log`,
+      `${ctx.boxRoot}/run/runs.log`,
+      `${ctx.boxRoot}/run/error_sing-box.log`
+    ] : []),
     `${ctx.workDir}/sing-box.log`
   ];
   const av = await ksuExec(candidates.map((p) => `[ -f ${sq(p)} ] && echo ${sq(p)}`).join('; '));

@@ -1,37 +1,11 @@
 import { insertJsoncArrayItem, parseJsonc, patchJsonc, removeJsoncArrayItem } from './jsonc';
-import { toStringArray } from './analyzerHelpers';
+import { isRecord, toStringArray, extractResolverServer } from './analyzerHelpers';
+import { blockedDnsOutbounds } from './analyzerRefs';
+
+export { collectFakeIpPrefixes } from './analyzerHelpers';
+export { applyIpv6Mode } from './presetsIpv6';
 
 export const DEFAULT_EXCLUDE = '(?i)官网|剩余|到期|套餐|流量|重置|Expire|Traffic';
-
-export function collectFakeIpPrefixes(cfg: any): { v4: string[]; v6: string[] } {
-  const v4 = new Set<string>(['198.18.']);
-  const v6 = new Set<string>(['fc00:']);
-  const addRange = (cidr: unknown) => {
-    if (typeof cidr !== 'string' || !cidr.trim()) return;
-    const base = cidr.trim().split('/')[0].toLowerCase();
-    if (!base) return;
-    if (base.includes(':')) {
-      const firstGrp = base.split(':')[0];
-      if (firstGrp) v6.add(firstGrp + ':');
-    } else {
-      const parts = base.split('.');
-      if (parts.length >= 2) v4.add(`${parts[0]}.${parts[1]}.`);
-    }
-  };
-  if (cfg?.dns?.fakeip) {
-    addRange(cfg.dns.fakeip.inet4_range);
-    addRange(cfg.dns.fakeip.inet6_range);
-  }
-  if (Array.isArray(cfg?.dns?.servers)) {
-    for (const s of cfg.dns.servers) {
-      if (s?.type === 'fakeip') {
-        addRange(s.inet4_range);
-        addRange(s.inet6_range);
-      }
-    }
-  }
-  return { v4: Array.from(v4), v6: Array.from(v6) };
-}
 
 function splitBareHostPort(addr: string): { host: string; port?: number } {
   const br = /^\[([^\]]+)\](?::(\d+))?$/.exec(addr);
@@ -49,9 +23,10 @@ function splitBareHostPort(addr: string): { host: string; port?: number } {
 
 export function modernizeConfig114(rawText: string): string {
   const { data: cfg } = parseJsonc<any>(rawText);
-  if (!cfg) return rawText;
+  if (!isRecord(cfg)) return rawText;
   let next = rawText;
-  let needSniffAction = false;
+  const rules: any[] = Array.isArray(cfg.route?.rules) ? cfg.route.rules : [];
+  const sniff: Record<string, any>[] = [];
   const isRef1nd =
     Array.isArray(cfg.providers) ||
     Array.isArray(cfg.outbound_providers) ||
@@ -61,25 +36,26 @@ export function modernizeConfig114(rawText: string): string {
 
   if (Array.isArray(cfg.inbounds)) {
     cfg.inbounds.forEach((inb: any, idx: number) => {
-      if (inb?.type === 'tun' && 'stack' in inb) {
-        next = patchJsonc(next, ['inbounds', idx, 'stack'], undefined);
+      if (!isRecord(inb) || typeof inb.sniff !== 'boolean') return;
+      if (inb.sniff) {
+        // Do not widen an untagged inbound or silently discard an unsupported override.
+        if (typeof inb.tag !== 'string' || !inb.tag || inb.sniff_override_destination || (cfg.route !== undefined && !isRecord(cfg.route))
+          || (cfg.route?.rules !== undefined && !Array.isArray(cfg.route.rules))) return;
+        const timeout = inb.sniff_timeout;
+        const covered = rules.some(r => r?.action === 'sniff' && !r.invert &&
+          Object.keys(r).every(k => ['action', 'timeout', 'inbound'].includes(k)) &&
+          (!r.inbound || toStringArray(r.inbound).includes(inb.tag)) && r.timeout === timeout);
+        if (!covered) sniff.push({ inbound: [inb.tag], action: 'sniff', ...(timeout ? { timeout } : {}) });
       }
-      if (inb && 'sniff' in inb) {
-        if (inb.sniff) needSniffAction = true;
-        next = patchJsonc(next, ['inbounds', idx, 'sniff'], undefined);
-      }
-      if (inb && 'sniff_override_destination' in inb) {
-        next = patchJsonc(next, ['inbounds', idx, 'sniff_override_destination'], undefined);
-      }
-      if (inb && 'sniff_timeout' in inb) {
-        next = patchJsonc(next, ['inbounds', idx, 'sniff_timeout'], undefined);
+      for (const key of ['sniff', 'sniff_override_destination', 'sniff_timeout']) {
+        if (key in inb) next = patchJsonc(next, ['inbounds', idx, key], undefined);
       }
     });
   }
-  if (cfg.dns && 'independent_cache' in cfg.dns) {
+  if (isRecord(cfg.dns) && 'independent_cache' in cfg.dns) {
     next = patchJsonc(next, ['dns', 'independent_cache'], undefined);
   }
-  if (cfg.experimental?.cache_file && 'store_rdrc' in cfg.experimental.cache_file) {
+  if (isRecord(cfg.experimental?.cache_file) && 'store_rdrc' in cfg.experimental.cache_file) {
     const val = Boolean(cfg.experimental.cache_file.store_rdrc);
     next = patchJsonc(next, ['experimental', 'cache_file', 'store_rdrc'], undefined);
     if (val && isRef1nd && !cfg.experimental.cache_file.store_dns) {
@@ -92,14 +68,27 @@ export function modernizeConfig114(rawText: string): string {
     const { data: cd } = parseJsonc<any>(next);
     const legacyFake = cd?.dns?.fakeip;
     const rcodeMap = new Map<string, string>();
+    const codes = new Map([
+      ['success', 'NOERROR'], ['noerror', 'NOERROR'], ['name_error', 'NXDOMAIN'], ['nxdomain', 'NXDOMAIN'],
+      ['format_error', 'FORMERR'], ['server_failure', 'SERVFAIL'], ['not_implemented', 'NOTIMP'], ['refused', 'REFUSED']
+    ]);
+    const resolvers = new Set([extractResolverServer(cd?.route?.default_domain_resolver)]);
+    for (const list of [cd?.dns?.servers, cd?.outbounds, cd?.endpoints, cd?.http_clients]) {
+      if (Array.isArray(list)) for (const v of list) {
+        resolvers.add(extractResolverServer(v?.domain_resolver ?? v?.address_resolver));
+      }
+    }
+    const finalTag = cd?.dns?.final || cd?.dns?.servers?.[0]?.tag;
     if (Array.isArray(cd?.dns?.servers)) {
       for (let i = cd.dns.servers.length - 1; i >= 0; i--) {
         const srv = cd.dns.servers[i];
-        if (!srv || typeof srv !== 'object' || srv.type || typeof srv.address !== 'string') continue;
+        if (!isRecord(srv) || srv.type || typeof srv.address !== 'string') continue;
         const addr = srv.address.trim();
         const tag = srv.tag || `dns_${i}`;
         if (addr.startsWith('rcode://')) {
-          rcodeMap.set(tag, addr.slice('rcode://'.length).toLowerCase());
+          const code = codes.get(addr.slice('rcode://'.length).toLowerCase());
+          if (!code || !srv.tag || resolvers.has(tag) || (cd.dns.rules !== undefined && !Array.isArray(cd.dns.rules))) continue;
+          rcodeMap.set(tag, code);
           next = removeJsoncArrayItem(next, ['dns', 'servers'], i);
           continue;
         }
@@ -153,7 +142,7 @@ export function modernizeConfig114(rawText: string): string {
         next = patchJsonc(next, ['dns', 'servers', i], migrated);
       }
     }
-    if (cd?.dns && 'fakeip' in cd.dns) {
+    if (isRecord(cd?.dns) && 'fakeip' in cd.dns) {
       const { data: cd2 } = parseJsonc<any>(next);
       const hasTypedFake = Array.isArray(cd2?.dns?.servers) && cd2.dns.servers.some((s: any) => s?.type === 'fakeip');
       if (!hasTypedFake && legacyFake?.enabled) {
@@ -165,197 +154,39 @@ export function modernizeConfig114(rawText: string): string {
       next = patchJsonc(next, ['dns', 'fakeip'], undefined);
     }
     if (rcodeMap.size > 0) {
-      const { data: cd3 } = parseJsonc<any>(next);
-      if (Array.isArray(cd3?.dns?.rules)) {
-        cd3.dns.rules.forEach((r: any, rIdx: number) => {
-          if (typeof r?.server === 'string' && rcodeMap.has(r.server)) {
-            const rc = rcodeMap.get(r.server)!;
-            const copy = { ...r };
-            delete copy.server;
-            if (rc === 'success' || rc === 'noerror') {
-              copy.action = 'predefined';
-              copy.rcode = 'NOERROR';
-            } else if (rc === 'name_error' || rc === 'nxdomain') {
-              copy.action = 'predefined';
-              copy.rcode = 'NXDOMAIN';
-            } else {
-              copy.action = 'reject';
-            }
-            next = patchJsonc(next, ['dns', 'rules', rIdx], copy);
-          }
-        });
-      }
-      if (typeof cd3?.dns?.final === 'string' && rcodeMap.has(cd3.dns.final)) {
-        const fallbackDns = (Array.isArray(cd3?.dns?.servers) ? cd3.dns.servers : []).find((s: any) => s?.tag && s.type !== 'fakeip');
-        next = patchJsonc(next, ['dns', 'final'], fallbackDns?.tag || undefined);
+      const dnsRules: any[] = Array.isArray(cd.dns.rules) ? cd.dns.rules : [];
+      dnsRules.forEach((r, idx) => {
+        if (!rcodeMap.has(r?.server)) return;
+        const path = ['dns', 'rules', idx];
+        next = patchJsonc(next, [...path, 'server'], undefined);
+        next = patchJsonc(next, [...path, 'action'], 'predefined');
+        next = patchJsonc(next, [...path, 'rcode'], rcodeMap.get(r.server));
+      });
+      if (rcodeMap.has(finalTag)) {
+        next = insertJsoncArrayItem(next, ['dns', 'rules'], dnsRules.length,
+          { action: 'predefined', rcode: rcodeMap.get(finalTag) });
+        next = patchJsonc(next, ['dns', 'final'], undefined);
       }
     }
   }
 
-  // Migrate legacy 1.11 special outbounds (type="dns") to route action "hijack-dns"
-  {
-    const { data: co } = parseJsonc<any>(next);
-    if (Array.isArray(co?.outbounds)) {
-      const dnsObTags = new Set<string>();
-      for (let i = co.outbounds.length - 1; i >= 0; i--) {
-        const o = co.outbounds[i];
-        if (o?.type === 'dns' && o.tag) {
-          dnsObTags.add(String(o.tag));
-          next = removeJsoncArrayItem(next, ['outbounds'], i);
-        }
-      }
-      if (dnsObTags.size > 0) {
-        const { data: co2 } = parseJsonc<any>(next);
-        if (Array.isArray(co2?.route?.rules)) {
-          co2.route.rules.forEach((r: any, idx: number) => {
-            if (typeof r?.outbound === 'string' && dnsObTags.has(r.outbound)) {
-              const copy = { ...r, action: 'hijack-dns' };
-              delete copy.outbound;
-              next = patchJsonc(next, ['route', 'rules', idx], copy);
-            }
-          });
-        }
-      }
+  const blocked = blockedDnsOutbounds(cfg);
+  const migrated = new Set<string>();
+  if (Array.isArray(cfg.outbounds)) {
+    for (let i = cfg.outbounds.length - 1; i >= 0; i--) {
+      const o = cfg.outbounds[i];
+      if (o?.type !== 'dns' || typeof o.tag !== 'string' || blocked.has(o.tag)) continue;
+      migrated.add(o.tag);
+      next = removeJsoncArrayItem(next, ['outbounds'], i);
     }
   }
-
-  if (needSniffAction) {
-    const { data: c2 } = parseJsonc<any>(next);
-    const rules: any[] = Array.isArray(c2?.route?.rules) ? c2.route.rules : [];
-    if (!rules.some((r) => r?.action === 'sniff')) {
-      next = insertJsoncArrayItem(next, ['route', 'rules'], 0, { action: 'sniff', timeout: '300ms' });
-    }
-  }
-  return next;
-}
-
-export function applyIpv6Mode(rawText: string, mode: 'disabled' | 'direct-only' | 'dual-stack'): string {
-  const { data: cfg } = parseJsonc<any>(rawText);
-  if (!cfg) return rawText;
-
-  let next = rawText;
-  const tunIdx = Array.isArray(cfg.inbounds) ? cfg.inbounds.findIndex((i: any) => i?.type === 'tun') : -1;
-  const fakePrefixes = collectFakeIpPrefixes(cfg);
-
-  const isPureAaaaBlockRule = (r: any) => {
-    const qts = toStringArray(r?.query_type);
-    return !r?.clash_mode && !r?.domain_suffix && !r?.domain && !r?.rule_set && qts.length === 1 && qts[0] === 'AAAA' && (r.action === 'predefined' || r.action === 'reject');
-  };
-
-  const findDnsAaaaInsertIndex = (rules: any[]): number => {
-    const uncondIdx = rules.findIndex((r) => r && typeof r === 'object' && Object.keys(r).length === 1 && typeof r.server === 'string');
-    return uncondIdx !== -1 ? uncondIdx : rules.length;
-  };
-
-  if (mode === 'disabled') {
-    next = patchJsonc(next, ['dns', 'strategy'], 'ipv4_only');
-    if (tunIdx !== -1) {
-      const addrs = toStringArray(cfg.inbounds[tunIdx].address);
-      const v4Only = addrs.filter((a) => !a.includes(':'));
-      next = patchJsonc(next, ['inbounds', tunIdx, 'address'], v4Only.length ? v4Only : ['10.8.0.1/24']);
-    }
-    if (cfg.dns?.fakeip?.inet6_range) {
-      next = patchJsonc(next, ['dns', 'fakeip', 'inet6_range'], undefined);
-    }
-    if (Array.isArray(cfg.dns?.servers)) {
-      cfg.dns.servers.forEach((s: any, sIdx: number) => {
-        if (s?.type === 'fakeip' && s.inet6_range) {
-          next = patchJsonc(next, ['dns', 'servers', sIdx, 'inet6_range'], undefined);
-        }
-      });
-    }
-    if (cfg.route?.default_domain_resolver && typeof cfg.route.default_domain_resolver === 'object') {
-      const st = cfg.route.default_domain_resolver.strategy;
-      if (st === 'prefer_ipv6' || st === 'ipv6_only') {
-        next = patchJsonc(next, ['route', 'default_domain_resolver', 'strategy'], 'ipv4_only');
-      }
-    }
-    if (Array.isArray(cfg.outbounds)) {
-      cfg.outbounds.forEach((ob: any, oIdx: number) => {
-        if (ob?.domain_resolver && typeof ob.domain_resolver === 'object') {
-          const st = ob.domain_resolver.strategy;
-          if (st === 'prefer_ipv6' || st === 'ipv6_only') {
-            next = patchJsonc(next, ['outbounds', oIdx, 'domain_resolver', 'strategy'], 'ipv4_only');
-          }
-        }
-      });
-    }
-    const { data: cRoute } = parseJsonc<any>(next);
-    if (Array.isArray(cRoute?.route?.rules)) {
-      for (let i = cRoute.route.rules.length - 1; i >= 0; i--) {
-        const r = cRoute.route.rules[i];
-        const cidrs = toStringArray(r?.ip_cidr);
-        if (cidrs.length > 0 && cidrs.some((c) => c.includes(':') && fakePrefixes.v6.some((p) => c.toLowerCase().startsWith(p)))) {
-          const remain = cidrs.filter((c) => !(c.includes(':') && fakePrefixes.v6.some((p) => c.toLowerCase().startsWith(p))));
-          if (remain.length > 0) {
-            next = patchJsonc(next, ['route', 'rules', i, 'ip_cidr'], Array.isArray(r.ip_cidr) ? remain : remain[0]);
-          } else if (Object.keys(r).filter((k) => k !== 'ip_cidr' && k !== 'outbound' && k !== 'action').length === 0) {
-            next = removeJsoncArrayItem(next, ['route', 'rules'], i);
-          }
-        }
-      }
-    }
-    const { data: c2 } = parseJsonc<any>(next);
-    const dnsRules = Array.isArray(c2?.dns?.rules) ? c2.dns.rules : [];
-    if (!dnsRules.some(isPureAaaaBlockRule)) {
-      next = insertJsoncArrayItem(next, ['dns', 'rules'], findDnsAaaaInsertIndex(dnsRules), { query_type: ['AAAA'], action: 'predefined', rcode: 'NOERROR' });
-    }
-  } else if (mode === 'direct-only') {
-    next = patchJsonc(next, ['dns', 'strategy'], 'prefer_ipv4');
-    if (tunIdx !== -1) {
-      const addrs = toStringArray(cfg.inbounds[tunIdx].address);
-      const merged = addrs.length ? [...addrs] : ['10.8.0.1/24'];
-      if (!merged.some((a) => a.includes(':'))) merged.push('fdfe:dcba:9876::1/126');
-      next = patchJsonc(next, ['inbounds', tunIdx, 'address'], merged);
-    }
-    const { data: c2 } = parseJsonc<any>(next);
-    const dnsRules = Array.isArray(c2?.dns?.rules) ? c2.dns.rules : [];
-    if (!dnsRules.some(isPureAaaaBlockRule)) {
-      next = insertJsoncArrayItem(next, ['dns', 'rules'], findDnsAaaaInsertIndex(dnsRules), { query_type: ['AAAA'], action: 'predefined', rcode: 'NOERROR' });
-    }
-    const { data: c3 } = parseJsonc<any>(next);
-    if (Array.isArray(c3?.route?.rules)) {
-      for (let i = c3.route.rules.length - 1; i >= 0; i--) {
-        if (c3.route.rules[i]?.ip_version === 6 && c3.route.rules[i]?.action === 'reject') {
-          next = removeJsoncArrayItem(next, ['route', 'rules'], i);
-        }
-      }
-    }
-  } else if (mode === 'dual-stack') {
-    next = patchJsonc(next, ['dns', 'strategy'], 'prefer_ipv4');
-    if (tunIdx !== -1) {
-      const addrs = toStringArray(cfg.inbounds[tunIdx].address);
-      const merged = addrs.length ? [...addrs] : ['10.8.0.1/24'];
-      if (!merged.some((a) => a.includes(':'))) merged.push('fdfe:dcba:9876::1/126');
-      next = patchJsonc(next, ['inbounds', tunIdx, 'address'], merged);
-    }
-    if (cfg.route?.default_domain_resolver && typeof cfg.route.default_domain_resolver === 'object' && cfg.route.default_domain_resolver.strategy === 'ipv4_only') {
-      next = patchJsonc(next, ['route', 'default_domain_resolver', 'strategy'], 'prefer_ipv4');
-    }
-    if (Array.isArray(cfg.outbounds)) {
-      cfg.outbounds.forEach((ob: any, oIdx: number) => {
-        if (ob?.tag !== 'direct-v4' && ob?.domain_resolver && typeof ob.domain_resolver === 'object' && ob.domain_resolver.strategy === 'ipv4_only') {
-          next = patchJsonc(next, ['outbounds', oIdx, 'domain_resolver', 'strategy'], 'prefer_ipv4');
-        }
-      });
-    }
-    const { data: c2 } = parseJsonc<any>(next);
-    if (Array.isArray(c2?.dns?.rules)) {
-      for (let i = c2.dns.rules.length - 1; i >= 0; i--) {
-        if (isPureAaaaBlockRule(c2.dns.rules[i])) {
-          next = removeJsoncArrayItem(next, ['dns', 'rules'], i);
-        }
-      }
-    }
-    const { data: c3 } = parseJsonc<any>(next);
-    if (Array.isArray(c3?.route?.rules)) {
-      for (let i = c3.route.rules.length - 1; i >= 0; i--) {
-        const r = c3.route.rules[i];
-        if (r?.ip_version === 6 && r?.action === 'reject') {
-          next = removeJsoncArrayItem(next, ['route', 'rules'], i);
-        }
-      }
-    }
+  rules.forEach((r, i) => {
+    if (!migrated.has(r?.outbound)) return;
+    next = patchJsonc(next, ['route', 'rules', i, 'outbound'], undefined);
+    next = patchJsonc(next, ['route', 'rules', i, 'action'], 'hijack-dns');
+  });
+  for (let i = sniff.length - 1; i >= 0; i--) {
+    next = insertJsoncArrayItem(next, ['route', 'rules'], 0, sniff[i]);
   }
   return next;
 }

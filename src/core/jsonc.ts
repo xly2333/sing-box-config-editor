@@ -1,296 +1,227 @@
 import {
-  parse,
-  parseTree,
-  findNodeAtLocation,
-  modify,
-  applyEdits,
-  printParseErrorCode,
-  type Node as JsoncNode,
-  type ParseError,
-  type JSONPath,
-  type ModificationOptions
+  parse, parseTree, findNodeAtLocation, modify, applyEdits, createScanner, type SyntaxKind,
+  printParseErrorCode, type Node as JsoncNode, type ParseError, type JSONPath
 } from 'jsonc-parser';
-
-const DEFAULT_FORMAT: ModificationOptions['formattingOptions'] = {
-  tabSize: 2,
-  insertSpaces: true,
-  eol: '\n'
-};
 
 export interface JsoncParseResult<T = any> {
   data: T | null;
   errors: Array<{ line: number; col: number; offset: number; message: string }>;
 }
 
-function offsetToLineCol(text: string, offset: number): { line: number; col: number } {
-  let line = 1;
-  let col = 1;
-  const end = Math.min(offset, text.length);
-  for (let i = 0; i < end; i++) {
-    if (text.charCodeAt(i) === 10) {
-      line++;
-      col = 1;
-    } else {
-      col++;
-    }
-  }
-  return { line, col };
-}
-
 export function normalizeUtf8Lf(text: string): string {
-  return String(text ?? '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  return String(text ?? '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
 }
 
 export function parseJsonc<T = any>(text: string): JsoncParseResult<T> {
   const rawErrors: ParseError[] = [];
-  const data = parse(text, rawErrors, { allowTrailingComma: true, disallowComments: false }) as T;
-  const errors = rawErrors.map((e) => {
-    const pos = offsetToLineCol(text, e.offset);
-    return {
-      line: pos.line,
-      col: pos.col,
-      offset: e.offset,
-      message: printParseErrorCode(e.error)
-    };
+  const data = parse(text, rawErrors, { allowTrailingComma: true }) as T;
+  const starts = [0];
+  if (rawErrors.length) {
+    for (let i = 0; i < text.length; i++) {
+      if (text[i] === '\r' && text[i + 1] === '\n') i++;
+      if (text[i] === '\r' || text[i] === '\n') starts.push(i + 1);
+    }
+  }
+  const errors = rawErrors.map(({ offset, error }) => {
+    let lo = 0, hi = starts.length;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (starts[mid] <= offset) lo = mid;
+      else hi = mid;
+    }
+    return { line: lo + 1, col: offset - starts[lo] + 1, offset, message: printParseErrorCode(error) };
   });
   return { data: errors.length ? null : data, errors };
 }
 
-/**
- * Losslessly patch a single JSON path while preserving comments & formatting.
- * Pass `value === undefined` to delete a property or array element.
- */
-export function patchJsonc(text: string, path: JSONPath, value: unknown): string {
-  const eol = text.includes('\r\n') ? '\r\n' : '\n';
-  const edits = modify(text, path, value, {
-    formattingOptions: { ...DEFAULT_FORMAT, eol }
-  });
-  return applyEdits(text, edits);
+const end = (node: JsoncNode) => node.offset + node.length;
+const newline = (text: string) => text.includes('\r\n') ? '\r\n' : '\n';
+
+function lineIndentStart(text: string, at: number): number {
+  let p = at;
+  while (p > 0 && (text[p - 1] === ' ' || text[p - 1] === '\t')) p--;
+  return p;
 }
 
-function detectIndentAt(text: string, offset: number, fallbackDepth: number): string {
-  let i = offset - 1;
-  while (i >= 0 && (text[i] === ' ' || text[i] === '\t')) i--;
-  if (i < 0 || text[i] === '\n' || text[i] === '\r') {
-    return text.slice(i + 1, offset);
-  }
-  return '  '.repeat(fallbackDepth);
+function ownLine(text: string, start: number): boolean {
+  return !start || text[start - 1] === '\n' || text[start - 1] === '\r';
 }
 
-function formatJsonValue(value: unknown, indent: string, eol: string): string {
-  const raw = JSON.stringify(value, null, 2) ?? 'null';
-  const lines = raw.split('\n');
-  if (lines.length <= 1) return raw;
-  return lines.map((ln, idx) => (idx === 0 ? ln : indent + ln)).join(eol);
+function indentAt(text: string, at: number, depth: number): string {
+  const start = lineIndentStart(text, at);
+  return ownLine(text, start) ? text.slice(start, at) : '  '.repeat(depth);
 }
 
-function insertRawIntoArray(
-  text: string,
-  arrayPath: JSONPath,
-  index: number,
-  rawValue: string,
-  trailingComment = ''
-): string {
-  const tree = parseTree(text, [], { allowTrailingComma: true, disallowComments: false });
-  const arrNode = tree ? findNodeAtLocation(tree, arrayPath) : undefined;
-  if (!arrNode || arrNode.type !== 'array' || !arrNode.children || arrNode.children.length === 0) {
-    return text;
-  }
-  const children = arrNode.children;
-  const eol = text.includes('\r\n') ? '\r\n' : '\n';
-  const pos = Math.max(0, Math.min(index, children.length));
-
-  if (pos < children.length) {
-    const target = children[pos];
-    let tLineStart = target.offset;
-    while (tLineStart > 0 && (text[tLineStart - 1] === ' ' || text[tLineStart - 1] === '\t')) tLineStart--;
-    const targetOwnLine = tLineStart > arrNode.offset && (text[tLineStart - 1] === '\n' || text[tLineStart - 1] === '\r');
-    if (targetOwnLine) {
-      const indent = text.slice(tLineStart, target.offset);
-      return text.slice(0, tLineStart) + `${indent}${rawValue},${trailingComment}${eol}` + text.slice(tLineStart);
-    }
-    if (trailingComment) {
-      const indent = detectIndentAt(text, target.offset, arrayPath.length + 1);
-      return text.slice(0, target.offset) + `${rawValue},${trailingComment}${eol}${indent}` + text.slice(target.offset);
-    }
-    return text.slice(0, target.offset) + `${rawValue}, ` + text.slice(target.offset);
-  }
-
-  // Append after last element while preserving any trailing `//` comment on the last element's line
-  const last = children[children.length - 1];
-  const indent = detectIndentAt(text, last.offset, arrayPath.length + 1);
-  const lastEnd = last.offset + last.length;
-  const arrClose = arrNode.offset + arrNode.length - 1;
-  const tail = text.slice(lastEnd, arrClose);
-  const tailNoComments = tail.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\r\n]*/g, '').trim();
-  const hasComma = tailNoComments.startsWith(',');
-  const withComma = hasComma ? text : text.slice(0, lastEnd) + ',' + text.slice(lastEnd);
-  const adjClose = arrClose + (hasComma ? 0 : 1);
-
-  let cLineStart = adjClose;
-  while (cLineStart > lastEnd && (withComma[cLineStart - 1] === ' ' || withComma[cLineStart - 1] === '\t')) {
-    cLineStart--;
-  }
-  if (cLineStart > 0 && (withComma[cLineStart - 1] === '\n' || withComma[cLineStart - 1] === '\r')) {
-    return withComma.slice(0, cLineStart) + `${indent}${rawValue}${trailingComment}${eol}` + withComma.slice(cLineStart);
-  }
-  const closingIndent = detectIndentAt(withComma, adjClose, arrayPath.length);
-  return withComma.slice(0, cLineStart) + `${eol}${indent}${rawValue}${trailingComment}${eol}${closingIndent}` + withComma.slice(adjClose);
+function formatted(value: unknown, indent: string, eol: string): string {
+  return (JSON.stringify(value, null, 2) ?? 'null').split('\n').join(eol + indent);
 }
 
-interface ExtractedArraySlice {
-  removedText: string;
-  rawValue: string;
-  trailingComment: string;
-  ownLine: boolean;
-}
+// jsonc-parser declares an ambient const enum. Type-check the token numbers
+// against its members without importing the enum under isolatedModules.
+const commaToken: SyntaxKind.CommaToken = 5;
+const lineComment: SyntaxKind.LineCommentTrivia = 12;
+const blockComment: SyntaxKind.BlockCommentTrivia = 13;
+const lineBreak: SyntaxKind.LineBreakTrivia = 14;
+const eof: SyntaxKind.EOF = 17;
 
-function extractArrayElementSlice(
-  text: string,
-  arrNode: JsoncNode,
-  children: JsoncNode[],
-  idx: number
-): ExtractedArraySlice | null {
-  if (idx < 0 || idx >= children.length) return null;
-  const node = children[idx];
-  const nodeEnd = node.offset + node.length;
-  const rawValue = text.slice(node.offset, nodeEnd);
-
-  let lineStart = node.offset;
-  while (lineStart > 0 && (text[lineStart - 1] === ' ' || text[lineStart - 1] === '\t')) lineStart--;
-  let ownLine = lineStart > arrNode.offset && (text[lineStart - 1] === '\n' || text[lineStart - 1] === '\r');
-
-  let p = nodeEnd;
-  while (p < text.length && (text[p] === ' ' || text[p] === '\t')) p++;
-  const hasComma = text[p] === ',';
-  const afterComma = hasComma ? p + 1 : nodeEnd;
-
-  let q = afterComma;
-  while (q < text.length && (text[q] === ' ' || text[q] === '\t')) q++;
-
-  let trailingComment = '';
-  let lineContentEnd = q;
-  if (ownLine) {
-    if (text[q] === '\n' || text[q] === '\r') {
-      lineContentEnd = q;
-    } else if (text[q] === '/' && text[q + 1] === '/') {
-      let cEnd = q + 2;
-      while (cEnd < text.length && text[cEnd] !== '\n' && text[cEnd] !== '\r') cEnd++;
-      trailingComment = text.slice(afterComma, cEnd);
-      lineContentEnd = cEnd;
-    } else if (text[q] === '/' && text[q + 1] === '*') {
-      const closeIdx = text.indexOf('*/', q + 2);
-      if (closeIdx !== -1 && !text.slice(q + 2, closeIdx).includes('\n')) {
-        let afterBlock = closeIdx + 2;
-        while (afterBlock < text.length && (text[afterBlock] === ' ' || text[afterBlock] === '\t')) afterBlock++;
-        if (text[afterBlock] === '\n' || text[afterBlock] === '\r') {
-          trailingComment = text.slice(afterComma, afterBlock);
-          lineContentEnd = afterBlock;
-        } else {
-          ownLine = false;
-        }
-      } else {
-        ownLine = false;
+// Scan only the space between two AST children. A same-line // belongs to
+// the left child even after its comma. A block after the comma can lead the next child.
+function gap(text: string, parent: JsoncNode, idx: number) {
+  const list = parent.children ?? [];
+  const left = list[idx - 1], right = list[idx];
+  const start = left ? end(left) : parent.offset + 1;
+  const stop = right ? right.offset : end(parent) - 1;
+  const scanner = createScanner(text);
+  scanner.setPosition(start);
+  let comma = -1, tail = start, lead = stop, sameLine = !!left;
+  while (scanner.getPosition() < stop) {
+    const kind = scanner.scan();
+    const pos = scanner.getTokenOffset();
+    if (kind === commaToken) {
+      comma = pos;
+      lead = stop;
+    } else if (kind === lineBreak) {
+      sameLine = false;
+    } else if (kind === lineComment || kind === blockComment) {
+      let next = scanner.getPosition();
+      while (text[next] === ' ' || text[next] === '\t') next++;
+      const endsLine = kind === lineComment || text[next] === '\n' || text[next] === '\r';
+      if (sameLine && (comma < 0 || !right || (endsLine && lead === stop))) {
+        tail = scanner.getPosition();
+      } else if (right && (left || parent.type === 'object')) {
+        lead = Math.min(lead, pos);
       }
-    } else {
-      ownLine = false;
-    }
+    } else if (kind === eof) break;
   }
-
-  if (!ownLine) {
-    return null;
-  }
-
-  let cutEnd = lineContentEnd;
-  if (text[cutEnd] === '\r' && text[cutEnd + 1] === '\n') cutEnd += 2;
-  else if (text[cutEnd] === '\n' || text[cutEnd] === '\r') cutEnd += 1;
-
-  let removed = text.slice(0, lineStart) + text.slice(cutEnd);
-  if (idx === children.length - 1 && idx > 0) {
-    const prev = children[idx - 1];
-    let pc = prev.offset + prev.length;
-    while (pc < removed.length && (removed[pc] === ' ' || removed[pc] === '\t')) pc++;
-    if (removed[pc] === ',') {
-      removed = removed.slice(0, pc) + removed.slice(pc + 1);
-    }
-  }
-
-  return { removedText: removed, rawValue, trailingComment, ownLine: true };
+  return { comma, tail, lead };
 }
 
-/**
- * Losslessly insert an item into a JSONC array at `index` using exact AST node
- * boundaries so trailing `//` comments on sibling elements are preserved.
- */
+function extract(text: string, parent: JsoncNode, idx: number) {
+  const node = parent.children![idx];
+  const before = gap(text, parent, idx);
+  const after = gap(text, parent, idx + 1);
+  const raw = text.slice(before.lead, end(node));
+  const comma = after.comma >= 0 ? after.comma : before.comma;
+  const suffix = after.comma >= 0 && after.comma < after.tail
+    ? text.slice(end(node), after.comma) + text.slice(after.comma + 1, after.tail)
+    : text.slice(end(node), after.tail);
+  let start = before.lead, stop = after.tail;
+  if (comma === stop) stop++;
+  const line = lineIndentStart(text, start);
+  let p = stop;
+  while (text[p] === ' ' || text[p] === '\t') p++;
+  if (ownLine(text, line) && (text[p] === '\r' || text[p] === '\n')) {
+    start = line;
+    stop = p + (text.startsWith('\r\n', p) ? 2 : 1);
+  }
+  let prefix = text.slice(0, start), rest = text.slice(stop);
+  if (comma >= 0 && comma < start) prefix = text.slice(0, comma) + text.slice(comma + 1, start);
+  if (comma >= stop) rest = text.slice(stop, comma) + text.slice(comma + 1);
+  return { removed: prefix + rest, raw, suffix };
+}
+
+function insert(text: string, parent: JsoncNode, idx: number, depth: number, raw: string, suffix = '') {
+  const list = parent.children ?? [];
+  const eol = newline(text);
+  const { comma, lead, tail } = gap(text, parent, idx);
+  if (idx < list.length) {
+    const line = lineIndentStart(text, lead);
+    const sep = ownLine(text, line) || suffix ? eol + indentAt(text, lead, depth) : '';
+    return text.slice(0, lead) + raw + ',' + suffix + sep + text.slice(lead);
+  }
+  const last = list.at(-1);
+  const close = end(parent) - 1;
+  const indent = last ? indentAt(text, last.offset, depth) : '  '.repeat(depth);
+  const line = lineIndentStart(text, close);
+  const prefix = last && comma < 0
+    ? text.slice(0, end(last)) + ',' + text.slice(end(last), line)
+    : text.slice(0, line);
+  const body = raw + (comma >= 0 ? ',' : '') + suffix;
+  if (ownLine(text, line)) return prefix + indent + body + eol + text.slice(line);
+  if (!suffix && !raw.includes('\n') && (!last || tail === end(last))) {
+    return prefix + body + text.slice(line);
+  }
+  return prefix + eol + indent + body + eol + indentAt(text, close, depth - 1) + text.slice(close);
+}
+
+function treeOf(text: string) {
+  return parseTree(text, [], { allowTrailingComma: true });
+}
+
+/** Patch the smallest existing container, preserving all sibling source slices. */
+export function patchJsonc(text: string, path: JSONPath, value: unknown): string {
+  const root = treeOf(text);
+  if (!root || !path.length) {
+    if (value === undefined) return text;
+    return applyEdits(text, modify(text, path, value, { formattingOptions: {
+      tabSize: 2, insertSpaces: true, eol: newline(text)
+    } }));
+  }
+  const target = findNodeAtLocation(root, path);
+  if (target) {
+    if (value === undefined) {
+      const node = target.parent?.type === 'property' ? target.parent : target;
+      const parent = node.parent!;
+      return extract(text, parent, parent.children!.indexOf(node)).removed;
+    }
+    const anchor = target.parent?.type === 'property' ? target.parent : target;
+    return text.slice(0, target.offset) + formatted(value, indentAt(text, anchor.offset, path.length), newline(text)) + text.slice(end(target));
+  }
+  if (value === undefined) return text;
+  let child = value;
+  for (let i = path.length - 1; i >= 0; i--) {
+    const key = path[i];
+    const parent = findNodeAtLocation(root, path.slice(0, i));
+    if (!parent) {
+      child = typeof key === 'string' ? { [key]: child } : [child];
+      continue;
+    }
+    if (typeof key === 'string' ? parent.type !== 'object' : parent.type !== 'array') return text;
+    const last = parent.children?.at(-1);
+    const indent = last ? indentAt(text, last.offset, i + 1) : '  '.repeat(i + 1);
+    const label = typeof key === 'string' ? JSON.stringify(key) + ': ' : '';
+    return insert(text, parent, parent.children?.length ?? 0, i + 1, label + formatted(child, indent, newline(text)));
+  }
+  return text;
+}
+
+function arrayAt(text: string, path: JSONPath) {
+  const root = treeOf(text);
+  const node = root && findNodeAtLocation(root, path);
+  return node?.type === 'array' ? node : undefined;
+}
+
+export function insertJsoncArrayItems(text: string, path: JSONPath, index: number, values: readonly unknown[]): string {
+  if (!values.length) return text;
+  const parent = arrayAt(text, path);
+  if (!parent) return patchJsonc(text, path, values);
+  const list = parent.children ?? [];
+  const idx = Math.max(0, Math.min(index, list.length));
+  const ref = list[idx] ?? list.at(-1);
+  const depth = path.length + 1;
+  const indent = ref ? indentAt(text, ref.offset, depth) : '  '.repeat(depth);
+  const eol = newline(text);
+  const raw = values.map(v => formatted(v, indent, eol)).join(',' + eol + indent);
+  return insert(text, parent, idx, depth, raw);
+}
+
 export function insertJsoncArrayItem(text: string, arrayPath: JSONPath, index: number, value: unknown): string {
-  const tree = parseTree(text, [], { allowTrailingComma: true, disallowComments: false });
-  const arrNode = tree ? findNodeAtLocation(tree, arrayPath) : undefined;
-  if (!arrNode || arrNode.type !== 'array') {
-    return patchJsonc(text, arrayPath, [value]);
-  }
-  const children = arrNode.children || [];
-  if (children.length === 0) {
-    return patchJsonc(text, arrayPath, [value]);
-  }
-  const eol = text.includes('\r\n') ? '\r\n' : '\n';
-  const refNode = children[Math.min(Math.max(0, index), children.length - 1)];
-  const indent = detectIndentAt(text, refNode.offset, arrayPath.length + 1);
-  const formatted = formatJsonValue(value, indent, eol);
-  return insertRawIntoArray(text, arrayPath, index, formatted, '');
+  return insertJsoncArrayItems(text, arrayPath, index, [value]);
 }
 
-/**
- * Losslessly remove an array element at `index`, cleanly removing its own line
- * and own same-line trailing `//` comment without shifting comments onto neighbors.
- */
 export function removeJsoncArrayItem(text: string, arrayPath: JSONPath, index: number): string {
-  const tree = parseTree(text, [], { allowTrailingComma: true, disallowComments: false });
-  const arrNode = tree ? findNodeAtLocation(tree, arrayPath) : undefined;
-  if (!arrNode || arrNode.type !== 'array') return text;
-  const children = arrNode.children || [];
-  if (index < 0 || index >= children.length) return text;
-  if (children.length === 1) {
-    return patchJsonc(text, arrayPath, []);
-  }
-  const extracted = extractArrayElementSlice(text, arrNode, children, index);
-  if (extracted) {
-    return extracted.removedText;
-  }
-  return patchJsonc(text, [...arrayPath, index], undefined);
+  const arr = arrayAt(text, arrayPath);
+  return arr?.children?.[index] ? extract(text, arr, index).removed : text;
 }
 
-/**
- * Losslessly move an array element from `fromIdx` to `toIdx`, preserving both
- * sibling comments AND the moved element's own internal + trailing `//` comments.
- */
 export function moveJsoncArrayItem(text: string, arrayPath: JSONPath, fromIdx: number, toIdx: number): string {
-  if (fromIdx === toIdx) return text;
-  const tree = parseTree(text, [], { allowTrailingComma: true, disallowComments: false });
-  const arrNode = tree ? findNodeAtLocation(tree, arrayPath) : undefined;
-  const children = arrNode?.children || [];
-  if (!arrNode || arrNode.type !== 'array' || fromIdx < 0 || toIdx < 0 || fromIdx >= children.length || toIdx >= children.length) {
-    return text;
-  }
-  const extracted = extractArrayElementSlice(text, arrNode, children, fromIdx);
-  if (extracted) {
-    return insertRawIntoArray(extracted.removedText, arrayPath, toIdx, extracted.rawValue, extracted.trailingComment);
-  }
-  const { data } = parseJsonc<any>(text);
-  let cur: any = data;
-  for (const seg of arrayPath) cur = cur?.[seg];
-  if (!Array.isArray(cur)) return text;
-  const item = cur[fromIdx];
-  const removed = patchJsonc(text, [...arrayPath, fromIdx], undefined);
-  return insertJsoncArrayItem(removed, arrayPath, toIdx, item);
+  const arr = arrayAt(text, arrayPath);
+  if (fromIdx === toIdx || !arr?.children?.[fromIdx] || !arr.children[toIdx]) return text;
+  const { removed, raw, suffix } = extract(text, arr, fromIdx);
+  const next = arrayAt(removed, arrayPath);
+  return next ? insert(removed, next, toIdx, arrayPath.length + 1, raw, suffix) : text;
 }
 
-/**
- * Apply multiple sequential lossless patches onto JSONC text.
- */
 export function patchJsoncMany(text: string, patches: Array<{ path: JSONPath; value: unknown }>): string {
-  let next = text;
-  for (const p of patches) {
-    next = patchJsonc(next, p.path, p.value);
-  }
-  return next;
+  return patches.reduce((next, p) => patchJsonc(next, p.path, p.value), text);
 }

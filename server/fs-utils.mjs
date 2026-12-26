@@ -9,13 +9,43 @@ export const DIST_DIR = path.join(PROJECT_ROOT, 'dist');
 
 function readAppVersion() {
   try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, 'package.json'), 'utf8'));
+    const pkg = JSON.parse(readText(path.join(PROJECT_ROOT, 'package.json')));
     if (pkg?.version) return `v${pkg.version}`;
   } catch { /* fallback */ }
   return 'v1.7.1';
 }
 
+export const MAX_BYTES = 16 * 1024 * 1024;
 export const APP_VERSION = readAppVersion();
+
+export function httpError(statusCode, message) {
+  return Object.assign(new Error(message), { statusCode });
+}
+
+export function pathKey(file) {
+  const key = path.resolve(file);
+  return isWindows() ? key.toLowerCase() : key;
+}
+
+export function readText(file, limit = MAX_BYTES) {
+  if (!fs.statSync(file).isFile()) throw httpError(400, '目标不是普通文件');
+  const fd = fs.openSync(file, 'r');
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) throw httpError(400, '目标不是普通文件');
+    if (st.size > limit) throw httpError(413, '文件体积超限');
+    const buf = Buffer.allocUnsafe(st.size + 1);
+    let pos = 0;
+    while (pos < buf.length) {
+      const n = fs.readSync(fd, buf, pos, buf.length - pos, null);
+      if (!n) break;
+      pos += n;
+    }
+    if (pos > limit) throw httpError(413, '文件体积超限');
+    if (pos !== st.size) throw httpError(409, '文件在读取期间发生变化');
+    return buf.subarray(0, pos).toString('utf8');
+  } finally { fs.closeSync(fd); }
+}
 
 export function isWindows() {
   return process.platform === 'win32';
@@ -39,6 +69,12 @@ export function resolveSafePath(workDir, rel) {
     const err = new Error('Path escapes working directory');
     err.statusCode = 400;
     throw err;
+  }
+  let p = rootNorm;
+  for (const name of path.relative(rootNorm, full).split(path.sep).filter(Boolean)) {
+    if (name.includes('\0') || (isWindows() && /:|[. ]$/.test(name))) throw httpError(400, '非法路径');
+    p = path.join(p, name);
+    if (fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) throw httpError(400, '不允许目录或文件链接');
   }
   return full;
 }
@@ -85,64 +121,79 @@ export function listWorkspaceConfigFiles(workDir) {
   return out.length ? out : ['config.json'];
 }
 
-export function atomicWrite(targetPath, content) {
+// 先准备并同步临时文件，允许 box4 在执行清链前完成全部可失败的准备工作。
+export function prepareWrite(target, content) {
   const clean = normalizeLF(content);
-  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-  let mode = 0o644, uid = null, gid = null;
+  if (Buffer.byteLength(clean) > MAX_BYTES) throw httpError(413, '文件体积超限');
+  const dir = path.dirname(target);
+  fs.mkdirSync(dir, { recursive: true });
+  const st = fs.lstatSync(target, { throwIfNoEntry: false });
+  if (st && !st.isFile()) throw httpError(400, '写入目标不是普通文件');
+  const tmp = path.join(dir, `.write.${process.pid}.${crypto.randomUUID()}.tmp`);
+  let pending = false;
+  const discard = () => { if (pending) fs.rmSync(tmp, { force: true }); pending = false; };
   try {
-    if (fs.existsSync(targetPath)) {
-      const st = fs.statSync(targetPath);
-      mode = st.mode & 0o777;
-      uid = st.uid;
-      gid = st.gid;
-    }
-  } catch { /* ignore */ }
-  const rand = crypto.randomBytes(6).toString('hex');
-  const tmp = path.join(path.dirname(targetPath), `.${path.basename(targetPath)}.write.${process.pid}.${rand}.tmp`);
-  try {
-    fs.writeFileSync(tmp, clean, { encoding: 'utf8', mode });
-    if (!isWindows()) {
-      try { fs.chmodSync(tmp, mode); } catch { /* ignore */ }
-      if (uid !== null && gid !== null) {
-        try { fs.chownSync(tmp, uid, gid); } catch { /* ignore */ }
+    const fd = fs.openSync(tmp, 'wx', 0o600);
+    pending = true;
+    try {
+      fs.writeFileSync(fd, clean, 'utf8');
+      if (st && !isWindows()) {
+        const created = fs.fstatSync(fd);
+        if (created.uid !== st.uid || created.gid !== st.gid) fs.fchownSync(fd, st.uid, st.gid);
+        fs.fchmodSync(fd, st.mode & 0o777);
       }
-    }
-    fs.renameSync(tmp, targetPath);
-  } catch (err) {
-    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch { /* ignore */ }
-    throw err;
-  }
+      fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
+    return {
+      discard,
+      commit() {
+        const now = fs.lstatSync(target, { throwIfNoEntry: false });
+        if (now?.ino !== st?.ino || now?.ctimeMs !== st?.ctimeMs || now?.size !== st?.size) {
+          throw httpError(409, '写入前目标文件已变更');
+        }
+        fs.renameSync(tmp, target);
+        pending = false;
+      }
+    };
+  } catch (e) { discard(); throw e; }
 }
 
+export function atomicWrite(target, content) {
+  const write = prepareWrite(target, content);
+  try { write.commit(); } finally { write.discard(); }
+}
+
+let backupSeq = 0;
 export function uniqueBackupStamp() {
   const d = new Date();
   const pad = (n, w = 2) => String(n).padStart(w, '0');
-  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
+  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}-${String(++backupSeq).padStart(8, '0')}`;
 }
 
 export function backupDir(workDir) {
-  return path.join(workDir, '.editor-backups');
+  return resolveSafePath(workDir, '.editor-backups');
 }
 
 export function profilesDir(workDir) {
-  return path.join(workDir, '.editor-profiles');
+  return resolveSafePath(workDir, '.editor-profiles');
 }
 
 export function cleanProfileName(s) {
   return String(s || '').trim().replace(/[/\\]/g, '_').replace(/\.\./g, '').replace(/\.json$/i, '').trim();
 }
 
-export function pruneBackups(dir, keep = 30) {
+export function pruneBackups(dir, keep = 30, pinned = new Set()) {
   try {
     const files = [];
     for (const name of fs.readdirSync(dir)) {
       try {
         const st = fs.statSync(path.join(dir, name));
-        if (!st.isDirectory()) files.push({ name, mtime: st.mtimeMs });
+        if (st.isFile() && name.endsWith('.bak')) files.push({ name, mtime: st.mtimeMs });
       } catch { /* ignore concurrent delete */ }
     }
     if (files.length <= keep) return;
-    files.sort((a, b) => b.mtime - a.mtime);
+    files.sort((a, b) => Number(pinned.has(b.name)) - Number(pinned.has(a.name)) ||
+      b.mtime - a.mtime || b.name.localeCompare(a.name));
     for (const old of files.slice(keep)) {
       try { fs.unlinkSync(path.join(dir, old.name)); } catch { /* ignore */ }
     }
@@ -153,63 +204,104 @@ export function readTailLines(filePath, tailCount = 150) {
   const count = Math.max(1, Math.min(1000, Number.isFinite(tailCount) ? Math.trunc(tailCount) : 150));
   if (!fs.existsSync(filePath)) return '';
   const stat = fs.statSync(filePath);
-  if (stat.isDirectory() || stat.size === 0) return '';
+  if (!stat.isFile() || stat.size === 0) return '';
   const maxRead = Math.min(stat.size, 256 * 1024);
   const fd = fs.openSync(filePath, 'r');
   try {
     const buf = Buffer.alloc(maxRead);
-    fs.readSync(fd, buf, 0, maxRead, stat.size - maxRead);
-    const lines = buf.toString('utf8').split(/\r?\n/);
+    const bytesRead = fs.readSync(fd, buf, 0, maxRead, stat.size - maxRead);
+    const lines = buf.subarray(0, bytesRead).toString('utf8').split(/\r?\n/);
+    if (lines.at(-1) === '') lines.pop();
     return lines.slice(-count).join('\n');
   } finally {
     fs.closeSync(fd);
   }
 }
 
-export function stripJsoncComments(src) {
-  let out = '';
-  let inStr = false;
-  let esc = false;
-  for (let i = 0; i < src.length; i++) {
-    const ch = src[i];
-    if (inStr) {
-      out += ch;
-      if (esc) esc = false;
-      else if (ch === '\\') esc = true;
-      else if (ch === '"') inStr = false;
-      continue;
-    }
-    if (ch === '"') { inStr = true; out += ch; continue; }
-    if (ch === '/' && src[i + 1] === '/') {
-      while (i < src.length && src[i] !== '\n') i++;
-      if (i < src.length) out += '\n';
-      continue;
-    }
-    if (ch === '/' && src[i + 1] === '*') {
-      i += 2;
-      while (i + 1 < src.length && !(src[i] === '*' && src[i + 1] === '/')) i++;
-      i++;
-      continue;
-    }
-    out += ch;
+export function backupExisting(workDir, target, label = path.relative(workDir, target)) {
+  const st = fs.lstatSync(target, { throwIfNoEntry: false });
+  if (!st) return null;
+  if (!st.isFile()) throw httpError(400, '备份目标不是普通文件');
+  const dir = backupDir(workDir);
+  fs.mkdirSync(dir, { recursive: true });
+  for (;;) {
+    const name = `${label.replace(/[\\/]/g, '_')}.${uniqueBackupStamp()}.bak`;
+    const dst = path.join(dir, name);
+    try { fs.copyFileSync(target, dst, fs.constants.COPYFILE_EXCL); }
+    catch (e) { if (e.code === 'EEXIST') continue; throw e; }
+    const fd = fs.openSync(dst, 'r+');
+    try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    return name;
   }
-  return out;
 }
 
-export function detectLocalInboundProxy(workDir) {
+export function writeWithBackup(workDir, target, content) {
+  const name = backupExisting(workDir, target);
+  atomicWrite(target, content);
+  if (name) pruneBackups(backupDir(workDir), 30, new Set([name]));
+  return name;
+}
+
+// JSONC 仅允许注释和非空对象/数组末尾的单个逗号，绝不修改字符串内部。
+export function stripJsoncComments(src) {
+  const s = normalizeLF(src);
+  let out = '', start = 0, last = '', comma = -1;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '/' && (s[i + 1] === '/' || s[i + 1] === '*')) {
+      out += s.slice(start, i) + ' ';
+      if (s[i + 1] === '/') {
+        i = s.indexOf('\n', i + 2);
+        if (i < 0) return out;
+      } else {
+        i = s.indexOf('*/', i + 2);
+        if (i < 0) throw httpError(400, 'JSONC 块注释未闭合');
+        i++;
+      }
+      start = i + 1;
+      continue;
+    }
+    if (/[ \t\n]/.test(ch)) continue;
+    if (ch === '"') {
+      while (++i < s.length && s[i] !== '"') if (s[i] === '\\') i++;
+    }
+    if ((ch === '}' || ch === ']') && comma >= 0) {
+      out = out.slice(0, comma);
+      start = i;
+    }
+    comma = -1;
+    if (ch === ',' && !['[', '{', ',', ':'].includes(last)) {
+      out += s.slice(start, i);
+      comma = out.length;
+      start = i;
+    }
+    last = ch;
+  }
+  return out + s.slice(start);
+}
+
+export function parseConfig(content) {
+  if (typeof content !== 'string') throw httpError(400, '缺少字符串 content');
   try {
-    const raw = fs.readFileSync(path.join(workDir, 'config.json'), 'utf8').replace(/^\uFEFF/, '');
-    const cfg = JSON.parse(stripJsoncComments(raw));
-    const inbs = Array.isArray(cfg?.inbounds) ? cfg.inbounds : [];
-    for (const want of ['mixed', 'http', 'socks']) {
+    const obj = JSON.parse(stripJsoncComments(content));
+    if (obj && typeof obj === 'object' && !Array.isArray(obj)) return obj;
+  } catch { /* 不回显配置片段 */ }
+  throw httpError(400, '配置须为合法 JSONC 且顶层为对象');
+}
+
+export function detectLocalInboundProxy(workDir, configFile = 'config.json') {
+  try {
+    const cfg = parseConfig(readText(resolveSafeFilePath(workDir, configFile)));
+    const inbs = Array.isArray(cfg.inbounds) ? cfg.inbounds : [];
+    for (const type of ['mixed', 'http']) {
       for (const inb of inbs) {
-        if (String(inb?.type || '').toLowerCase() === want && Number(inb?.listen_port) > 0) {
-          return want === 'socks'
-            ? `socks5://127.0.0.1:${inb.listen_port}`
-            : `http://127.0.0.1:${inb.listen_port}`;
-        }
+        const port = Number(inb?.listen_port);
+        if (String(inb?.type).toLowerCase() !== type || !Number.isInteger(port) || port < 1 || port > 65535) continue;
+        if (inb.users?.length || inb.tls?.enabled) continue;
+        const host = ['::', '::1'].includes(inb.listen) ? '[::1]' : '127.0.0.1';
+        return `http://${host}:${port}`;
       }
     }
-  } catch { /* ignore */ }
+  } catch { /* 配置不可用时不猜测端口 */ }
   return '';
 }

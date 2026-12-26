@@ -1,142 +1,170 @@
 import type { Box4ConfigInfo } from './types';
+import { configPaths, requirePrimary } from '../adapters/workspaceConfig';
+import { parseBool, parseShellKeyValues } from '../adapters/ksuShell';
 
-function parseShellKVSimple(txt: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const rawLine of txt.split(/\r?\n/)) {
-    const line = rawLine.trim().replace(/^export\s+/, '');
-    if (!line || line.startsWith('#') || line.startsWith(';') || line.startsWith('[')) continue;
-    const idx = line.indexOf('=');
-    if (idx <= 0) continue;
-    const k = line.slice(0, idx).trim();
-    let v = line.slice(idx + 1).trim();
-    if (v.startsWith('"') || v.startsWith("'")) {
-      const q = v[0];
-      let endIdx = -1;
-      for (let i = 1; i < v.length; i++) {
-        if (v[i] === q && (q === "'" || v[i - 1] !== '\\')) {
-          endIdx = i;
-          break;
-        }
-      }
-      if (endIdx !== -1) v = v.slice(1, endIdx);
-      if (q === '"') v = v.replace(/\\"/g, '"').replace(/\\\\/g, '\\');
-    } else {
-      const hashIdx = v.indexOf('#');
-      if (hashIdx !== -1) v = v.slice(0, hashIdx).trim();
-    }
-    out[k] = v;
-  }
-  return out;
+const ENTRY_LIMIT = 4 * 1024 * 1024;
+const TOTAL_LIMIT = 8 * ENTRY_LIMIT;
+export const ZIP_LIMIT = 128 * 1024 * 1024;
+const decoder = new TextDecoder('utf-8', { fatal: true });
+
+// Same CRC-32 as scripts/zip-utils.mjs, kept browser-only and updated per chunk.
+const crcTable = new Uint32Array(256);
+for (let i = 0; i < 256; i++) {
+  let c = i;
+  for (let j = 0; j < 8; j++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+  crcTable[i] = c >>> 0;
 }
 
-/**
- * Pure Web API ZIP extractor for phone `box.zip` or config bundles (zero external dependencies).
- */
-export async function extractZipWorkspace(buf: ArrayBuffer): Promise<{
-  files: Record<string, string>;
-  configFiles: string[];
-  primaryConfig: string;
-  box4: Box4ConfigInfo | null;
-}> {
-  const view = new DataView(buf);
-  const u8 = new Uint8Array(buf);
-  let eocd = -1;
-  const minPos = Math.max(0, u8.length - 65558);
-  for (let i = u8.length - 22; i >= minPos; i--) {
-    if (view.getUint32(i, true) === 0x06054b50) {
-      eocd = i;
-      break;
-    }
-  }
-  if (eocd === -1) throw new Error('无效的 ZIP 压缩包');
+function check(valid: boolean): asserts valid {
+  if (!valid) throw new Error('ZIP 目录、文件头或数据损坏，无法完整载入');
+}
 
-  const totalEntries = view.getUint16(eocd + 10, true);
-  const cdOffset = view.getUint32(eocd + 16, true);
-  const dec = new TextDecoder('utf-8', { fatal: false });
-  const rawEntries: Array<{ name: string; method: number; compSize: number; uncompSize: number; localOffset: number }> = [];
-
-  let ptr = cdOffset;
-  for (let i = 0; i < totalEntries && ptr + 46 <= u8.length; i++) {
-    if (view.getUint32(ptr, true) !== 0x02014b50) break;
-    const method = view.getUint16(ptr + 10, true);
-    const compSize = view.getUint32(ptr + 20, true);
-    const uncompSize = view.getUint32(ptr + 24, true);
-    const nameLen = view.getUint16(ptr + 28, true);
-    const extraLen = view.getUint16(ptr + 30, true);
-    const commentLen = view.getUint16(ptr + 32, true);
-    const localOffset = view.getUint32(ptr + 42, true);
-    if (ptr + 46 + nameLen > u8.length) break;
-    const name = dec.decode(u8.subarray(ptr + 46, ptr + 46 + nameLen)).replace(/\\/g, '/').replace(/^\/+/, '');
-    ptr += 46 + nameLen + extraLen + commentLen;
-    if (!name.endsWith('/') && !name.split('/').includes('..') && uncompSize <= 4 * 1024 * 1024) {
-      rawEntries.push({ name, method, compSize, uncompSize, localOffset });
-    }
+async function readText(bytes: Uint8Array<ArrayBuffer>, method: number, size: number, crc: number, remaining: number) {
+  const limit = Math.min(ENTRY_LIMIT, remaining);
+  const overflow = () => new Error('ZIP 解压超限（单文件 4 MiB，累计 32 MiB）');
+  if (size > limit) throw overflow();
+  const chunks: Uint8Array[] = [];
+  let count = 0, sum = 0xffffffff;
+  function accept(chunk: Uint8Array) {
+    count += chunk.length;
+    if (count > limit) throw overflow();
+    for (const value of chunk) sum = crcTable[(sum ^ value) & 255] ^ (sum >>> 8);
+    chunks.push(chunk);
   }
 
-  const shouldExtract = (n: string) => {
-    const low = n.toLowerCase();
-    if (low.includes('/dashboard/') || low.includes('/zashboard/') || low.includes('/webroot/') || low.includes('/ui/') || low.includes('/tailscale/')) {
-      return false;
-    }
-    return (
-      /\.(json|jsonc|yaml|yml|conf|config|ini)$/i.test(low) ||
-      /config\.json[a-z0-9._-]*$/i.test(low) ||
-      low.includes('.editor-backups/') && low.endsWith('.bak')
-    );
-  };
-
-  const readEntryText = async (e: typeof rawEntries[number]): Promise<string | null> => {
-    if (e.localOffset + 30 > u8.length || view.getUint32(e.localOffset, true) !== 0x04034b50) return null;
-    const nLen = view.getUint16(e.localOffset + 26, true);
-    const xLen = view.getUint16(e.localOffset + 28, true);
-    const dataStart = e.localOffset + 30 + nLen + xLen;
-    if (dataStart + e.compSize > u8.length) return null;
-    const slice = u8.subarray(dataStart, dataStart + e.compSize);
-    if (e.method === 0) return dec.decode(slice);
-    if (e.method === 8 && typeof DecompressionStream !== 'undefined') {
-      const ds = new DecompressionStream('deflate-raw');
-      const writer = ds.writable.getWriter();
-      const readPromise = new Response(ds.readable).arrayBuffer();
-      await writer.write(slice);
-      await writer.close();
-      const ab = await readPromise;
-      return dec.decode(new Uint8Array(ab));
-    }
-    return null;
-  };
-
-  const allTexts: Record<string, string> = {};
-  for (const e of rawEntries) {
-    if (!shouldExtract(e.name)) continue;
-    const txt = await readEntryText(e).catch(() => null);
-    if (txt !== null) allTexts[e.name] = txt;
-  }
-
-  // Flexible prefix detection: prefer */sing-box/config.json, then known prefixes, then any */config.json
-  const allKeys = Object.keys(allTexts);
-  let sbPrefix = '';
-  const sbExact = allKeys.find((k) => k === 'sing-box/config.json' || k.endsWith('/sing-box/config.json'));
-  if (sbExact) {
-    sbPrefix = sbExact.slice(0, -'config.json'.length);
+  if (method === 0) {
+    accept(bytes);
   } else {
-    const anyCfg = allKeys.find((k) => k === 'config.json' || k.endsWith('/config.json'));
-    if (anyCfg) sbPrefix = anyCfg.slice(0, -'config.json'.length);
-  }
-
-  const files: Record<string, string> = {};
-  const configFiles: string[] = [];
-  for (const [fullKey, content] of Object.entries(allTexts)) {
-    if (sbPrefix && fullKey.startsWith(sbPrefix)) {
-      const rel = fullKey.slice(sbPrefix.length);
-      files[rel] = content;
-      if (!rel.includes('/') && !rel.startsWith('.')) {
-        configFiles.push(rel);
+    if (method !== 8 || typeof DecompressionStream === 'undefined') throw new Error('不支持该 ZIP 压缩方式');
+    // Feed bounded slices as well: a single large compressed write can queue
+    // many output chunks before the reader has a chance to cancel.
+    let offset = 0;
+    const stream = new ReadableStream<Uint8Array<ArrayBuffer>>({
+      pull(controller) {
+        if (offset >= bytes.length) return controller.close();
+        controller.enqueue(bytes.subarray(offset, offset + 4096));
+        offset += 4096;
       }
-    } else if (!sbPrefix) {
-      files[fullKey] = content;
-      if (!fullKey.includes('/') && /\.(json|jsonc|yaml|yml)$/i.test(fullKey)) configFiles.push(fullKey);
+    });
+    const reader = stream.pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        accept(value);
+      }
+    } catch (error) {
+      await reader.cancel().catch(() => {});
+      throw new Error('ZIP 解压失败或内容损坏：' + String(error));
+    } finally {
+      reader.releaseLock();
     }
   }
+  check(count === size && ((sum ^ 0xffffffff) >>> 0) === crc);
+  const out = new Uint8Array(count);
+  let written = 0;
+  for (const chunk of chunks) { out.set(chunk, written); written += chunk.length; }
+  return decoder.decode(out);
+}
+
+function shouldExtract(name: string) {
+  if (/(?:^|\/)(dashboard|zashboard|webroot|ui|tailscale)\//i.test(name)) return false;
+  return /\.(jsonc?|ya?ml|conf|config|ini)$/i.test(name) ||
+    /(?:^|\/)config\.json[a-z0-9._-]*$/i.test(name) ||
+    name.includes('.editor-backups/') && name.endsWith('.bak');
+}
+
+async function unzip(buf: ArrayBuffer) {
+  if (buf.byteLength > ZIP_LIMIT) throw new Error('ZIP 超过 128 MiB');
+  const view = new DataView(buf);
+  const bytes = new Uint8Array(buf);
+  const n16 = (at: number) => view.getUint16(at, true);
+  const n32 = (at: number) => view.getUint32(at, true);
+  let end = buf.byteLength - 22;
+  const min = Math.max(0, end - 65535);
+  while (end >= min && (n32(end) !== 0x06054b50 || end + 22 + n16(end + 20) !== buf.byteLength)) end--;
+  check(end >= min && !n32(end + 4));
+  const count = n16(end + 10);
+  const start = n32(end + 16);
+  check(count === n16(end + 8) && count <= 8192 && start + n32(end + 12) === end);
+  let pos = start;
+  const entries = [];
+  const names = new Set<string>();
+  for (let i = 0; i < count; i++) {
+    check(pos + 46 <= end && n32(pos) === 0x02014b50 && !n16(pos + 34));
+    const flags = n16(pos + 8), method = n16(pos + 10), crc = n32(pos + 16);
+    const compressed = n32(pos + 20), size = n32(pos + 24), len = n16(pos + 28);
+    const local = n32(pos + 42);
+    const nameAt = pos + 46;
+    pos = nameAt + len + n16(pos + 30) + n16(pos + 32);
+    check(pos <= end && len > 0 && !(flags & 1) && local + 30 <= start && n32(local) === 0x04034b50);
+    check(flags === n16(local + 6) && method === n16(local + 8) && len === n16(local + 26));
+    const dataAt = local + 30 + len + n16(local + 28);
+    let after = dataAt + compressed;
+    check(after <= start && (method !== 0 || compressed === size));
+    const nameBytes = bytes.subarray(nameAt, nameAt + len);
+    check(nameBytes.every((v, j) => v === bytes[local + 30 + j]));
+    const name = decoder.decode(nameBytes).replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/\/\.\//g, '/');
+    check(!/^(?:\/|[A-Za-z]:)|[\0\r\n]|(?:^|\/)\.\.(?:\/|$)|\/\//.test(name) && !names.has(name));
+    names.add(name);
+    let info = local + 14;
+    if (flags & 8) {
+      if (after + 4 <= start && n32(after) === 0x08074b50) after += 4;
+      info = after;
+      after += 12;
+      check(after <= start);
+    }
+    check(n32(info) === crc && n32(info + 4) === compressed && n32(info + 8) === size);
+    entries.push({ name, local, dataAt, compressed, size, crc, method, after });
+  }
+  check(pos === end);
+  entries.sort((a, b) => a.local - b.local);
+  const texts: Record<string, string> = Object.create(null);
+  let remaining = TOTAL_LIMIT, previousEnd = 0;
+  for (const e of entries) {
+    check(e.local >= previousEnd);
+    previousEnd = e.after;
+    if (!shouldExtract(e.name)) continue;
+    const data = bytes.subarray(e.dataAt, e.dataAt + e.compressed);
+    texts[e.name] = await readText(data, e.method, e.size, e.crc, remaining);
+    remaining -= e.size;
+  }
+  return texts;
+}
+
+export async function extractZipWorkspace(buf: ArrayBuffer) {
+  const allTexts = await unzip(buf);
+  const keys = Object.keys(allTexts);
+  const preferredMain = (items: string[]) => items.find(k => k.endsWith('config.json')) ?? items[0];
+  const main = preferredMain(keys.filter(k => /(^|\/)sing-box\/config\.jsonc?$/i.test(k)))
+    ?? preferredMain(keys.filter(k => /^config\.jsonc?$/i.test(k)))
+    ?? preferredMain(keys.filter(k => /\/config\.jsonc?$/i.test(k) &&
+      !/(^|\/)(source|ruleset|configs|confdir|\.editor-[^/]+)\//.test(k)));
+  const sbPrefix = main ? main.slice(0, main.lastIndexOf('/') + 1) : '';
+  const files: Record<string, string> = Object.create(null);
+  for (const key of keys) {
+    if (key.startsWith(sbPrefix)) files[key.slice(sbPrefix.length)] = allTexts[key];
+  }
+  const candidates = configPaths(Object.keys(files));
+  const { convertExternalConfigToSingBox } = await import('./subConvert');
+  // A named main config must be valid. Without one, skip unrelated JSON
+  // metadata and look for a recognizable config among the normal candidates.
+  let primaryConfig = '';
+  for (const candidate of main ? [main.slice(sbPrefix.length)] : candidates) {
+    const converted = convertExternalConfigToSingBox(files[candidate], candidate);
+    if (converted.kind === 'invalid') continue;
+    try {
+      requirePrimary(converted.content, candidate);
+    } catch (e) {
+      if (main) throw e;
+      continue;
+    }
+    files[candidate] = converted.content;
+    primaryConfig = candidate;
+    break;
+  }
+  if (!primaryConfig) throw new Error('ZIP 中未找到可用的主配置');
+  const configFiles = [primaryConfig, ...candidates.filter(k => k !== primaryConfig)];
 
   let box4: Box4ConfigInfo | null = null;
   const boxRootPrefix = sbPrefix.endsWith('sing-box/') ? sbPrefix.slice(0, -'sing-box/'.length) : sbPrefix;
@@ -145,9 +173,9 @@ export async function extractZipWorkspace(buf: ArrayBuffer): Promise<{
   const setIniTxt = allTexts[`${boxRootPrefix}settings.ini`];
   if (boxCfgTxt || tpCfgTxt || setIniTxt) {
     const kv = {
-      ...(setIniTxt ? parseShellKVSimple(setIniTxt) : {}),
-      ...(boxCfgTxt ? parseShellKVSimple(boxCfgTxt) : {}),
-      ...(tpCfgTxt ? parseShellKVSimple(tpCfgTxt) : {})
+      ...(setIniTxt ? parseShellKeyValues(setIniTxt) : {}),
+      ...(boxCfgTxt ? parseShellKeyValues(boxCfgTxt) : {}),
+      ...(tpCfgTxt ? parseShellKeyValues(tpCfgTxt) : {})
     };
     const rawMode = kv.PROXY_MODE !== undefined ? Number(kv.PROXY_MODE) : null;
     const method = kv.proxy_method
@@ -167,12 +195,10 @@ export async function extractZipWorkspace(buf: ArrayBuffer): Promise<{
       tproxyPort: Number(kv.tproxy_port || kv.PROXY_TCP_PORT) || null,
       redirPort: Number(kv.redir_port || kv.REDIR_PORT) || null,
       tunDevice: kv.tun_device || 'tun0',
-      ipv6: kv.PROXY_IPV6 !== undefined ? kv.PROXY_IPV6 === '1' : kv.ipv6 !== undefined ? kv.ipv6 === 'true' || kv.ipv6 === '1' : null,
+      ipv6: parseBool(kv.PROXY_IPV6 ?? kv.ipv6),
       raw: kv
     };
   }
 
-  configFiles.sort((a, b) => (a === 'config.json' ? -1 : b === 'config.json' ? 1 : a.localeCompare(b)));
-  const primaryConfig = configFiles[0] || Object.keys(files)[0] || 'config.json';
   return { files, configFiles, primaryConfig, box4 };
 }

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,7 +13,15 @@ func cleanProfileName(s string) string {
 	if strings.HasSuffix(strings.ToLower(s), ".json") {
 		s = s[:len(s)-5]
 	}
-	return strings.TrimSpace(s)
+	return profileID(strings.TrimSpace(s))
+}
+
+// A listed name is an exact ID. Only a newly supplied filename loses a suffix.
+func profileID(s string) string {
+	if strings.TrimSpace(s) == "" || strings.ContainsAny(s, "/\\:\x00") || s == "." || s == ".." {
+		return ""
+	}
+	return s
 }
 
 func (a *appState) handleProfiles(w http.ResponseWriter, r *http.Request, wd string) {
@@ -23,6 +30,10 @@ func (a *appState) handleProfiles(w http.ResponseWriter, r *http.Request, wd str
 	case r.URL.Path == "/api/profiles" && r.Method == http.MethodGet:
 		ents, err := os.ReadDir(pdir)
 		if err != nil {
+			if !os.IsNotExist(err) {
+				fileError(w, err)
+				return
+			}
 			sendJSON(w, 200, map[string]any{"profiles": []any{}})
 			return
 		}
@@ -43,9 +54,12 @@ func (a *appState) handleProfiles(w http.ResponseWriter, r *http.Request, wd str
 		sendJSON(w, 200, map[string]any{"profiles": list})
 
 	case r.URL.Path == "/api/profiles/save" && r.Method == http.MethodPost:
-		var body struct{ Name, Content string }
+		var body struct {
+			Name    string
+			Content *string
+		}
 		if err := readJSONBody(r, &body); err != nil {
-			sendJSON(w, 400, map[string]any{"error": err.Error()})
+			apiError(w, 400, err)
 			return
 		}
 		nm := cleanProfileName(body.Name)
@@ -53,30 +67,42 @@ func (a *appState) handleProfiles(w http.ResponseWriter, r *http.Request, wd str
 			sendJSON(w, 400, map[string]any{"error": "方案名称不能为空"})
 			return
 		}
-		_ = os.MkdirAll(pdir, 0755)
-		if err := atomicWritePreservingMeta(filepath.Join(pdir, nm+".json"), []byte(body.Content)); err != nil {
-			sendJSON(w, 500, map[string]any{"error": err.Error()})
+		if body.Content == nil {
+			sendJSON(w, 400, map[string]any{"ok": false, "error": "content 必须为字符串"})
+			return
+		}
+		if err := validateConfig([]byte(*body.Content)); err != nil {
+			apiError(w, 400, err)
+			return
+		}
+		if err := os.MkdirAll(pdir, 0700); err != nil {
+			fileError(w, err)
+			return
+		}
+		if _, err := saveWithBackup(wd, filepath.Join(pdir, nm+".json"), "profile_"+nm+".json", []byte(*body.Content)); err != nil {
+			apiError(w, 500, err)
 			return
 		}
 		sendJSON(w, 200, map[string]any{"ok": true, "name": nm})
 
 	case r.URL.Path == "/api/profiles/activate" && r.Method == http.MethodPost:
 		var body struct {
-			Name         string `json:"name"`
-			TargetConfig string `json:"targetConfig"`
+			Name           string `json:"name"`
+			ForceSkipCheck bool   `json:"forceSkipCheck"`
+			TargetConfig   string `json:"targetConfig"`
 		}
 		if err := readJSONBody(r, &body); err != nil {
-			sendJSON(w, 400, map[string]any{"error": err.Error()})
+			apiError(w, 400, err)
 			return
 		}
-		nm := cleanProfileName(body.Name)
+		nm := profileID(body.Name)
 		if nm == "" {
-			sendJSON(w, 404, map[string]any{"error": "方案不存在"})
+			sendJSON(w, 400, map[string]any{"ok": false, "error": "方案名称无效"})
 			return
 		}
-		b, err := os.ReadFile(filepath.Join(pdir, nm+".json"))
+		b, err := readLimited(filepath.Join(pdir, nm+".json"))
 		if err != nil {
-			sendJSON(w, 404, map[string]any{"error": "方案不存在"})
+			fileError(w, err)
 			return
 		}
 		targetRel := strings.TrimSpace(body.TargetConfig)
@@ -85,23 +111,24 @@ func (a *appState) handleProfiles(w http.ResponseWriter, r *http.Request, wd str
 		}
 		cfgPath, err := resolveSafeFilePath(wd, targetRel)
 		if err != nil {
-			sendJSON(w, 400, map[string]any{"error": err.Error()})
+			apiError(w, 400, err)
+			return
+		}
+		if err := validateConfig(b); err != nil {
+			sendJSON(w, 422, map[string]any{"ok": false, "error": err.Error(), "rel": targetRel})
 			return
 		}
 		chk := runSingBoxCheck(wd, a.explicitBoxRoot, string(b))
-		if !chk.OK && !chk.Skipped {
-			sendJSON(w, 422, map[string]any{"ok": false, "error": "该方案未通过 sing-box check", "check": chk})
+		if chk.Skipped && !body.ForceSkipCheck {
+			sendJSON(w, 409, map[string]any{"ok": false, "skipped": true, "needsConfirm": true, "error": chk.Output, "check": chk, "rel": targetRel})
 			return
 		}
-		if oldB, err := os.ReadFile(cfgPath); err == nil {
-			bdir := filepath.Join(wd, ".editor-backups")
-			_ = os.MkdirAll(bdir, 0755)
-			safeBase := strings.NewReplacer("/", "_", "\\", "_").Replace(targetRel)
-			_ = os.WriteFile(filepath.Join(bdir, fmt.Sprintf("%s.pre-profile-%s.bak", safeBase, uniqueBackupStamp())), oldB, 0644)
-			pruneBackups(bdir, 30)
+		if !chk.OK && !chk.Skipped {
+			sendJSON(w, 422, map[string]any{"rel": targetRel, "ok": false, "error": "该方案未通过 sing-box check", "check": chk})
+			return
 		}
-		if err := atomicWritePreservingMeta(cfgPath, b); err != nil {
-			sendJSON(w, 500, map[string]any{"error": err.Error()})
+		if _, err := saveWithBackup(wd, cfgPath, targetRel+".pre-profile", b); err != nil {
+			apiError(w, 500, err)
 			return
 		}
 		sendJSON(w, 200, map[string]any{"ok": true, "name": nm, "content": string(b), "check": chk})
@@ -111,16 +138,16 @@ func (a *appState) handleProfiles(w http.ResponseWriter, r *http.Request, wd str
 			Name string `json:"name"`
 		}
 		if err := readJSONBody(r, &body); err != nil {
-			sendJSON(w, 400, map[string]any{"error": err.Error()})
+			apiError(w, 400, err)
 			return
 		}
-		nm := cleanProfileName(body.Name)
+		nm := profileID(body.Name)
 		if nm == "" {
 			sendJSON(w, 400, map[string]any{"error": "方案名称不能为空"})
 			return
 		}
 		if err := os.Remove(filepath.Join(pdir, nm+".json")); err != nil {
-			sendJSON(w, 404, map[string]any{"error": "方案不存在"})
+			fileError(w, err)
 			return
 		}
 		sendJSON(w, 200, map[string]any{"ok": true})
@@ -128,10 +155,10 @@ func (a *appState) handleProfiles(w http.ResponseWriter, r *http.Request, wd str
 	case r.URL.Path == "/api/profiles/rename" && r.Method == http.MethodPost:
 		var body struct{ From, To string }
 		if err := readJSONBody(r, &body); err != nil {
-			sendJSON(w, 400, map[string]any{"error": err.Error()})
+			apiError(w, 400, err)
 			return
 		}
-		f, t := cleanProfileName(body.From), cleanProfileName(body.To)
+		f, t := profileID(body.From), cleanProfileName(body.To)
 		if f == "" || t == "" {
 			sendJSON(w, 400, map[string]any{"error": "名称不能为空"})
 			return
@@ -139,12 +166,15 @@ func (a *appState) handleProfiles(w http.ResponseWriter, r *http.Request, wd str
 		srcPath := filepath.Join(pdir, f+".json")
 		dstPath := filepath.Join(pdir, t+".json")
 		if _, err := os.Stat(srcPath); err != nil {
-			sendJSON(w, 404, map[string]any{"error": "原方案不存在"})
+			fileError(w, err)
 			return
 		}
 		if f != t {
-			if _, err := os.Stat(dstPath); err == nil {
+			if _, err := os.Lstat(dstPath); err == nil {
 				sendJSON(w, 409, map[string]any{"error": "目标方案名已存在: " + t})
+				return
+			} else if !os.IsNotExist(err) {
+				fileError(w, err)
 				return
 			}
 			if err := os.Rename(srcPath, dstPath); err != nil {
@@ -155,6 +185,11 @@ func (a *appState) handleProfiles(w http.ResponseWriter, r *http.Request, wd str
 		sendJSON(w, 200, map[string]any{"ok": true, "name": t})
 
 	default:
-		sendJSON(w, 405, map[string]any{"error": "Method or profile endpoint not allowed"})
+		status := 404
+		switch r.URL.Path {
+		case "/api/profiles", "/api/profiles/save", "/api/profiles/delete", "/api/profiles/activate", "/api/profiles/rename":
+			status = 405
+		}
+		sendJSON(w, status, map[string]any{"ok": false, "error": "Method or profile endpoint not allowed"})
 	}
 }

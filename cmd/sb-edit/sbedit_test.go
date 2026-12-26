@@ -145,6 +145,7 @@ func TestConfigsDiscoveryBox4CoreModeAndSecurityGuards(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(wd, "config.json.bak-20261219"), []byte(`{}`), 0644)
 	_ = os.WriteFile(filepath.Join(wd, "config.json.bak"), []byte(`{}`), 0644)
 
+	fixture(t, scriptsDir, "box.tproxy", "exit 0\n")
 	tpCfg := filepath.Join(scriptsDir, "tproxy.conf")
 	_ = os.WriteFile(tpCfg, []byte("# comment 100.0.0.0/8\nPROXY_MODE=0\nPROXY_IPV6=1\nBYPASS_IPv4_LIST=\"0.0.0.0/8 100.0.0.0/8\"\n"), 0644)
 

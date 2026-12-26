@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,13 +31,12 @@ func runShellScript(sp, arg string) (string, error) {
 }
 
 func controlService(wd, br, act, cfgFile string) serviceResult {
-	b4 := detectBox4(wd, br)
-	bn := "sing-box"
-	if b4 != nil && b4.BinName != "" {
-		bn = b4.BinName
-	}
 	if act == "status" {
-		r := isProcessRunning(bn)
+		ps, _, err := scopedProcesses(wd, br, cfgFile)
+		if err != nil {
+			return serviceResult{Message: err.Error()}
+		}
+		r := len(ps) > 0
 		m := "sing-box 未运行"
 		if r {
 			m = "sing-box 运行中"
@@ -47,9 +47,9 @@ func controlService(wd, br, act, cfgFile string) serviceResult {
 		act = "recover"
 	}
 	if runtime.GOOS == "windows" {
-		return controlWinSvc(wd, br, act, cfgFile, false)
+		return controlWinSvc(wd, br, act, cfgFile)
 	}
-	return controlUnixSvc(wd, br, bn, act, cfgFile)
+	return controlUnixSvc(wd, br, act, cfgFile)
 }
 
 func startDetached(c *exec.Cmd) error {
@@ -60,76 +60,59 @@ func startDetached(c *exec.Cmd) error {
 	return nil
 }
 
-func controlWinSvc(wd, br, act, cfgFile string, skipCheck bool) serviceResult {
-	sv, pv := filepath.Join(wd, "sing-box.start.vbs"), filepath.Join(wd, "sing-box.stop.vbs")
-	bin := findSingBoxBin(wd, br)
-	targetRel := strings.TrimPrefix(strings.TrimSpace(cfgFile), "./")
-	if targetRel == "" {
-		targetRel = "config.json"
+func controlWinSvc(wd, br, act, cfgFile string) serviceResult {
+	if act != "start" && act != "restart" && act != "recover" && act != "stop" {
+		return serviceResult{Message: "不支持的服务操作"}
 	}
-	targetFull, pathErr := resolveSafeFilePath(wd, targetRel)
-	if pathErr != nil {
-		return serviceResult{OK: false, Message: "非法配置文件路径: " + pathErr.Error()}
+	targetRel := firstNonEmpty(strings.TrimSpace(cfgFile), "config.json")
+	targetFull, err := resolveSafeFilePath(wd, targetRel)
+	if err != nil {
+		return serviceResult{Message: err.Error()}
 	}
-	if !skipCheck && (act == "start" || act == "restart") {
-		if chk := checkDiskConfigBeforeStart(wd, br, targetRel); chk != nil && !chk.OK {
-			return serviceResult{OK: false, Message: "sing-box check 未通过，已中止：\n" + chk.Output}
+	if act == "start" || act == "restart" {
+		if chk := checkDiskConfigBeforeStart(wd, br, targetRel); !chk.OK {
+			return serviceResult{Message: "无法启动: " + chk.Output}
 		}
 	}
-
-	switch act {
-	case "start":
-		if _, err := os.Stat(sv); err == nil && targetRel == "config.json" {
-			c := exec.Command("wscript.exe", sv)
-			c.Dir = wd
-			hideWindow(c)
-			if err := startDetached(c); err != nil {
-				return serviceResult{OK: false, Message: err.Error()}
+	if act != "start" {
+		// External stop scripts may kill by image name or delete unrelated NRPT rules.
+		err = stopWorkspace(wd, br, cfgFile)
+		if act == "recover" {
+			marker := strings.ReplaceAll("sb-edit:"+filepath.Clean(wd), "'", "''")
+			ps := `$ErrorActionPreference='Stop'; $owner='` + marker + `'; function Get-OwnedRules { Get-DnsClientNrptRule | Where-Object { $_.Comment -ceq $owner } }; Get-OwnedRules | Remove-DnsClientNrptRule -Force; if (Get-OwnedRules) { throw 'NRPT cleanup failed' }`
+			_, cleanup := runCmdTimeout(12*time.Second, wd, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps)
+			_, flush := runCmdTimeout(5*time.Second, wd, "ipconfig.exe", "/flushdns")
+			err = errors.Join(err, cleanup, flush)
+		}
+		if err != nil {
+			return serviceResult{Message: "停止或恢复失败: " + err.Error()}
+		}
+		if act != "restart" {
+			msg := "当前工作区内核已停止"
+			if act == "recover" {
+				msg += "，已刷新 DNS，仅清理当前工作区标记的 NRPT 规则，其他规则已保留"
 			}
-			return serviceResult{OK: true, Message: "已调用 sing-box.start.vbs（含 NRPT 防泄漏）启动"}
+			return serviceResult{OK: true, Message: msg}
 		}
-		if bin == "" {
-			return serviceResult{OK: false, Message: "未找到 sing-box.exe"}
-		}
-		c := exec.Command(bin, "run", "-D", wd, "-c", targetFull)
-		c.Dir = wd
-		hideWindow(c)
-		if err := startDetached(c); err != nil {
-			return serviceResult{OK: false, Message: err.Error()}
-		}
-		return serviceResult{OK: true, Message: "已启动 sing-box.exe (" + targetRel + ")"}
-	case "stop":
-		if _, err := os.Stat(pv); err == nil {
-			_, _ = runCmdTimeout(15*time.Second, wd, "wscript.exe", pv)
-			return serviceResult{OK: true, Message: "已调用 sing-box.stop.vbs（含清理 NRPT）"}
-		}
-		killExactCoreProcess("sing-box.exe")
-		return serviceResult{OK: true, Message: "已终止 sing-box.exe"}
-	case "restart":
-		if _, err := os.Stat(pv); err == nil {
-			_, _ = runCmdTimeout(15*time.Second, wd, "wscript.exe", pv)
-			time.Sleep(2500 * time.Millisecond)
-		} else {
-			killExactCoreProcess("sing-box.exe")
-			time.Sleep(800 * time.Millisecond)
-		}
-		return controlWinSvc(wd, br, "start", targetRel, true)
-	case "recover":
-		logs := []string{}
-		if _, err := os.Stat(pv); err == nil {
-			_, _ = runCmdTimeout(15*time.Second, wd, "wscript.exe", pv)
-			logs = append(logs, "已调用 stop.vbs")
-		}
-		killExactCoreProcess("sing-box.exe")
-		logs = append(logs, "已终止 sing-box.exe")
-		ps := "Get-DnsClientNrptRule -EA SilentlyContinue | ? { $_.Comment -like '*sing-box*' -or $_.Namespace -eq '.' } | Remove-DnsClientNrptRule -Force -EA SilentlyContinue; ipconfig /flushdns | Out-Null"
-		if out, err := runCmdTimeout(12*time.Second, wd, "powershell.exe", "-NoProfile", "-Command", ps); err == nil {
-			logs = append(logs, "已清理 NRPT 并刷新 DNS")
-		} else if out != "" {
-			logs = append(logs, out)
-		}
-		r := isProcessRunning("sing-box.exe")
-		return serviceResult{OK: true, Running: &r, Message: "紧急恢复完成：" + strings.Join(logs, "；")}
 	}
-	return serviceResult{OK: false, Message: "不支持的操作: " + act}
+	sv := filepath.Join(wd, "sing-box.start.vbs")
+	if _, e := os.Stat(sv); e == nil && samePath(targetFull, filepath.Join(wd, "config.json")) {
+		_, err = runCmdTimeout(20*time.Second, wd, "wscript.exe", "//B", sv)
+	} else {
+		bin := findSingBoxBin(wd, br)
+		if bin == "" {
+			return serviceResult{Message: "找不到内核"}
+		}
+		cmd := exec.Command(bin, "run", "-D", wd, "-c", targetFull)
+		cmd.Dir = wd
+		hideWindow(cmd)
+		err = startDetached(cmd)
+	}
+	if err == nil {
+		err = waitForStart(wd, br, targetRel)
+	}
+	if err != nil {
+		return serviceResult{Message: "启动失败: " + err.Error()}
+	}
+	return serviceResult{OK: true, Message: "已启动 " + targetRel}
 }

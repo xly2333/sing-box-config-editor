@@ -31,7 +31,13 @@ func TestServeStaticGzipsTextAssets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain, _ := io.ReadAll(zr)
+	plain, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = zr.Close(); err != nil {
+		t.Fatal(err)
+	}
 	if !bytes.Equal(plain, js) {
 		t.Fatal("decompressed body differs from embedded asset")
 	}
@@ -41,5 +47,18 @@ func TestServeStaticGzipsTextAssets(t *testing.T) {
 	st.serveStatic(plainRec, plainReq)
 	if plainRec.Header().Get("Content-Encoding") != "" || !bytes.Equal(plainRec.Body.Bytes(), js) {
 		t.Fatal("client without gzip support must get the raw asset")
+	}
+}
+
+func TestGzipQuality(t *testing.T) {
+	for h, want := range map[string]bool{"*": true, "*;q=1, gzip;q=0": false, "GZip; Q=0.5, br": true, "gzip2": false, "gzip;q=bad": false, "br, gzip;q=0.000": false} {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.Header.Set("Accept-Encoding", h)
+		if acceptsGzip(req.Header) != want {
+			t.Errorf("bad negotiation %q", h)
+		}
+	}
+	if compressibleAsset("a.js", 1023) || !compressibleAsset("a.js", 1024) {
+		t.Fatal("gzip threshold")
 	}
 }

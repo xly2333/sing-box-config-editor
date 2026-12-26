@@ -16,16 +16,16 @@ func (a *appState) handleReadFile(w http.ResponseWriter, r *http.Request, wd str
 	}
 	fi, err := os.Stat(full)
 	if err != nil {
-		sendJSON(w, 404, map[string]any{"error": "文件不存在: " + rel})
+		fileError(w, err)
 		return
 	}
 	if fi.IsDir() {
 		sendJSON(w, 400, map[string]any{"error": "目标路径是目录而非文件: " + rel})
 		return
 	}
-	b, err := os.ReadFile(full)
+	b, err := readLimited(full)
 	if err != nil {
-		sendJSON(w, 500, map[string]any{"error": err.Error()})
+		fileError(w, err)
 		return
 	}
 	sendJSON(w, 200, map[string]any{
@@ -42,9 +42,18 @@ func (a *appState) handleListDir(w http.ResponseWriter, r *http.Request, wd stri
 			return
 		}
 	}
+	info, err := os.Stat(target)
+	if err != nil {
+		fileError(w, err)
+		return
+	}
+	if !info.IsDir() {
+		sendJSON(w, 400, map[string]any{"ok": false, "error": "目标不是目录"})
+		return
+	}
 	ents, err := os.ReadDir(target)
 	if err != nil {
-		sendJSON(w, 200, map[string]any{"entries": []any{}})
+		fileError(w, err)
 		return
 	}
 	out := make([]map[string]any, 0, len(ents))
@@ -67,6 +76,10 @@ func (a *appState) handleListDir(w http.ResponseWriter, r *http.Request, wd stri
 func (a *appState) handleBackups(w http.ResponseWriter, wd string) {
 	ents, err := os.ReadDir(filepath.Join(wd, ".editor-backups"))
 	if err != nil {
+		if !os.IsNotExist(err) {
+			fileError(w, err)
+			return
+		}
 		sendJSON(w, 200, map[string]any{"backups": []any{}})
 		return
 	}

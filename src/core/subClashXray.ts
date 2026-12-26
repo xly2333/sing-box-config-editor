@@ -1,69 +1,7 @@
-import { applyWsEarlyData, dedupOutbounds, normalizePortSpec } from './subShareUri';
-
-function stripUnquotedYamlComment(val: string): string {
-  let inQ = '';
-  for (let i = 0; i < val.length; i++) {
-    const ch = val[i];
-    if (inQ) {
-      if (ch === inQ && (inQ === "'" || val[i - 1] !== '\\')) inQ = '';
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      inQ = ch;
-    } else if (ch === '#' && (i === 0 || /\s/.test(val[i - 1]))) {
-      return val.slice(0, i).trim();
-    }
-  }
-  return val.trim();
-}
-
-function unquoteYamlScalar(raw: string): string {
-  const v = stripUnquotedYamlComment(raw);
-  if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
-    const inner = v.slice(1, -1);
-    return v[0] === '"' ? inner.replace(/\\"/g, '"').replace(/\\\\/g, '\\') : inner;
-  }
-  return v;
-}
-
-function splitInlineYamlMap(body: string, parentPrefix = ''): Record<string, string> {
-  const out: Record<string, string> = {};
-  let depth = 0;
-  let inQuote = '';
-  let start = 0;
-
-  const pushSeg = (seg: string) => {
-    const idx = seg.indexOf(':');
-    if (idx <= 0) return;
-    const k = seg.slice(0, idx).trim().replace(/^["']|["']$/g, '');
-    const rawV = stripUnquotedYamlComment(seg.slice(idx + 1).trim());
-    if (!k) return;
-    if (rawV.startsWith('{') && rawV.endsWith('}')) {
-      const nextPrefix = k === 'headers' && parentPrefix === 'ws-opts' ? 'ws-headers' : parentPrefix ? `${parentPrefix}.${k}` : k;
-      Object.assign(out, splitInlineYamlMap(rawV.slice(1, -1), nextPrefix));
-      return;
-    }
-    const v = unquoteYamlScalar(rawV);
-    out[parentPrefix ? `${parentPrefix}.${k}` : k] = v;
-  };
-
-  for (let i = 0; i < body.length; i++) {
-    const ch = body[i];
-    if (inQuote) {
-      if (ch === inQuote && (inQuote === "'" || body[i - 1] !== '\\')) inQuote = '';
-      continue;
-    }
-    if (ch === '"' || ch === "'") inQuote = ch;
-    else if (ch === '{' || ch === '[') depth++;
-    else if (ch === '}' || ch === ']') depth = Math.max(0, depth - 1);
-    else if (ch === ',' && depth === 0) {
-      pushSeg(body.slice(start, i));
-      start = i + 1;
-    }
-  }
-  pushSeg(body.slice(start));
-  return out;
-}
+import { dedupOutbounds, normalizePortSpec } from './subShareUri';
+import { applyTransport, stringList, truthy } from './subTransport';
+import { clashRows } from './subClashYaml';
+export { parseClashProxyProviders } from './subClashYaml';
 
 function clashMapToSingBox(m: Record<string, string>): Record<string, any> | null {
   const typ = (m.type || '').toLowerCase();
@@ -73,7 +11,7 @@ function clashMapToSingBox(m: Record<string, string>): Record<string, any> | nul
   if (!name || !srv || port <= 0) return null;
 
   const sni = m.sni || m.servername || srv;
-  const ins = (m['skip-cert-verify'] || '').toLowerCase() === 'true';
+  const ins = truthy(m['skip-cert-verify']);
   const buildTls = (en: boolean, h3: boolean) => {
     const t: Record<string, any> = { enabled: en, server_name: sni, insecure: ins };
     if (m.alpn) {
@@ -97,29 +35,16 @@ function clashMapToSingBox(m: Record<string, string>): Record<string, any> | nul
 
   const applyTr = (ob: Record<string, any>) => {
     const net = (m.network || '').toLowerCase();
-    if (net === 'ws') {
-      const tr: Record<string, any> = { type: 'ws' };
-      applyWsEarlyData(tr, m['ws-opts.path'] || m['ws-path'] || '/');
-      const h = m['ws-headers.Host'] || m['ws-headers.host'] || m['ws-opts.Host'] || m.servername || '';
-      if (h) tr.headers = { Host: h };
-      if (Number(m['ws-opts.max-early-data']) > 0) {
-        tr.max_early_data = Number(m['ws-opts.max-early-data']);
-        tr.early_data_header_name = m['ws-opts.early-data-header-name'] || 'Sec-WebSocket-Protocol';
-      }
-      ob.transport = tr;
-    } else if (net === 'grpc') {
-      ob.transport = { type: 'grpc', service_name: m['grpc-opts.grpc-service-name'] || m['grpc-service-name'] || '' };
-    } else if (net === 'httpupgrade') {
-      const tr: Record<string, any> = { type: 'httpupgrade', path: m['ws-opts.path'] || m['httpupgrade-opts.path'] || '/' };
-      const h = m['httpupgrade-opts.host'] || m['ws-headers.Host'] || '';
-      if (h) tr.headers = { Host: h };
-      ob.transport = tr;
-    } else if (net === 'h2' || net === 'http') {
-      const tr: Record<string, any> = { type: 'http', path: m['h2-opts.path'] || m['http-opts.path'] || '/' };
-      const h = m['h2-opts.host'] || '';
-      if (h) tr.host = h.replace(/^\[|\]$/g, '').split(',').map((s) => s.trim()).filter(Boolean);
-      ob.transport = tr;
-    }
+    const wsHost = m['ws-opts.headers.Host'] || m['ws-opts.headers.host'] || m['ws-headers.Host'] ||
+      m['ws-headers.host'] || m['ws-opts.Host'] || m['ws-opts.host'] || m.wsHost;
+    const http = net === 'http' || net === 'h2';
+    applyTransport(ob, net, {
+      path: m[`${net}-opts.path`] || (http ? m['http-opts.path'] || m['h2-opts.path'] : m['ws-opts.path'] || m['ws-path']) || m.path,
+      host: http ? m['h2-opts.host'] || m['http-opts.host'] || m['http-opts.headers.Host']
+        : m['httpupgrade-opts.host'] || wsHost || m.host || m.servername,
+      serviceName: m['grpc-opts.grpc-service-name'] || m['grpc-opts.serviceName'] || m['grpc-service-name'] || m.serviceName,
+      ed: m['ws-opts.max-early-data'], header: m['ws-opts.early-data-header-name']
+    });
   };
 
   if (typ === 'ss' || typ === 'shadowsocks') {
@@ -140,6 +65,10 @@ function clashMapToSingBox(m: Record<string, string>): Record<string, any> | nul
     if (m.obfs && m.obfs !== 'none') ob.obfs = { type: m.obfs, password: m['obfs-password'] || '' };
     const hop = normalizePortSpec(m.ports || m.mport || null);
     if (hop) ob.server_ports = hop;
+    for (const dir of ['up', 'down']) {
+      const mbps = parseInt(m[dir] || m[dir + '-mbps'], 10);
+      if (mbps > 0) ob[dir + '_mbps'] = mbps;
+    }
     return ob;
   }
   if (typ === 'hysteria') {
@@ -149,6 +78,7 @@ function clashMapToSingBox(m: Record<string, string>): Record<string, any> | nul
     };
     return {
       type: 'hysteria', tag: name, server: srv, server_port: port,
+      ...(m.obfs ? { obfs: m.obfs } : {}),
       auth_str: m['auth-str'] || m.auth_str || '',
       up_mbps: parseBw(m.up, 50),
       down_mbps: parseBw(m.down, 200),
@@ -156,8 +86,8 @@ function clashMapToSingBox(m: Record<string, string>): Record<string, any> | nul
     };
   }
   if (typ === 'vless') {
-    const tlsEn = (m.tls || '').toLowerCase() === 'true' || Boolean(m['reality-opts.public-key']);
-    const ob: Record<string, any> = { type: 'vless', tag: name, server: srv, server_port: port, uuid: m.uuid || '', packet_encoding: 'xudp' };
+    const tlsEn = truthy(m.tls) || Boolean(m['reality-opts.public-key']);
+    const ob: Record<string, any> = { type: 'vless', tag: name, server: srv, server_port: port, uuid: m.uuid || '', packet_encoding: m['packet-encoding'] || 'xudp' };
     if (tlsEn) ob.tls = buildTls(true, false);
     if (m.flow) ob.flow = m.flow;
     applyTr(ob);
@@ -168,7 +98,7 @@ function clashMapToSingBox(m: Record<string, string>): Record<string, any> | nul
       type: 'vmess', tag: name, server: srv, server_port: port,
       uuid: m.uuid || '', security: m.cipher || 'auto', alter_id: Number(m.alterId) || 0
     };
-    if ((m.tls || '').toLowerCase() === 'true') ob.tls = buildTls(true, false);
+    if (truthy(m.tls)) ob.tls = buildTls(true, false);
     applyTr(ob);
     return ob;
   }
@@ -194,7 +124,7 @@ function clashMapToSingBox(m: Record<string, string>): Record<string, any> | nul
     const ob: Record<string, any> = { type: 'http', tag: name, server: srv, server_port: port };
     if (m.username) ob.username = m.username;
     if (m.password) ob.password = m.password;
-    if ((m.tls || '').toLowerCase() === 'true') ob.tls = buildTls(true, false);
+    if (truthy(m.tls)) ob.tls = buildTls(true, false);
     return ob;
   }
   if (typ === 'wireguard') {
@@ -205,6 +135,8 @@ function clashMapToSingBox(m: Record<string, string>): Record<string, any> | nul
       local_address: ips,
       private_key: m['private-key'] || '',
       peer_public_key: m['public-key'] || '',
+      ...(m['pre-shared-key'] ? { pre_shared_key: m['pre-shared-key'] } : {}),
+      ...(m.reserved ? { reserved: stringList(m.reserved).map(Number) } : {}),
       mtu: Number(m.mtu) || 1408
     };
   }
@@ -215,90 +147,9 @@ function clashMapToSingBox(m: Record<string, string>): Record<string, any> | nul
 }
 
 export function parseClashYamlProxies(yamlText: string): Record<string, any>[] {
-  const lines = yamlText.replace(/\r\n/g, '\n').split('\n');
-  let inP = false;
-  const items: Array<Record<string, string>> = [];
-  let cur: Record<string, string> | null = null;
-  let subSection = '';
-  let listKey = '';
-  let listIndent = 0;
-
-  const flush = () => {
-    if (cur && Object.keys(cur).length > 0) items.push(cur);
-    cur = null;
-    subSection = '';
-    listKey = '';
-    listIndent = 0;
-  };
-
-  for (const rl of lines) {
-    const t = rl.trim();
-    if (!t || t.startsWith('#')) continue;
-    const indent = rl.length - rl.trimStart().length;
-    if (indent === 0 && !t.startsWith('-')) {
-      if (t.startsWith('proxies:')) {
-        inP = true;
-        continue;
-      }
-      if (inP) break;
-    }
-    if (!inP) continue;
-    if (t.startsWith('- {') && stripUnquotedYamlComment(t).endsWith('}')) {
-      flush();
-      const cleaned = stripUnquotedYamlComment(t);
-      const map = splitInlineYamlMap(cleaned.slice(3, -1));
-      if (Object.keys(map).length > 0) items.push(map);
-      continue;
-    }
-    // Block list items under keys like `alpn:` or `h2-opts.host:`
-    if (cur && listKey && t.startsWith('- ') && indent > listIndent) {
-      const val = unquoteYamlScalar(t.slice(2).trim());
-      if (val) cur[listKey] = cur[listKey] ? `${cur[listKey]},${val}` : val;
-      continue;
-    }
-    let body = t;
-    let effIndent = indent;
-    if (body.startsWith('- ')) {
-      flush();
-      cur = {};
-      body = body.slice(2).trim();
-      effIndent = 2;
-    } else if (listKey && indent <= listIndent) {
-      listKey = '';
-    }
-    if (cur) {
-      const idx = body.indexOf(':');
-      if (idx > 0) {
-        const k = body.slice(0, idx).trim();
-        const rawV = stripUnquotedYamlComment(body.slice(idx + 1).trim());
-        if (rawV.startsWith('{') && rawV.endsWith('}')) {
-          const prefix = k === 'headers' && subSection === 'ws-opts' ? 'ws-headers' : k;
-          Object.assign(cur, splitInlineYamlMap(rawV.slice(1, -1), prefix));
-          continue;
-        }
-        const v = unquoteYamlScalar(rawV);
-        if (!v) {
-          if (['ws-opts', 'grpc-opts', 'reality-opts', 'httpupgrade-opts', 'h2-opts', 'http-opts', 'plugin-opts', 'headers'].includes(k)) {
-            subSection = k === 'headers' && subSection === 'ws-opts' ? 'ws-headers' : k;
-            listKey = '';
-          } else if (k === 'alpn' || (k === 'host' && (subSection === 'h2-opts' || subSection === 'http-opts'))) {
-            listKey = subSection && k !== 'alpn' ? `${subSection}.${k}` : k;
-            listIndent = effIndent;
-          }
-          continue;
-        }
-        if (effIndent <= 4 && subSection && !['path', 'Host', 'host', 'grpc-service-name', 'public-key', 'short-id', 'mode', 'max-early-data', 'early-data-header-name'].includes(k)) {
-          subSection = '';
-        }
-        cur[subSection ? `${subSection}.${k}` : k] = v;
-      }
-    }
-  }
-  flush();
-
   const out: Record<string, any>[] = [];
-  for (const it of items) {
-    const ob = clashMapToSingBox(it);
+  for (const row of clashRows(yamlText, 'proxies')) {
+    const ob = clashMapToSingBox(row.fields);
     if (ob) out.push(ob);
   }
   return dedupOutbounds(out);
@@ -330,9 +181,9 @@ export function parseXrayOutbounds(obj: any): Record<string, any>[] {
       const t: Record<string, any> = {
         enabled: true,
         server_name: String(src?.serverName || defaultServer),
-        insecure: Boolean(src?.allowInsecure)
+        insecure: truthy(src?.allowInsecure)
       };
-      if (Array.isArray(src?.alpn) && src.alpn.length) t.alpn = src.alpn;
+      if (src?.alpn) t.alpn = stringList(src.alpn);
       if (src?.fingerprint) t.utls = { enabled: true, fingerprint: String(src.fingerprint) };
       if (sec === 'reality') {
         if (!t.utls) t.utls = { enabled: true, fingerprint: 'chrome' };
@@ -345,124 +196,50 @@ export function parseXrayOutbounds(obj: any): Record<string, any>[] {
       return t;
     };
 
-    const attachTransport = (ob: Record<string, any>) => {
-      if (net === 'ws') {
-        const ws = st.wsSettings || {};
-        const tr: Record<string, any> = { type: 'ws' };
-        applyWsEarlyData(tr, String(ws.path || '/'));
-        const h = ws.headers?.Host || ws.host;
-        if (h) tr.headers = { Host: String(h) };
-        ob.transport = tr;
-      } else if (net === 'grpc') {
-        ob.transport = { type: 'grpc', service_name: String(st.grpcSettings?.serviceName || '') };
-      } else if (net === 'httpupgrade' || net === 'xhttp' || net === 'splithttp') {
-        const hu = st.httpupgradeSettings || st.xhttpSettings || st.splithttpSettings || {};
-        ob.transport = { type: 'httpupgrade', path: hu.path || '/', ...(hu.host ? { headers: { Host: String(hu.host) } } : {}) };
-      } else if (net === 'h2' || net === 'http') {
-        const hs = st.httpSettings || {};
-        const tr: Record<string, any> = { type: 'http', path: hs.path || '/' };
-        if (Array.isArray(hs.host) && hs.host.length) tr.host = hs.host.map(String);
-        ob.transport = tr;
-      } else if (net === 'quic') {
-        ob.transport = { type: 'quic' };
-      }
-    };
-
-    if (proto === 'vless' || proto === 'vmess') {
-      const vnexts: any[] = Array.isArray(item.settings?.vnext) ? item.settings.vnext : [];
-      vnexts.forEach((vn, idx) => {
-        if (!vn?.address || !vn?.port) return;
-        const usr = vn.users?.[0] || {};
-        const tag = vnexts.length > 1 ? `${baseTag}-${idx + 1}` : baseTag;
+    const opts = st[net + 'Settings'] || (net === 'h2' ? st.httpSettings : null) || {};
+    const vm = proto === 'vless' || proto === 'vmess';
+    if (!vm && !['socks', 'http', 'trojan', 'shadowsocks'].includes(proto)) continue;
+    const servers = vm ? item.settings?.vnext : item.settings?.servers;
+    const entries = Array.isArray(servers) ? servers : [item.settings];
+    for (const srv of entries) {
+      const port = Number(srv?.port);
+      if (!srv?.address || !Number.isInteger(port) || port < 1 || port > 65535) continue;
+      const users = Array.isArray(srv.users) && srv.users.length ? srv.users : [srv];
+      for (const usr of users) {
+        if (!usr) continue;
         const ob: Record<string, any> = {
-          type: proto, tag, server: String(vn.address), server_port: Number(vn.port), uuid: String(usr.id || '')
+          type: proto, tag: baseTag, server: String(srv.address), server_port: port
         };
-        if (proto === 'vless') {
-          ob.packet_encoding = 'xudp';
-          if (usr.flow && !String(usr.flow).includes('splice')) ob.flow = String(usr.flow);
+        if (vm) {
+          ob.uuid = String(usr.id || '');
+          if (proto === 'vless') {
+            ob.packet_encoding = usr.packetEncoding || item.settings?.packetEncoding || 'xudp';
+            if (usr.flow && !String(usr.flow).includes('splice')) ob.flow = String(usr.flow);
+          } else {
+            ob.security = String(usr.security || 'auto');
+            ob.alter_id = Number(usr.alterId) || 0;
+          }
+        } else if (proto === 'socks' || proto === 'http') {
+          if (proto === 'socks') ob.version = '5';
+          if (usr.user) {
+            ob.username = String(usr.user);
+            ob.password = String(usr.pass || '');
+          }
         } else {
-          ob.security = String(usr.security || 'auto');
-          ob.alter_id = Number(usr.alterId) || 0;
+          ob.password = String(usr.password || '');
+          if (proto === 'shadowsocks') ob.method = String(srv.method || 'aes-256-gcm');
         }
-        const tls = buildTls(String(vn.address));
+        const tls = buildTls(ob.server);
         if (tls) ob.tls = tls;
-        attachTransport(ob);
+        else if (proto === 'trojan') ob.tls = { enabled: true, server_name: ob.server };
+        applyTransport(ob, net, {
+          path: opts.path || st.path, host: opts.headers?.Host || opts.headers?.host || opts.host || opts.wsHost,
+          serviceName: opts.serviceName || opts.service_name,
+          ed: opts.maxEarlyData || opts.ed, header: opts.earlyDataHeaderName || opts.eh
+        });
         out.push(ob);
-      });
-    } else if (proto === 'trojan' || proto === 'shadowsocks' || proto === 'socks') {
-      const srvs: any[] = Array.isArray(item.settings?.servers) ? item.settings.servers : [];
-      srvs.forEach((srv, idx) => {
-        if (!srv?.address || !srv?.port) return;
-        const tag = srvs.length > 1 ? `${baseTag}-${idx + 1}` : baseTag;
-        if (proto === 'trojan') {
-          const ob: Record<string, any> = {
-            type: 'trojan', tag, server: String(srv.address), server_port: Number(srv.port),
-            password: String(srv.password || ''), tls: buildTls(String(srv.address)) || { enabled: true, server_name: String(srv.address) }
-          };
-          attachTransport(ob);
-          out.push(ob);
-        } else if (proto === 'shadowsocks') {
-          out.push({
-            type: 'shadowsocks', tag, server: String(srv.address), server_port: Number(srv.port),
-            method: String(srv.method || 'aes-256-gcm'), password: String(srv.password || '')
-          });
-        } else {
-          const u = srv.users?.[0];
-          out.push({
-            type: 'socks', tag, server: String(srv.address), server_port: Number(srv.port), version: '5',
-            ...(u?.user ? { username: String(u.user), password: String(u.pass || '') } : {})
-          });
-        }
-      });
+      }
     }
   }
   return dedupOutbounds(out);
-}
-
-export function parseClashProxyProviders(yamlText: string): Array<{ tag: string; url: string; interval?: string }> {
-  const lines = yamlText.replace(/\r\n/g, '\n').split('\n');
-  let inPP = false;
-  const out: Array<{ tag: string; url: string; interval?: string }> = [];
-  let curTag = '';
-  let curUrl = '';
-  let curInterval = '';
-
-  const flush = () => {
-    if (curTag) {
-      out.push({ tag: curTag, url: curUrl, ...(curInterval ? { interval: curInterval } : {}) });
-    }
-    curTag = '';
-    curUrl = '';
-    curInterval = '';
-  };
-
-  for (const rl of lines) {
-    const t = rl.trim();
-    if (!t || t.startsWith('#')) continue;
-    const indent = rl.length - rl.trimStart().length;
-    if (indent === 0 && !t.startsWith('-')) {
-      if (t.startsWith('proxy-providers:')) {
-        inPP = true;
-        continue;
-      }
-      if (inPP) break;
-    }
-    if (!inPP) continue;
-    if (indent === 2 && t.endsWith(':') && !t.includes(' ')) {
-      flush();
-      curTag = t.slice(0, -1).trim();
-      continue;
-    }
-    if (curTag && indent >= 4) {
-      const idx = t.indexOf(':');
-      if (idx > 0) {
-        const k = t.slice(0, idx).trim();
-        const v = unquoteYamlScalar(t.slice(idx + 1).trim());
-        if (k === 'url') curUrl = v;
-        else if (k === 'interval' && /^\d+$/.test(v)) curInterval = `${Math.max(1, Math.round(Number(v) / 60))}m`;
-      }
-    }
-  }
-  flush();
-  return out;
 }

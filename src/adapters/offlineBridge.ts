@@ -1,6 +1,10 @@
 import { normalizeUtf8Lf } from '../core/jsonc';
-import { CGNAT8_RE } from './bridge';
+import { configObject, configPaths, requirePrimary } from './workspaceConfig';
+import { CGNAT8_RE, cleanProfileName, splitCgnat, parseBool, timestamp, bypassKeys, validateBox4Setting } from './ksuShell';
+
+const WORK_DIR = '浏览器离线工作区（支持导入 config.json / Clash YAML / Xray / box.zip）';
 import type {
+  ActivateOptions, ActivateResult, WriteOptions,
   BackupEntry,
   Box4ConfigInfo,
   Box4ExtraInfo,
@@ -74,27 +78,23 @@ export class OfflineBridge implements PlatformBridge {
   private profiles = new Map<string, { content: string; mtime: number }>();
   private virtualBox4: Box4ConfigInfo | null = null;
 
-  importWorkspaceBundle(bundle: Record<string, string>, box4?: Box4ConfigInfo | null) {
-    this.files.clear();
-    this.backups = [];
+  importWorkspaceBundle(bundle: Record<string, string>, box4?: Box4ConfigInfo | null, primaryConfig?: string) {
+    const files = new Map<string, string>();
+    const backups: typeof this.backups = [];
     for (const [k, v] of Object.entries(bundle)) {
-      const rel = k.replace(/^\.\//, '');
+      const rel = k.replace(/\\/g, '/').replace(/^(\.\/)+/, '');
+      if (!rel || rel.startsWith('/') || rel.split('/').includes('..') || files.has(rel)) throw new Error('非法或重复的工作区路径');
       if (rel.startsWith('.editor-backups/') && rel.endsWith('.bak')) {
-        const name = rel.slice('.editor-backups/'.length);
-        this.backups.push({ name, content: v, mtime: Date.now() });
+        backups.push({ name: rel.slice('.editor-backups/'.length), content: v, mtime: Date.now() });
       } else {
-        this.files.set(rel, v);
+        files.set(rel, normalizeUtf8Lf(v));
       }
     }
-    if (!this.files.has('config.json')) {
-      const first = Array.from(this.files.keys())[0];
-      if (first) this.files.set('config.json', this.files.get(first)!);
-    }
-    for (const tag of ['proxy', 'direct', 'block']) {
-      if (!this.files.has(`source/${tag}.json`)) {
-        this.files.set(`source/${tag}.json`, JSON.stringify({ version: 1, rules: [] }, null, 2));
-      }
-    }
+    const primary = primaryConfig ?? configPaths(files.keys())[0];
+    if (!primary || !files.has(primary)) throw new Error('工作区缺少主配置');
+    requirePrimary(files.get(primary)!, primary);
+    this.files = files;
+    this.backups = backups;
     this.virtualBox4 = box4 ?? null;
   }
 
@@ -102,7 +102,7 @@ export class OfflineBridge implements PlatformBridge {
     return {
       adapter: 'offline',
       platform: 'browser-offline',
-      workDir: '浏览器离线工作区（支持导入 config.json / Clash YAML / Xray / box.zip）',
+      workDir: WORK_DIR,
       configFiles: await this.listConfigFiles(),
       binPath: null,
       coreVersion: '离线模式（无本地内核）',
@@ -116,12 +116,7 @@ export class OfflineBridge implements PlatformBridge {
   }
 
   async listConfigFiles(): Promise<string[]> {
-    const out: string[] = [];
-    for (const k of this.files.keys()) {
-      if (!k.includes('/') && !k.startsWith('.')) out.push(k);
-    }
-    out.sort((a, b) => (a === 'config.json' ? -1 : b === 'config.json' ? 1 : a.localeCompare(b)));
-    return out.length ? out : ['config.json'];
+    return configPaths(this.files.keys());
   }
 
   async listDir(rel = '.'): Promise<DirEntry[]> {
@@ -152,11 +147,18 @@ export class OfflineBridge implements PlatformBridge {
     return { content: c, bytes: c.length, mtime: Date.now() };
   }
 
-  async writeFile(rel: string, content: string, opts?: { backup?: boolean }): Promise<WriteResult> {
+  async writeFile(rel: string, content: string, opts?: WriteOptions): Promise<WriteResult> {
+    if (opts?.expectedWorkDir !== undefined && opts.expectedWorkDir !== WORK_DIR) throw new Error('工作目录已切换');
+    if (opts?.checkBeforeWrite) {
+      const files = this.files;
+      const check = await this.checkConfig(content);
+      if (files !== this.files) return { ok: false, rel, error: '工作区已切换，已取消写入' };
+      if (!check.ok) return { ok: false, rel, check, error: check.output };
+    }
     const key = rel.replace(/^\.\//, '');
     let backupName: string | null = null;
     if (opts?.backup !== false && this.files.has(key)) {
-      backupName = `${key.replace(/\//g, '_')}.${Date.now()}.bak`;
+      backupName = `${key.replace(/\//g, '_')}.${timestamp()}.bak`;
       this.backups.unshift({ name: backupName, content: this.files.get(key)!, mtime: Date.now() });
       this.backups = this.backups.slice(0, 20);
     }
@@ -164,8 +166,13 @@ export class OfflineBridge implements PlatformBridge {
     return { ok: true, rel: key, backupName };
   }
 
-  async checkConfig(): Promise<CheckResult> {
-    return { ok: true, skipped: true, output: '离线模式下已完成前端 JSONC 语法与深度逻辑体检（无本地 sing-box 二进制）。' };
+  async checkConfig(content: string): Promise<CheckResult> {
+    try {
+      configObject(content);
+      return { ok: true, skipped: true, output: 'JSONC 语法和顶层对象校验通过，离线模式未执行内核检查。' };
+    } catch (e: any) {
+      return { ok: false, skipped: true, output: e.message };
+    }
   }
 
   async listBackups(): Promise<BackupEntry[]> {
@@ -183,27 +190,40 @@ export class OfflineBridge implements PlatformBridge {
   }
 
   async saveProfile(name: string, content: string) {
-    const nm = name.trim().replace(/\.json$/i, '');
+    const nm = cleanProfileName(name);
+    if (!nm) throw new Error('方案名称不能为空');
+    configObject(content);
     this.profiles.set(nm, { content: normalizeUtf8Lf(content), mtime: Date.now() });
     return { ok: true, name: nm };
   }
 
-  async activateProfile(name: string, targetConfig = 'config.json') {
-    const hit = this.profiles.get(name);
+  async activateProfile(name: string, targetConfig = 'config.json', opts: ActivateOptions = {}): Promise<ActivateResult> {
+    const hit = this.profiles.get(cleanProfileName(name));
     if (!hit) return { ok: false, error: '方案不存在' };
-    await this.writeFile(targetConfig, hit.content, { backup: true });
-    return { ok: true, name, content: hit.content };
+    const files = this.files;
+    const check = await this.checkConfig(hit.content);
+    if (files !== this.files) return { ok: false, error: '工作区已切换，已取消方案激活' };
+    if (!check.ok) return { ok: false, skipped: true, error: check.output, check };
+    if (!opts.forceSkipCheck) {
+      return { ok: false, skipped: true, needsConfirm: true, check, error: '离线模式未执行内核检查，需确认后激活' };
+    }
+    await this.writeFile(targetConfig?.trim() || 'config.json', hit.content, { backup: true, expectedWorkDir: opts.expectedWorkDir });
+    return { ok: true, name, content: hit.content, check, skipped: true };
   }
 
   async deleteProfile(name: string) {
-    this.profiles.delete(name);
+    if (!this.profiles.delete(cleanProfileName(name))) throw new Error('方案不存在');
     return { ok: true };
   }
 
   async renameProfile(from: string, to: string) {
+    from = cleanProfileName(from);
     const hit = this.profiles.get(from);
     if (!hit) throw new Error('原方案不存在');
-    const cleanTo = to.trim().replace(/\.json$/i, '');
+    const cleanTo = cleanProfileName(to);
+    if (!cleanTo) throw new Error('方案名称不能为空');
+    if (from === cleanTo) return { ok: true, name: cleanTo };
+    if (this.profiles.has(cleanTo)) throw new Error('目标方案已存在');
     this.profiles.delete(from);
     this.profiles.set(cleanTo, hit);
     return { ok: true, name: cleanTo };
@@ -212,17 +232,17 @@ export class OfflineBridge implements PlatformBridge {
   async getBox4Extra(): Promise<Box4ExtraInfo> {
     if (!this.virtualBox4) return { available: false };
     const raw = this.virtualBox4.raw || {};
-    const v4 = raw.BYPASS_IPv4_LIST || raw.BYPASS_IPV4 || '';
+    const v4 = bypassKeys.map(k => raw[k]).filter(Boolean).join(' ');
     return {
       available: true,
       tproxyConf: this.virtualBox4.configFile,
       hasTailscaleCgnatIssue: CGNAT8_RE.test(v4),
       bypassIpv4: v4,
-      blockQuic: raw.BLOCK_QUIC === '1',
-      perfMode: raw.PERFORMANCE_MODE === '1',
+      blockQuic: parseBool(raw.BLOCK_QUIC) === true,
+      perfMode: parseBool(raw.PERFORMANCE_MODE) === true,
       proxyMode: this.virtualBox4.rawProxyModeNum ?? 0,
-      proxyIpv6: raw.PROXY_IPV6 !== undefined ? Number(raw.PROXY_IPV6) : 0,
-      appProxyEnable: raw.APP_PROXY_ENABLE === '1',
+      proxyIpv6: Number(parseBool(raw.PROXY_IPV6)),
+      appProxyEnable: parseBool(raw.APP_PROXY_ENABLE) === true,
       appProxyMode: raw.APP_PROXY_MODE || 'blacklist',
       bypassAppsList: raw.BYPASS_APPS_LIST || '',
       proxyAppsList: raw.PROXY_APPS_LIST || ''
@@ -232,15 +252,17 @@ export class OfflineBridge implements PlatformBridge {
   async fixBox4Cgnat() {
     if (!this.virtualBox4) return { ok: false, error: '当前无虚拟 box4 环境' };
     const raw = this.virtualBox4.raw;
-    const key = raw.BYPASS_IPv4_LIST !== undefined ? 'BYPASS_IPv4_LIST' : raw.BYPASS_IPV4 !== undefined ? 'BYPASS_IPV4' : 'BYPASS_IPv4_LIST';
-    raw[key] = (raw[key] || '').replace(CGNAT8_RE, '$1100.0.0.0/10 100.128.0.0/9$2');
+    const keys = bypassKeys.filter(k => CGNAT8_RE.test(raw[k] || ''));
+    if (!keys.length) return { ok: true, message: '未检测到需要拆分的网段' };
+    for (const key of keys) raw[key] = splitCgnat(raw[key]);
     return { ok: true, message: '已在离线虚拟环境中拆分 100.0.0.0/8' };
   }
 
   async updateBox4Settings(patch: Record<string, string | number | boolean>) {
     if (!this.virtualBox4) return { ok: false, error: '当前无虚拟 box4 环境' };
-    for (const [k, v] of Object.entries(patch)) {
-      this.virtualBox4.raw[k] = typeof v === 'boolean' ? (v ? '1' : '0') : String(v);
+    const changes = Object.entries(patch).map(([k, v]) => [k, validateBox4Setting(k, v).replace(/^['"]|['"]$/g, '')]);
+    for (const [k, v] of changes) {
+      this.virtualBox4.raw[k] = v;
       if (k === 'PROXY_MODE') {
         const n = Number(v);
         this.virtualBox4.rawProxyModeNum = n;

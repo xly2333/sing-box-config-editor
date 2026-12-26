@@ -1,6 +1,6 @@
-import { analyzeConfig, parseProviderFile } from './analyzer';
+import { expandRuleSets, parseProviderFile } from './analyzerHelpers';
 import { parseJsonc } from './jsonc';
-import type { Box4ConfigInfo, ParsedProviderFile, PlatformBridge } from './types';
+import type { CompanionFileStatus, Box4ConfigInfo, ParsedProviderFile, PlatformBridge } from './types';
 
 // Converters / zip reader are only needed on import, so they load on demand
 const loadConverters = () => import('./subConvert');
@@ -8,48 +8,74 @@ const loadConverters = () => import('./subConvert');
 export async function readCompanionFiles(
   b: PlatformBridge,
   cfgText: string,
-  b4: Box4ConfigInfo | null | undefined,
+  _b4: Box4ConfigInfo | null | undefined,
   overrideFiles?: Record<string, string>
-): Promise<{ localRuleSets: Record<string, any>; providerFiles: Record<string, ParsedProviderFile> }> {
-  if (!cfgText) return { localRuleSets: {}, providerFiles: {} };
-  const ana = analyzeConfig(cfgText, b4);
-  const localMap: Record<string, any> = {};
-  const localJobs = ana.expandedRuleSets
-      .filter((rs) => rs.type === 'local' && rs.format === 'source' && rs.path)
-      .map(async (rs) => {
-        const rel = rs.path!.replace(/^\.\//, '');
-        try {
-          const content = overrideFiles && rel in overrideFiles
-            ? overrideFiles[rel]
-            : (await b.readFile(rel)).content;
-          const parsed = parseJsonc(content);
-          localMap[rs.tag] = parsed.data || { version: 1, rules: [] };
-        } catch {
-          localMap[rs.tag] = { version: 1, rules: [] };
-        }
-      });
+): Promise<{
+  localRuleSets: Record<string, any>;
+  localRuleSetMeta?: Record<string, CompanionFileStatus>;
+  providerFiles: Record<string, ParsedProviderFile>;
+}> {
+  const cfg = cfgText ? parseJsonc(cfgText).data : null;
+  const localRuleSets: Record<string, any> = Object.create(null);
+  const localRuleSetMeta: Record<string, CompanionFileStatus> = Object.create(null);
+  const providerFiles: Record<string, ParsedProviderFile> = Object.create(null);
+  const providers: any[] = Array.isArray(cfg?.providers) ? cfg.providers
+    : Array.isArray(cfg?.outbound_providers) ? cfg.outbound_providers : [];
 
-  const pKey = ana.providerFieldKey;
-  const provList: any[] = Array.isArray(ana.parsed?.[pKey]) ? ana.parsed[pKey] : [];
-  const provMap: Record<string, ParsedProviderFile> = {};
-  // Rule sets and providers are independent: fetch them in one parallel batch
+  async function read(relPath: string): Promise<{ raw: string } | { missing: boolean; error: string }> {
+    try {
+      const raw = overrideFiles && Object.hasOwn(overrideFiles, relPath)
+        ? overrideFiles[relPath] : (await b.readFile(relPath)).content;
+      if (typeof raw !== 'string') throw new Error('文件响应缺少内容');
+      return { raw };
+    } catch (e: any) {
+      const error = String(e?.message || e);
+      // A numeric file name or an error detail must not override HTTP/OS status.
+      const missing = e?.status != null ? Number(e.status) === 404
+        : e?.name === 'NotFoundError' || (e?.code != null ? e.code === 'ENOENT'
+          : /文件不存在|找不到文件|no such file|\b(?:ENOENT|not found)\b|^(?:HTTP\s+)?404\b/i.test(error));
+      return { missing, error };
+    }
+  }
+
   await Promise.all([
-    ...localJobs,
-    ...provList.map(async (p) => {
-      if (!p?.tag || !p?.path) return;
-      const rel = String(p.path).replace(/^\.\//, '');
-      try {
-        const content = overrideFiles && rel in overrideFiles
-          ? overrideFiles[rel]
-          : (await b.readFile(rel)).content;
-        provMap[p.tag] = parseProviderFile(content);
-      } catch {
-        provMap[p.tag] = { meta: null, nodes: [] };
+    ...expandRuleSets(cfg?.route?.rule_set).map(async rs => {
+      if (rs.type !== 'local' || rs.format !== 'source' || !rs.path) return;
+      const relPath = rs.path.replace(/^\.\//, '');
+      const file = await read(relPath);
+      if ('error' in file) {
+        localRuleSetMeta[rs.tag] = { relPath, status: file.missing ? 'missing' : 'read_error', error: file.error };
+        return;
       }
+      const { data, errors } = parseJsonc(file.raw.replace(/^\uFEFF/, ''));
+      if (!Array.isArray(data?.rules)) {
+        localRuleSetMeta[rs.tag] = { relPath, status: 'parse_error', error: errors[0]?.message || '缺少 rules 数组' };
+        return;
+      }
+      localRuleSets[rs.tag] = data;
+      localRuleSetMeta[rs.tag] = { relPath, status: 'ok' };
+    }),
+    ...providers.map(async p => {
+      if (!p?.tag || !p?.path) return;
+      const relPath = String(p.path).replace(/^\.\//, '');
+      const file = await read(relPath);
+      if ('error' in file) {
+        providerFiles[p.tag] = { relPath, meta: null, nodes: [], loadError: file.error, notFound: file.missing };
+        return;
+      }
+      const { raw } = file;
+      const parsed = parseProviderFile(raw);
+      if (!parsed.nodes.length && !parsed.parseError) {
+        const body = raw.trimStart().replace(/^#[^\n]*(?:\n|$)/, '');
+        const obj = body.trim() ? parseJsonc(body).data : null;
+        const list = Array.isArray(obj) ? obj : obj?.outbounds;
+        if (!Array.isArray(list)) parsed.parseError = '缺少节点数组';
+        else if (list.length) parsed.parseError = '节点数组中没有可识别的带标签节点';
+      }
+      providerFiles[p.tag] = { ...parsed, relPath, raw };
     })
   ]);
-
-  return { localRuleSets: localMap, providerFiles: provMap };
+  return { localRuleSets, localRuleSetMeta, providerFiles };
 }
 
 export async function importExternalFile(
@@ -66,16 +92,16 @@ export async function importExternalFile(
   try {
     const { convertExternalConfigToSingBox, extractZipWorkspace } = await loadConverters();
     if (file.name.toLowerCase().endsWith('.zip')) {
+      const { ZIP_LIMIT } = await import('./zipWorkspace');
+      if (file.size > ZIP_LIMIT) throw new Error('ZIP 超过 128 MiB');
       const buf = await file.arrayBuffer();
       const bundle = await extractZipWorkspace(buf);
       if (bridge.importWorkspaceBundle) {
-        bridge.importWorkspaceBundle(bundle.files, bundle.box4);
+        bridge.importWorkspaceBundle(bundle.files, bundle.box4, bundle.primaryConfig);
         await callbacks.loadWorkspace(bridge, false, bundle.primaryConfig);
         callbacks.notify(`已解包载入 ${file.name}（主配置 ${bundle.primaryConfig}，共 ${Object.keys(bundle.files).length} 个关联文件）`);
       } else {
-        const rawPrimary = bundle.files[bundle.primaryConfig] || '';
-        const conv = convertExternalConfigToSingBox(rawPrimary, bundle.primaryConfig);
-        const nextContent = conv.kind === 'invalid' ? rawPrimary : conv.content;
+        const nextContent = bundle.files[bundle.primaryConfig];
         callbacks.setImportedBox4(bundle.box4);
         callbacks.updateConfig(nextContent);
         await callbacks.applyCompanions(nextContent, bundle.box4, bundle.files);
@@ -90,7 +116,9 @@ export async function importExternalFile(
       callbacks.notify(conv.error || `无法识别 ${file.name} 的配置格式`, false);
       return;
     }
+    callbacks.setImportedBox4(null);
     callbacks.updateConfig(conv.content);
+    await callbacks.applyCompanions(conv.content, null, {});
     if (conv.kind === 'converted') {
       callbacks.notify(`已将 ${file.name}（${conv.format}，${conv.nodeCount} 个节点）转换为 sing-box 草稿`);
     } else {

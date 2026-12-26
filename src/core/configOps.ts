@@ -1,3 +1,5 @@
+import { toStringArray } from './analyzerHelpers';
+import { outboundTags } from './outboundTypes';
 import { insertJsoncArrayItem, moveJsoncArrayItem, parseJsonc, patchJsonc, removeJsoncArrayItem } from './jsonc';
 import {
   cleanOutboundReferencesAfterDelete,
@@ -17,14 +19,43 @@ function getProviderKey(cfg: any): 'providers' | 'outbound_providers' {
 }
 
 function getGroupProviderKey(ob: any): 'providers' | 'outbound_providers' {
-  return Array.isArray(ob?.outbound_providers) && !Array.isArray(ob?.providers) ? 'outbound_providers' : 'providers';
+  return ob?.outbound_providers !== undefined && ob?.providers === undefined ? 'outbound_providers' : 'providers';
 }
 
 export function isGroupUsingProvider(ob: any, providerTag: string): boolean {
   if (!ob || (ob.type !== 'selector' && ob.type !== 'urltest')) return false;
   if (ob.use_all_providers) return true;
-  const gKey = getGroupProviderKey(ob);
-  return Array.isArray(ob[gKey]) && ob[gKey].includes(providerTag);
+  return providerKeys.some(k => toStringArray(ob[k]).includes(providerTag));
+}
+
+const providerKeys = ['providers', 'outbound_providers'] as const;
+
+function unbind(raw: string, cfg: any, idx: number, tag: string, available: Set<string>, deleting: boolean): string | null {
+  const ob = cfg.outbounds[idx];
+  if (!isGroupUsingProvider(ob, tag)) return raw;
+  const base = ['outbounds', idx];
+  const all = ob.use_all_providers && deleting && available.size > 0;
+  let next = raw;
+  if (ob.use_all_providers && !all) next = patchJsonc(next, [...base, 'use_all_providers'], undefined);
+  let dynamic = all;
+  for (const key of providerKeys) {
+    const prev = toStringArray(ob[key]);
+    const split = ob.use_all_providers && !deleting && key === getGroupProviderKey(ob);
+    const keep = split ? [...available] : prev.filter(t => t !== tag);
+    if (keep.some(t => available.has(t))) dynamic = true;
+    if (split || prev.includes(tag)) next = patchJsonc(next, [...base, key], keep.length ? keep : undefined);
+  }
+  if (!dynamic) {
+    const members = toStringArray(ob.outbounds);
+    if (!members.length) {
+      const fallback = findFallbackDirectTag(cfg.outbounds, ob.tag);
+      if (!fallback) return null;
+      members.push(fallback);
+      next = patchJsonc(next, [...base, 'outbounds'], members);
+    }
+    if (ob.default && !members.includes(ob.default)) next = patchJsonc(next, [...base, 'default'], undefined);
+  }
+  return next;
 }
 
 export function setProviderGroupBinding(raw: string, providerTag: string, groupTag: string, bound: boolean): string {
@@ -42,42 +73,17 @@ export function setProviderGroupBinding(raw: string, providerTag: string, groupT
 
   const ob = cfg.outbounds[idx];
   const gKey = getGroupProviderKey(ob);
-  const curList: string[] = Array.isArray(ob[gKey]) ? [...ob[gKey]] : [];
+  const curList = toStringArray(ob[gKey]);
 
   if (bound) {
-    if (ob.use_all_providers || curList.includes(providerTag)) return raw;
+    if (isGroupUsingProvider(ob, providerTag)) return raw;
     return Array.isArray(ob[gKey])
       ? insertJsoncArrayItem(raw, ['outbounds', idx, gKey], curList.length, providerTag)
-      : patchJsonc(raw, ['outbounds', idx, gKey], [providerTag]);
+      : patchJsonc(raw, ['outbounds', idx, gKey], [...curList, providerTag]);
   }
 
-  let next = raw;
-  const fallbackTag = findFallbackDirectTag(cfg.outbounds, groupTag);
-  const fallbackDirect = fallbackTag ? [fallbackTag] : [];
-  if (ob.use_all_providers) {
-    const remaining = allProvTags.filter((t) => t !== providerTag);
-    next = patchJsonc(next, ['outbounds', idx, 'use_all_providers'], undefined);
-    const hasStaticObs = Array.isArray(ob.outbounds) && ob.outbounds.length > 0;
-    if (remaining.length > 0) {
-      next = patchJsonc(next, ['outbounds', idx, gKey], remaining);
-    } else {
-      next = patchJsonc(next, ['outbounds', idx, gKey], undefined);
-      if (!hasStaticObs && fallbackDirect.length > 0) {
-        next = patchJsonc(next, ['outbounds', idx, 'outbounds'], fallbackDirect);
-      }
-    }
-    return next;
-  }
-
-  if (curList.includes(providerTag)) {
-    const remaining = curList.filter((t) => t !== providerTag);
-    const hasStaticObs = Array.isArray(ob.outbounds) && ob.outbounds.length > 0;
-    next = patchJsonc(next, ['outbounds', idx, gKey], remaining.length > 0 ? remaining : undefined);
-    if (remaining.length === 0 && !hasStaticObs && fallbackDirect.length > 0) {
-      next = patchJsonc(next, ['outbounds', idx, 'outbounds'], fallbackDirect);
-    }
-  }
-  return next;
+  const available = new Set(allProvTags.filter(t => t !== providerTag));
+  return unbind(raw, cfg, idx, providerTag, available, false) ?? raw;
 }
 
 export function addProviderToConfig(
@@ -117,24 +123,18 @@ export function addProviderToConfig(
 }
 
 export function removeProviderFromConfig(raw: string, idx: number, tag: string): string {
-  const { data: c0 } = parseJsonc<any>(raw);
-  const pKey = getProviderKey(c0);
-  let next = removeJsoncArrayItem(raw, [pKey], idx);
-  const { data: cfg } = parseJsonc<any>(next);
-  if (Array.isArray(cfg?.outbounds)) {
-    cfg.outbounds.forEach((ob: any, i: number) => {
-      const fb = findFallbackDirectTag(cfg.outbounds, ob?.tag);
-      for (const gKey of ['providers', 'outbound_providers'] as const) {
-        if (Array.isArray(ob?.[gKey]) && ob[gKey].includes(tag)) {
-          const f = ob[gKey].filter((p: string) => p !== tag);
-          next = patchJsonc(next, ['outbounds', i, gKey], f.length ? f : undefined);
-          const hasStaticObs = Array.isArray(ob.outbounds) && ob.outbounds.length > 0;
-          if (f.length === 0 && !ob.use_all_providers && !hasStaticObs && fb) {
-            next = patchJsonc(next, ['outbounds', i, 'outbounds'], [fb]);
-          }
-        }
-      }
-    });
+  const { data: cfg } = parseJsonc(raw);
+  const key = getProviderKey(cfg);
+  if (!tag || !Array.isArray(cfg?.[key]) || cfg[key][idx]?.tag !== tag) return raw;
+  const available = new Set<string>();
+  cfg[key].forEach((p: any, i: number) => { if (i !== idx && p?.tag) available.add(p.tag); });
+  let next = removeJsoncArrayItem(raw, [key], idx);
+  if (!available.has(tag) && Array.isArray(cfg.outbounds)) {
+    for (let i = 0; i < cfg.outbounds.length; i++) {
+      const changed = unbind(next, cfg, i, tag, available, true);
+      if (changed === null) return raw;
+      next = changed;
+    }
   }
   return next;
 }
@@ -142,7 +142,9 @@ export function removeProviderFromConfig(raw: string, idx: number, tag: string):
 export function addOutboundGroupToConfig(raw: string, group: Record<string, any>): string {
   const { data: cfg } = parseJsonc<any>(raw);
   const obs: any[] = Array.isArray(cfg?.outbounds) ? cfg.outbounds : [];
-  return insertJsoncArrayItem(raw, ['outbounds'], obs.length, group);
+  const tag = typeof group.tag === 'string' ? group.tag.trim() : '';
+  if (!tag || outboundTags(cfg).has(tag)) return raw;
+  return insertJsoncArrayItem(raw, ['outbounds'], obs.length, { ...group, tag });
 }
 
 export function removeOutboundGroupFromConfig(raw: string, idx: number): string {
@@ -150,7 +152,7 @@ export function removeOutboundGroupFromConfig(raw: string, idx: number): string 
   const obs: any[] = Array.isArray(cfg?.outbounds) ? cfg.outbounds : [];
   if (idx < 0 || idx >= obs.length) return raw;
   const removedTag = String(obs[idx]?.tag || '');
-  return cleanOutboundReferencesAfterDelete(removeJsoncArrayItem(raw, ['outbounds'], idx), removedTag);
+  return cleanOutboundReferencesAfterDelete(removeJsoncArrayItem(raw, ['outbounds'], idx), removedTag, raw);
 }
 
 export function renameOutboundGroupInConfig(raw: string, idx: number, newTagRaw: string): string {
@@ -160,7 +162,7 @@ export function renameOutboundGroupInConfig(raw: string, idx: number, newTagRaw:
   const obs: any[] = Array.isArray(cfg?.outbounds) ? cfg.outbounds : [];
   if (idx < 0 || idx >= obs.length) return raw;
   const oldTag = String(obs[idx]?.tag || '');
-  if (!oldTag || oldTag === newTag || obs.some((o, i) => i !== idx && o?.tag === newTag)) return raw;
+  if (!oldTag || oldTag === newTag || outboundTags(cfg).has(newTag)) return raw;
   return propagateOutboundTagRename(patchJsonc(raw, ['outbounds', idx, 'tag'], newTag), oldTag, newTag);
 }
 
@@ -197,7 +199,7 @@ export function convertRegionalGroupsToManualInConfig(raw: string): string {
   if (!cfg || !Array.isArray(cfg.outbounds)) return raw;
   let next = raw;
 
-  const existingTags = new Set(cfg.outbounds.map((o: any) => String(o?.tag || '')));
+  const existingTags = outboundTags(cfg);
   cfg.outbounds.forEach((o: any, idx: number) => {
     if (o?.type === 'urltest' && typeof o.include === 'string' && o.include.trim()) {
       next = convertOutboundGroupTypeInConfig(next, idx, 'selector');

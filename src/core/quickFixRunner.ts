@@ -1,3 +1,6 @@
+import { isRecord } from './analyzerHelpers';
+import { parseJsonc } from './jsonc';
+import { blockedDnsOutbounds } from './analyzerRefs';
 import {
   addEbpfCnipBypass,
   addUrltestExclude,
@@ -20,6 +23,8 @@ export function runConfigQuickFix(
   fix: NonNullable<LintIssue['fixable']>,
   activeBox4: Box4ConfigInfo | null
 ): { next: string; message: string; changed: boolean } {
+  const cfg = parseJsonc(raw).data;
+  if (!isRecord(cfg)) return { next: raw, changed: false, message: '草稿不是有效 JSONC 配置，已保留原文' };
   let next = raw;
   let message = '';
 
@@ -68,7 +73,7 @@ export function runConfigQuickFix(
       break;
     case 'remove-dead-route-options':
       next = removeDeadRouteOptions(raw);
-      message = '已移除路由表末尾无效的 route-options 规则';
+      message = 'route-options 可作用于最终出站，已保留';
       break;
     case 'add-ebpf-cnip-bypass':
       next = addEbpfCnipBypass(raw);
@@ -78,9 +83,19 @@ export function runConfigQuickFix(
       next = hoistDirectBeforeAds(raw);
       message = '已将本地 direct 直连白名单移至广告拦截规则之前';
       break;
+    case 'set-box4-core-mode':
+      message = '此操作由 Box4 设置处理，不修改 JSONC 草稿';
+      break;
     default:
       break;
   }
 
+  if (!isRecord(parseJsonc(next).data)) {
+    return { next: raw, changed: false, message: '修复结果未通过 JSONC 语法检查，已保留原稿' };
+  }
+  if (fix === 'modernize-114') {
+    const blocked = [...blockedDnsOutbounds(cfg).values()];
+    if (blocked.length) message = '已保留仍被引用的 DNS 出站，请手动处理 ' + blocked.join('、');
+  }
   return { next, message, changed: next !== raw };
 }

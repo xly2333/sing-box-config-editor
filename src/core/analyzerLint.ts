@@ -1,4 +1,6 @@
+import { blockedDnsOutbounds } from './analyzerRefs';
 import {
+  isRecord, canHoistDirect, dnsProxyPlan, fakeRouteMatcher, isPureAaaaBlockRule, isPureV6Reject,
   collectNestedRuleArray,
   isAdsRouteRule,
   isCnOrDirectRouteRule,
@@ -37,7 +39,7 @@ export function runConfigLintRules(ctx: LintContext, issues: LintIssue[]): {
 
   // 2. Shadowed / dead final checks
   if (cfg.route?.final && routeRules.length > 0) {
-    const idx = routeRules.findIndex((r: any) => isUnconditionalRule(r) && typeof r.outbound === 'string');
+    const idx = routeRules.findIndex((r: any) => isUnconditionalRule(r) && typeof r.outbound === 'string' && (!r.action || r.action === 'route'));
     if (idx !== -1) {
       issues.push({
         id: 'shadow-route-final',
@@ -64,17 +66,7 @@ export function runConfigLintRules(ctx: LintContext, issues: LintIssue[]): {
   }
 
   // 3. Routing & DNS Real-World Pitfalls
-  const fakeIpPrefixes = ['198.18.', 'fc00:'];
-  for (const s of dnsServers) {
-    if (s?.type === 'fakeip') {
-      if (typeof s.inet4_range === 'string') fakeIpPrefixes.push(s.inet4_range.split('/')[0].split('.').slice(0, 2).join('.') + '.');
-      if (typeof s.inet6_range === 'string') fakeIpPrefixes.push(s.inet6_range.split('/')[0]);
-    }
-  }
-  const fakeIpRuleIdx = routeRules.findIndex((r: any) => {
-    const cidrs = toStringArray(r?.ip_cidr).map((c) => c.toLowerCase());
-    return cidrs.some((c) => fakeIpPrefixes.some((p) => p && c.startsWith(p.toLowerCase()))) && typeof r?.outbound === 'string';
-  });
+  const fakeIpRuleIdx = routeRules.findIndex(fakeRouteMatcher(cfg));
   let lastCnRouteIdx = -1;
   routeRules.forEach((r: any, idx: number) => {
     if (isCnOrDirectRouteRule(r)) lastCnRouteIdx = idx;
@@ -90,17 +82,11 @@ export function runConfigLintRules(ctx: LintContext, issues: LintIssue[]): {
     });
   }
 
-  const isStandaloneDirectRule = (r: any) => {
-    const rs = collectNestedRuleArray(r, 'rule_set');
-    return rs.includes('direct') && !rs.some((x) => /^(cn|cnip|geosite-cn|geoip-cn)$/i.test(x));
-  };
-  const routeDirectSetIdx = routeRules.findIndex((r: any) => isStandaloneDirectRule(r));
   const dnsAdsIdx = dnsRules.findIndex((r: any) => collectNestedRuleArray(r, 'rule_set').some((x) => /ads|adblock|awavenue/i.test(x)));
-  const dnsDirectSetIdx = dnsRules.findIndex((r: any) => isStandaloneDirectRule(r));
-  const adsRejectIdx = routeRules.findIndex((r: any) => isAdsRouteRule(r));
+  const adsRejectIdx = routeRules.findIndex(isAdsRouteRule);
   if (
-    (adsRejectIdx !== -1 && routeDirectSetIdx !== -1 && adsRejectIdx < routeDirectSetIdx) ||
-    (dnsAdsIdx !== -1 && dnsDirectSetIdx !== -1 && dnsAdsIdx < dnsDirectSetIdx)
+    (adsRejectIdx >= 0 && routeRules.slice(adsRejectIdx + 1).some(canHoistDirect)) ||
+    (dnsAdsIdx >= 0 && dnsRules.slice(dnsAdsIdx + 1).some(canHoistDirect))
   ) {
     const adsRule = adsRejectIdx !== -1 ? routeRules[adsRejectIdx] : dnsRules[dnsAdsIdx];
     const adsTagLabel = collectNestedRuleArray(adsRule, 'rule_set').find((x) => /ads|adblock|awavenue/i.test(x)) || 'ads';
@@ -113,7 +99,9 @@ export function runConfigLintRules(ctx: LintContext, issues: LintIssue[]): {
       fixable: 'hoist-direct-before-ads'
     });
   }
-  if (adsRejectIdx !== -1 && ((lastCnRouteIdx !== -1 && adsRejectIdx > lastCnRouteIdx) || (fakeIpRuleIdx !== -1 && adsRejectIdx > fakeIpRuleIdx))) {
+  const lateAds = routeRules.slice(0, adsRejectIdx).some(r =>
+    isCnOrDirectRouteRule(r) && !(canHoistDirect(r) && toStringArray(r.rule_set).length === 1));
+  if (adsRejectIdx >= 0 && (lateAds || (fakeIpRuleIdx >= 0 && adsRejectIdx > fakeIpRuleIdx))) {
     issues.push({
       id: 'ads-rule-too-late',
       severity: 'warning',
@@ -175,65 +163,36 @@ export function runConfigLintRules(ctx: LintContext, issues: LintIssue[]): {
   }
 
   // 3b. Cross-layer DNS vs Route boomerang mismatch
-  const proxyRuleSetsInRoute = ['proxy', 'gfw', 'domain-ai', 'geosite-geolocation-!cn'].filter((tag) =>
-    allRouteConds.some((r: any) => toStringArray(r?.rule_set).includes(tag) && r?.outbound && !directTags.includes(r.outbound))
-  );
-  if (proxyRuleSetsInRoute.length > 0 && dnsRules.length > 0) {
-    const cnDnsIdx = dnsRules.findIndex((r: any) => {
-      const rs = collectNestedRuleArray(r, 'rule_set').map((x) => x.toLowerCase());
-      const sfx = collectNestedRuleArray(r, 'domain_suffix').map((x) => x.toLowerCase());
-      return (rs.includes('cn') || rs.includes('geosite-cn') || sfx.includes('.cn')) && typeof r?.server === 'string';
-    });
-    if (cnDnsIdx !== -1) {
-      const coveredBeforeCn = dnsRules.slice(0, cnDnsIdx).some((r: any) =>
-        collectNestedRuleArray(r, 'rule_set').some((t) => proxyRuleSetsInRoute.includes(t))
-      );
-      const hasProxyOrFakeDns = dnsServers.some((srv: any) => srv?.type === 'fakeip' || (srv?.detour && !directTags.includes(srv.detour)));
-      if (!coveredBeforeCn && hasProxyOrFakeDns) {
-        issues.push({
-          id: 'dns-cn-proxy-mismatch',
-          severity: 'warning',
-          category: 'dns',
-          title: `DNS 规则中的国内 cn 分流 (#${cnDnsIdx + 1}) 早于代理规则集 (${proxyRuleSetsInRoute.join('/')})，易引发跨国折返死锁`,
-          detail: '部分双栖域名（如 Google Play 下载域名）同时存在于 cn 与 gfw 规则集中，建议在 cn DNS 规则前前置代理规则集走 FakeIP/远端解析。',
-          fixable: 'fix-dns-proxy-front'
-        });
-      }
-    }
-  }
-
-  const roIdx = routeRules.findIndex((r: any) => r?.action === 'route-options');
-  if (roIdx !== -1 && lastCnRouteIdx !== -1 && roIdx > lastCnRouteIdx && !routeRules.slice(roIdx + 1).some((r: any) => typeof r?.outbound === 'string')) {
+  const { index, missing } = dnsProxyPlan(cfg);
+  if (missing.length) {
     issues.push({
-      id: 'dead-trailing-route-options',
-      severity: 'warning',
-      category: 'routing',
-      title: `route-options 规则 (#${roIdx + 1}) 位于主分流规则末尾，处于无效死位置`,
-      detail: 'route-options 属于非终结选项动作，排在所有出站规则之后无法作用于已匹配连接，建议移除。',
-      fixable: 'remove-dead-route-options'
+      id: 'dns-cn-proxy-mismatch', severity: 'warning', category: 'dns',
+      title: '国内 DNS 规则 #' + (index + 1) + ' 前缺少代理规则集解析',
+      detail: '请前置 ' + [...new Set(missing.flatMap(r => r.rule_set))].join('/') + ' 的对应查询条件，避免跨国折返。',
+      fixable: 'fix-dns-proxy-front'
     });
   }
 
   // 4. 1.11–1.15 Deprecation & Modernization checks
   const tunIn = inbounds.find((i: any) => i?.type === 'tun');
-  const hasDepTunStack = Boolean(tunIn && 'stack' in tunIn);
-  const hasDepIndepCache = Boolean(cfg.dns && 'independent_cache' in cfg.dns);
-  const hasDepStoreRdrc = Boolean(cfg.experimental?.cache_file && 'store_rdrc' in cfg.experimental.cache_file);
+  const hasDepIndepCache = Boolean(isRecord(cfg.dns) && 'independent_cache' in cfg.dns);
+  const hasDepStoreRdrc = Boolean(isRecord(cfg.experimental?.cache_file) && 'store_rdrc' in cfg.experimental.cache_file);
   const hasLegacyDnsOutbound = outbounds.some((o: any) => o?.type === 'dns');
-  if (hasDepTunStack || hasDepIndepCache || hasDepStoreRdrc || hasLegacyInboundSniff || hasLegacyDns || hasLegacyDnsOutbound) {
+  if (hasDepIndepCache || hasDepStoreRdrc || hasLegacyInboundSniff || hasLegacyDns || hasLegacyDnsOutbound) {
     const parts: string[] = [];
-    if (hasDepTunStack) parts.push('tun.stack');
     if (hasDepIndepCache) parts.push('dns.independent_cache');
     if (hasDepStoreRdrc) parts.push('cache_file.store_rdrc');
     if (hasLegacyInboundSniff) parts.push('inbounds[].sniff');
     if (hasLegacyDns) parts.push('1.11 dns.servers[].address');
     if (hasLegacyDnsOutbound) parts.push('outbounds[type=dns]');
+    const blocked = [...blockedDnsOutbounds(cfg).values()];
     issues.push({
       id: 'dep-legacy-fields',
       severity: 'warning',
       category: 'deprecation',
       title: `检测到旧版弃用字段 (${parts.join(' / ')})`,
-      detail: 'sing-box 1.14 / 1.15 已将 sniff 迁入 route.rules action、启用乐观 DNS 缓存与内置 sing-tun 栈，可一键升级。',
+      detail: blocked.length ? '以下引用无法等价迁移，保留对应 DNS 出站，请手动处理 ' + blocked.join('、')
+        : '可将旧 DNS 配置和入站 sniff 转为 1.14 路由及 DNS 动作。',
       fixable: 'modernize-114'
     });
   }
@@ -338,15 +297,8 @@ export function runConfigLintRules(ctx: LintContext, issues: LintIssue[]): {
   const dnsStrat = cfg.dns?.strategy || '';
   const tunAddrs = toStringArray(tunIn?.address);
   const hasTunV6 = tunAddrs.some((a) => a.includes(':'));
-  const hasV6RejectRoute = routeRules.some((r: any) => r?.ip_version === 6 && r?.action === 'reject');
-  const hasUncondAaaaBlockDns = dnsRules.some(
-    (r: any) =>
-      !r?.clash_mode &&
-      !r?.domain_suffix &&
-      !r?.rule_set &&
-      toStringArray(r?.query_type).includes('AAAA') &&
-      (r?.action === 'predefined' || r?.action === 'reject')
-  );
+  const hasV6RejectRoute = routeRules.some(isPureV6Reject);
+  const hasUncondAaaaBlockDns = dnsRules.some(isPureAaaaBlockRule);
 
   let ipv6Mode: ConfigAnalysis['ipv6Mode'] = 'custom';
   if (dnsStrat === 'ipv4_only' && (!tunIn || !hasTunV6)) {

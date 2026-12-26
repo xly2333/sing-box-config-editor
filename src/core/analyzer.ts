@@ -1,6 +1,7 @@
 import { parseJsonc } from './jsonc';
 import { PROXY_OUTBOUND_TYPES } from './outboundTypes';
 import {
+  isRecord,
   collectRuleConditions,
   detectLocalProxyUrl,
   detectPrimaryProxyTag,
@@ -32,7 +33,7 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
   const { data: cfg, errors: syntaxErrors } = parseJsonc<Record<string, any>>(rawText);
   const issues: LintIssue[] = [];
 
-  const isPlainObj = cfg !== null && typeof cfg === 'object' && !Array.isArray(cfg);
+  const isPlainObj = isRecord(cfg);
   if (!isPlainObj || syntaxErrors.length > 0) {
     if (syntaxErrors.length > 0) {
       for (const e of syntaxErrors) {
@@ -75,6 +76,7 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
     };
   }
 
+  checkStructure(cfg, issues);
   const expandedRuleSets = expandRuleSets(cfg.route?.rule_set);
   const ruleSetSet = new Set(expandedRuleSets.map((r) => r.tag));
   const outbounds = Array.isArray(cfg.outbounds) ? cfg.outbounds : [];
@@ -116,7 +118,7 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
 
   const inbounds = Array.isArray(cfg.inbounds) ? cfg.inbounds : [];
   const hasLegacyDns = dnsServers.some((s: any) => typeof s?.address === 'string' && !s?.type) || Boolean(cfg.dns?.fakeip);
-  const hasLegacyInboundSniff = inbounds.some((i: any) => 'sniff' in (i || {}));
+  const hasLegacyInboundSniff = inbounds.some((i: any) => isRecord(i) && 'sniff' in i);
   const hasRef1ndExt =
     Array.isArray(cfg.providers) ||
     Array.isArray(cfg.outbound_providers) ||
@@ -206,4 +208,37 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
     dashboards,
     issues: dedupIssues
   };
+}
+
+function checkStructure(cfg: Record<string, any>, issues: LintIssue[]) {
+  const invalid = (path: string, expected: string) => issues.push({
+    id: 'structure-' + path, severity: 'error', category: 'syntax',
+    title: path + ' 结构错误', detail: '该位置应为' + expected + '，请检查源码。'
+  });
+  const objects = (value: unknown, path: string, rule = false) => {
+    if (value === undefined) return;
+    if (!Array.isArray(value)) { invalid(path, '数组'); return; }
+    value.forEach((item, i) => {
+      const at = path + '[' + i + ']';
+      if (!isRecord(item)) { invalid(at, '对象'); return; }
+      if (rule && item.type === 'logical') {
+        if (!['and', 'or'].includes(item.mode)) invalid(at + '.mode', 'and 或 or');
+        if (!Array.isArray(item.rules) || !item.rules.length) invalid(at + '.rules', '非空规则数组');
+        else objects(item.rules, at + '.rules', true);
+      }
+      if (path === 'route.rule_set') objects(item.rules, at + '.rules', true);
+    });
+  };
+  for (const key of ['dns', 'experimental', 'route']) {
+    if (cfg[key] !== undefined && !isRecord(cfg[key])) invalid(key, '对象');
+  }
+  for (const [parent, key] of [['experimental', 'cache_file'], ['experimental', 'clash_api'], ['dns', 'fakeip']]) {
+    if (cfg[parent]?.[key] !== undefined && !isRecord(cfg[parent][key])) invalid(parent + '.' + key, '对象');
+  }
+  for (const key of ['inbounds', 'outbounds', 'endpoints', 'services', 'http_clients', 'providers', 'outbound_providers']) {
+    objects(cfg[key], key);
+  }
+  objects(cfg.dns?.servers, 'dns.servers');
+  objects(cfg.route?.rule_set, 'route.rule_set');
+  for (const key of ['route', 'dns']) objects(cfg[key]?.rules, key + '.rules', true);
 }
