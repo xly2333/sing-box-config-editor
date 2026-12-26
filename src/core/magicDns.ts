@@ -1,4 +1,5 @@
 import { cidrWithin, isRecord, toStringArray } from './analyzerHelpers';
+import { evaluateRule } from './ruleLogic';
 
 const magicIp = '100.100.100.100';
 const magicPort = 53;
@@ -21,6 +22,18 @@ function coversPort(rule: Record<string, any>) {
   });
 }
 
+const targetFields = new Set(['action', 'type', 'outbound', 'port', 'port_range', 'ip_cidr', 'ip_version', 'protocol', 'invert']);
+
+function canHijack(rule: Record<string, any>) {
+  return evaluateRule(rule, item => {
+    if (!coversPort(item) || (item.ip_version && item.ip_version !== 4)) return false;
+    if (item.ip_cidr !== undefined && !toStringArray(item.ip_cidr).some(net => cidrWithin(magicIp, net))) return false;
+    if (item.protocol !== undefined && !toStringArray(item.protocol).includes('dns')) return false;
+    // Inbound, network and process selectors may match only part of the traffic.
+    return Object.keys(item).every(key => targetFields.has(key)) ? true : undefined;
+  }) !== false;
+}
+
 function coversMagicDns(rule: any, direct: Set<string>, hijack: Record<string, any>) {
   if (!isRecord(rule) || !direct.has(rule.outbound) || rule.invert ||
     (rule.action && rule.action !== 'route') || (rule.type && rule.type !== 'default') ||
@@ -30,7 +43,8 @@ function coversMagicDns(rule: any, direct: Set<string>, hijack: Record<string, a
   // A scoped route (e.g. Direct mode only) cannot exempt a broader hijack.
   // Accept shared selectors only when they cover every value on that hijack.
   for (const key of Object.keys(rule)) {
-    if (['action', 'type', 'outbound', 'port', 'port_range', 'ip_cidr', 'ip_version', 'protocol', 'invert'].includes(key)) continue;
+    if (targetFields.has(key)) continue;
+    if (hijack.invert) return false;
     const scope = toStringArray(hijack[key]), allowed = toStringArray(rule[key]);
     if (!scope.length || !scope.every(value => allowed.includes(value))) return false;
   }
@@ -39,8 +53,7 @@ function coversMagicDns(rule: any, direct: Set<string>, hijack: Record<string, a
 
 export function magicDnsPlan(cfg: Record<string, any>) {
   const rules: any[] = Array.isArray(cfg.route?.rules) ? cfg.route.rules : [];
-  const index = rules.findIndex(r => r?.action === 'hijack-dns' || r?.outbound === 'dns-out');
-  if (index < 0) return;
+  if (!rules.length) return;
   const outbounds: any[] = Array.isArray(cfg.outbounds) ? cfg.outbounds : [];
   const endpoints: any[] = Array.isArray(cfg.endpoints) ? cfg.endpoints : [];
   const targets = [...outbounds, ...endpoints];
@@ -52,7 +65,19 @@ export function magicDnsPlan(cfg: Record<string, any>) {
   }
   const direct = new Set<string>(outbounds.filter(o => o?.type === 'direct' && tags.has(o.tag) && !duplicates.has(o.tag))
     .map(o => o.tag));
-  if (rules.slice(0, index).some(r => coversMagicDns(r, direct, rules[index]))) return;
-  const outbound = direct.values().next().value;
-  return { index, rule: outbound ? { ip_cidr: [magicIp + '/32'], port: [magicPort], outbound } : undefined };
+  const legacy = new Set(outbounds.filter(o => o?.type === 'dns' && typeof o.tag === 'string').map(o => o.tag));
+  if (!tags.has('dns-out')) legacy.add('dns-out');
+  const bypass: any[] = [];
+  for (const [index, rule] of rules.entries()) {
+    if (!isRecord(rule)) continue;
+    const hijack = rule.action === 'hijack-dns' || ((!rule.action || rule.action === 'route') && legacy.has(rule.outbound));
+    if (hijack && canHijack(rule)) {
+      const inbounds = toStringArray(rule.inbound);
+      const covered = (scope: Record<string, any>) => bypass.some(r => coversMagicDns(r, direct, scope));
+      if (inbounds.length ? inbounds.every(inbound => covered({ ...rule, inbound })) : covered(rule)) continue;
+      const outbound = direct.values().next().value;
+      return { index, rule: outbound ? { ip_cidr: [magicIp + '/32'], port: [magicPort], outbound } : undefined };
+    }
+    if (direct.has(rule.outbound)) bypass.push(rule);
+  }
 }

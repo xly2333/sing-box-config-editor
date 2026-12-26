@@ -1,7 +1,7 @@
-import { toStringArray } from './analyzerHelpers';
+import { isRecord, toStringArray } from './analyzerHelpers';
 import { outboundTags } from './outboundTypes';
-import { getProviderKey, providerKeys, providerList } from './providerPaths';
-import { insertJsoncArrayItem, moveJsoncArrayItem, parseJsonc, patchJsonc, removeJsoncArrayItem } from './jsonc';
+import { allProviderTags, getProviderKey, listProviderEntries, providerKeys, type ProviderKey } from './providerPaths';
+import { hasDuplicateInSections, insertJsoncArrayItem, moveJsoncArrayItem, parseJsonc, patchJsonc, removeJsoncArrayItem } from './jsonc';
 import {
   cleanOutboundReferencesAfterDelete,
   findFallbackDirectTag,
@@ -19,6 +19,58 @@ function getGroupProviderKey(ob: any): 'providers' | 'outbound_providers' {
   return ob?.outbound_providers !== undefined && ob?.providers === undefined ? 'outbound_providers' : 'providers';
 }
 
+export type ProviderTarget = string | { key: ProviderKey; index: number; tag?: string };
+
+function providerConfig(raw: string) {
+  if (hasDuplicateInSections(raw, [...providerKeys, 'outbounds'])) return null;
+  return parseJsonc(raw).data;
+}
+
+function uniqueProvider(cfg: any, target: ProviderTarget) {
+  const entries = listProviderEntries(cfg);
+  const entry = typeof target === 'string' ? entries.find(p => p.tag === target)
+    : entries.find(p => p.key === target.key && p.index === target.index &&
+      (target.tag === undefined || p.tag === target.tag));
+  if (entry && !entries.some(p => p !== entry && p.tag === entry.tag)) return entry;
+}
+
+export function updateProviderFieldInConfig(raw: string, target: ProviderTarget, field: string, value: unknown) {
+  const entry = uniqueProvider(providerConfig(raw), target);
+  // A tag rename also requires rewriting group references.
+  if (!entry || !field || field === 'tag') return raw;
+  return patchJsonc(raw, [entry.key, entry.index, field], value);
+}
+
+export function setProviderHealthCheckInConfig(raw: string, target: ProviderTarget, enabled: boolean) {
+  const entry = uniqueProvider(providerConfig(raw), target);
+  if (!entry) return raw;
+  const path = [entry.key, entry.index, 'health_check'];
+  if (isRecord(entry.value.health_check)) return patchJsonc(raw, [...path, 'enabled'], enabled);
+  return enabled ? patchJsonc(raw, path, {
+    enabled, url: 'https://www.gstatic.com/generate_204', interval: '1h0m0s', timeout: '10s'
+  }) : raw;
+}
+
+function setGroupSources(raw: string, ob: any, idx: number, tags: string[] | true) {
+  const base = ['outbounds', idx];
+  let next = patchJsonc(raw, [...base, 'use_all_providers'], tags === true ? true : undefined);
+  for (const key of providerKeys) {
+    const keep = tags !== true && tags.length && key === getGroupProviderKey(ob);
+    if (keep || ob[key] !== undefined) next = patchJsonc(next, [...base, key], keep ? tags : undefined);
+  }
+  return next;
+}
+
+export function setGroupUseAllProviders(raw: string, groupTag: string, enabled: boolean) {
+  const cfg = providerConfig(raw);
+  const groups = Array.isArray(cfg?.outbounds) ? cfg.outbounds : [];
+  const idx = groups.findIndex((o: any) => o?.tag === groupTag && ['selector', 'urltest'].includes(o.type));
+  if (idx < 0 || !!groups[idx].use_all_providers === enabled || groups.some((o: any, i: number) => i !== idx && o?.tag === groupTag)) return raw;
+  const tags = allProviderTags(cfg);
+  if (!tags.length) return raw;
+  return setGroupSources(raw, groups[idx], idx, enabled ? true : tags);
+}
+
 export function isGroupUsingProvider(ob: any, providerTag: string): boolean {
   if (!ob || (ob.type !== 'selector' && ob.type !== 'urltest')) return false;
   if (ob.use_all_providers) return true;
@@ -30,15 +82,16 @@ function unbind(raw: string, cfg: any, idx: number, tag: string, available: Set<
   if (!isGroupUsingProvider(ob, tag)) return raw;
   const base = ['outbounds', idx];
   const all = ob.use_all_providers && deleting && available.size > 0;
-  let next = raw;
-  if (ob.use_all_providers && !all) next = patchJsonc(next, [...base, 'use_all_providers'], undefined);
-  let dynamic = all;
+  const split = ob.use_all_providers && !deleting;
+  let next = split ? setGroupSources(raw, ob, idx, [...available]) : raw;
+  if (ob.use_all_providers && deleting && !all) next = patchJsonc(next, [...base, 'use_all_providers'], undefined);
+  let dynamic = all || (split && available.size > 0);
   for (const key of providerKeys) {
+    if (split) break;
     const prev = toStringArray(ob[key]);
-    const split = ob.use_all_providers && !deleting && key === getGroupProviderKey(ob);
-    const keep = split ? [...available] : prev.filter(t => t !== tag);
+    const keep = prev.filter(t => t !== tag);
     if (keep.some(t => available.has(t))) dynamic = true;
-    if (split || prev.includes(tag)) next = patchJsonc(next, [...base, key], keep.length ? keep : undefined);
+    if (prev.includes(tag)) next = patchJsonc(next, [...base, key], keep.length ? keep : undefined);
   }
   if (!dynamic) {
     const members = toStringArray(ob.outbounds);
@@ -54,16 +107,14 @@ function unbind(raw: string, cfg: any, idx: number, tag: string, available: Set<
 }
 
 export function setProviderGroupBinding(raw: string, providerTag: string, groupTag: string, bound: boolean): string {
-  const { data: cfg } = parseJsonc<any>(raw);
+  const cfg = providerConfig(raw);
   if (!cfg || !Array.isArray(cfg.outbounds) || !providerTag || !groupTag) return raw;
 
-  const allProvTags: string[] = providerList(cfg)
-    .map((p: any) => String(p?.tag || '').trim())
-    .filter(Boolean);
-  if (!allProvTags.includes(providerTag)) allProvTags.push(providerTag);
+  const matches = listProviderEntries(cfg).filter(p => p.tag === providerTag);
+  if (matches.length > 1 || (bound && !matches.length)) return raw;
 
   const idx = cfg.outbounds.findIndex((o: any) => o?.tag === groupTag && (o?.type === 'selector' || o?.type === 'urltest'));
-  if (idx === -1) return raw;
+  if (idx === -1 || cfg.outbounds.some((o: any, i: number) => i !== idx && o?.tag === groupTag)) return raw;
 
   const ob = cfg.outbounds[idx];
   const gKey = getGroupProviderKey(ob);
@@ -76,7 +127,7 @@ export function setProviderGroupBinding(raw: string, providerTag: string, groupT
       : patchJsonc(raw, ['outbounds', idx, gKey], [...curList, providerTag]);
   }
 
-  const available = new Set(allProvTags.filter(t => t !== providerTag));
+  const available = new Set(allProviderTags(cfg).filter(t => t !== providerTag));
   return unbind(raw, cfg, idx, providerTag, available, false) ?? raw;
 }
 
@@ -86,22 +137,29 @@ export function addProviderToConfig(
   attachGroups: string[],
   enforceExactSelection = true
 ): string {
-  const { data: cfg } = parseJsonc<any>(raw);
-  if (!cfg || !prov?.tag) return raw;
-  const pKey = getProviderKey(cfg);
+  const cfg = providerConfig(raw);
+  if (!cfg || typeof prov?.tag !== 'string' || !prov.tag.trim()) return raw;
+  const matches = listProviderEntries(cfg).filter(p => p.tag === prov.tag);
+  if (matches.length > 1) return raw;
+  const pKey = matches[0]?.key ?? getProviderKey(cfg);
   const provs: any[] = Array.isArray(cfg[pKey]) ? cfg[pKey] : [];
-  const existsIdx = provs.findIndex((p) => p?.tag === prov.tag);
-  const replacedProv = existsIdx !== -1
-    ? {
-        ...(provs[existsIdx]?.health_check && !prov.health_check ? { health_check: provs[existsIdx].health_check } : {}),
-        ...prov
+  const existsIdx = matches[0]?.index ?? -1;
+  let next = raw;
+  if (existsIdx !== -1) {
+    const prior = provs[existsIdx];
+    if (prov.type && prior.type && prov.type !== prior.type) {
+      const health = prior.health_check ? { health_check: prior.health_check } : {};
+      next = patchJsonc(raw, [pKey, existsIdx], { ...health, ...prov });
+    } else {
+      for (const [field, value] of Object.entries(prov)) {
+        if (prior[field] !== value) next = patchJsonc(next, [pKey, existsIdx, field], value);
       }
-    : prov;
-  let next = existsIdx !== -1
-    ? patchJsonc(raw, [pKey, existsIdx], replacedProv)
-    : Array.isArray(cfg[pKey])
-      ? insertJsoncArrayItem(raw, [pKey], provs.length, prov)
-      : patchJsonc(raw, [pKey], [prov]);
+    }
+  } else {
+    if (cfg[pKey] !== undefined && !Array.isArray(cfg[pKey])) return raw;
+    next = insertJsoncArrayItem(raw, [pKey], provs.length, prov);
+    if (next === raw) return raw;
+  }
 
   const { data: c2 } = parseJsonc<any>(next);
   const groups: string[] = (Array.isArray(c2?.outbounds) ? c2.outbounds : [])
@@ -109,6 +167,7 @@ export function addProviderToConfig(
     .map((o: any) => String(o.tag));
 
   const selectedSet = new Set(attachGroups);
+  if (new Set(groups).size !== groups.length) return raw;
   for (const gTag of groups) {
     if (selectedSet.has(gTag)) next = setProviderGroupBinding(next, String(prov.tag), gTag, true);
     else if (enforceExactSelection) next = setProviderGroupBinding(next, String(prov.tag), gTag, false);
@@ -116,14 +175,16 @@ export function addProviderToConfig(
   return next;
 }
 
-export function removeProviderFromConfig(raw: string, idx: number, tag: string): string {
-  const { data: cfg } = parseJsonc(raw);
-  const key = getProviderKey(cfg);
-  if (!tag || !Array.isArray(cfg?.[key]) || cfg[key][idx]?.tag !== tag) return raw;
-  const available = new Set<string>();
-  providerList(cfg).forEach(p => { if (p !== cfg[key][idx] && p?.tag) available.add(p.tag); });
+export function removeProviderFromConfig(raw: string, target: ProviderTarget | number, expectedTag?: string): string {
+  const cfg = providerConfig(raw);
+  const entry = uniqueProvider(cfg, typeof target === 'number' ? expectedTag ?? '' : target);
+  if (!entry || (typeof target === 'number' && target !== entry.index) ||
+      (expectedTag !== undefined && entry.tag !== expectedTag)) return raw;
+  const { key, index: idx, tag } = entry;
+  const available = new Set(allProviderTags(cfg).filter(t => t !== tag));
   let next = removeJsoncArrayItem(raw, [key], idx);
-  if (!available.has(tag) && Array.isArray(cfg.outbounds)) {
+  if (next === raw) return raw;
+  if (Array.isArray(cfg.outbounds)) {
     for (let i = 0; i < cfg.outbounds.length; i++) {
       const changed = unbind(next, cfg, i, tag, available, true);
       if (changed === null) return raw;
@@ -189,7 +250,7 @@ export function convertOutboundGroupTypeInConfig(raw: string, idx: number, targe
 }
 
 export function convertRegionalGroupsToManualInConfig(raw: string): string {
-  const { data: cfg } = parseJsonc<any>(raw);
+  const cfg = providerConfig(raw);
   if (!cfg || !Array.isArray(cfg.outbounds)) return raw;
   let next = raw;
 
@@ -208,14 +269,12 @@ export function convertRegionalGroupsToManualInConfig(raw: string): string {
     }
   });
 
-  const { data: c2 } = parseJsonc<any>(next);
-  const pKey = getProviderKey(c2);
-  if (Array.isArray(c2?.[pKey])) {
-    c2[pKey].forEach((p: any, pIdx: number) => {
-      if (p?.health_check && p.health_check.enabled !== false) {
-        next = patchJsonc(next, [pKey, pIdx, 'health_check', 'enabled'], false);
-      }
-    });
+  const entries = listProviderEntries(cfg);
+  if (new Set(entries.map(p => p.tag)).size !== entries.length) return raw;
+  for (const { key, index, value } of entries) {
+    if (isRecord(value.health_check) && value.health_check.enabled !== false) {
+      next = patchJsonc(next, [key, index, 'health_check', 'enabled'], false);
+    }
   }
   return next;
 }

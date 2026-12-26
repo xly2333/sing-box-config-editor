@@ -1,6 +1,28 @@
 export const providerKeys = ['providers', 'outbound_providers'] as const;
+export type ProviderKey = typeof providerKeys[number];
+export interface ProviderEntry {
+  key: ProviderKey;
+  index: number;
+  tag: string;
+  value: Record<string, unknown>;
+}
 
-// Read both spellings, but keep array indices anchored to one original JSONC field for edits.
+export function listProviderEntries(cfg: any): ProviderEntry[] {
+  const entries: ProviderEntry[] = [];
+  for (const key of providerKeys) {
+    if (!Array.isArray(cfg?.[key])) continue;
+    cfg[key].forEach((value: any, index: number) => {
+      if (typeof value?.tag === 'string' && value.tag.trim()) entries.push({ key, index, tag: value.tag, value });
+    });
+  }
+  return entries;
+}
+
+export function allProviderTags(cfg: any): string[] {
+  return [...new Set(listProviderEntries(cfg).map(p => p.tag))];
+}
+
+// Include malformed entries here for diagnostics. Use listProviderEntries for edits.
 export function providerList(cfg: any): any[] {
   return providerKeys.flatMap(key => Array.isArray(cfg?.[key]) ? cfg[key] : []);
 }

@@ -1,7 +1,6 @@
-import {
-  adsTag, canHoistDirect, collectNestedRuleArray, collectRuleConditions, isAdsRouteRule,
-  isCnOrDirectRouteRule, isRejectRoute, isUnconditionalRule, toStringArray
-} from './analyzerHelpers';
+import { adsTag, canHoistDirect, isAdsRouteRule, isCnOrDirectRouteRule, isRejectRoute,
+  isUnconditionalRule, toStringArray } from './analyzerHelpers';
+import { evaluateRule } from './ruleLogic';
 import type { LintContext } from './analyzerLint';
 import type { LintIssue } from './types';
 import type { zh } from '../i18n/zh';
@@ -9,35 +8,58 @@ import type { zh } from '../i18n/zh';
 export function dnsRejectMatcher(servers: any[]) {
   const blocked = new Set(servers.filter(s => s?.type === 'rcode' || (typeof s?.address === 'string' && /^rcode:/i.test(s.address)))
     .map(s => s.tag).filter(Boolean));
-  return (r: any) => r?.action === 'reject' || r?.rcode != null || blocked.has(r?.server) ||
-    (typeof r?.server === 'string' && /^(?:dns[-_]block|block[-_]dns|rcode)(?::|$)/i.test(r.server));
+  return (r: any) => {
+    if (r?.action === 'reject') return true;
+    if (r?.action === 'predefined' || r?.rcode != null) {
+      const success = /^(?:0|NOERROR)$/i.test(String(r.rcode ?? 'NOERROR'));
+      const answered = [r.answer, r.answers].some(v => Array.isArray(v) ? v.length > 0 : !!v);
+      return !success || !answered;
+    }
+    return blocked.has(r?.server) ||
+      (typeof r?.server === 'string' && /^(?:dns[-_]block|block[-_]dns|rcode)(?::|$)/i.test(r.server));
+  };
 }
 
 const allowAds = /^allow[-_ ]?ads$/i;
+const actionKeys = new Set(['type', 'action', 'invert', 'server', 'outbound', 'rcode', 'method', 'no_drop',
+  'strategy', 'disable_cache', 'rewrite_ttl', 'client_subnet']);
 
-function hasException(rules: any[], rejects: (r: any) => boolean, index: number) {
-  const named = (r: any) => [...toStringArray(r.clash_mode), ...toStringArray(r.rule_set)].some(t => allowAds.test(t));
-  // An inverted mode inside a blocking guard or a preceding positive exception.
-  return rules.some((r, i) => {
-    if (rejects(r)) return !!adsTag(r) && collectRuleConditions([r]).some(c => c.invert && named(c));
-    return i < index && (r?.server || r?.outbound) && (!r.action || r.action === 'route') &&
-      !r.invert && collectRuleConditions([r]).some(c => !c.invert && named(c));
+function matchesAllowAds(rule: any) {
+  return evaluateRule(rule, item => {
+    const selectors = Object.keys(item).filter(key => !actionKeys.has(key));
+    if (selectors.length && selectors.every(key => (key === 'clash_mode' || key === 'rule_set')
+      && toStringArray(item[key]).some(t => allowAds.test(t)))) return true;
+    return undefined;
   });
+}
+
+function hasException(rules: any[], rejects: (r: any) => boolean) {
+  // A later guard cannot undo a rejection that already matched. Every ad
+  // block before a positive exception must exclude AllowAds on every branch.
+  let guarded = false;
+  for (const r of rules) {
+    if (rejects(r)) {
+      if (!adsTag(r)) continue;
+      if (matchesAllowAds(r) !== false) return false;
+      guarded = true;
+    } else if ((r?.server || r?.outbound) && (!r.action || r.action === 'route') && matchesAllowAds(r) === true) {
+      return true;
+    }
+  }
+  return guarded;
 }
 
 function dnsAllowlist(r: any, directDns: Set<string>) {
   if (typeof r?.server !== 'string' || !r.server || (r.action && r.action !== 'route')) return false;
   const direct = directDns.has(r.server) || /^(?:dns[-_]?direct|direct(?:[-_]?dns)?)$/i.test(r.server);
-  function positive(c: any): boolean {
-    if (!c || c.invert) return false;
-    if (c.type === 'logical' && Array.isArray(c.rules)) return c.rules.some(positive);
+  return evaluateRule(r, c => {
     const sets = toStringArray(c.rule_set);
-    return sets.some(t => /^direct$/i.test(t)) || (direct && (
+    const allowed = sets.some(t => /^direct$/i.test(t)) || (direct && (
       sets.some(t => /whitelist|allowlist|^allow$|^white$/i.test(t)) ||
       ['domain', 'domain_suffix', 'domain_keyword', 'domain_regex'].some(k =>
         toStringArray(c[k]).some(v => !/^\.?cn$/i.test(v)))));
-  }
-  return positive(r);
+    return allowed || undefined;
+  }) === true;
 }
 
 export function checkAds(ctx: LintContext, fake: number, text: typeof zh, issues: LintIssue[]) {
@@ -51,17 +73,17 @@ export function checkAds(ctx: LintContext, fake: number, text: typeof zh, issues
   const details: string[] = [];
   if (lateWhite.length) details.push(text.dnsOrder);
   const before = route < 0 ? [] : routeRules.slice(0, route);
-  const lateCn = before.some(r => isCnOrDirectRouteRule(r) &&
+  const lateCn = before.some(r => evaluateRule(r, c => isCnOrDirectRouteRule(c) || undefined) === true &&
     !(canHoistDirect(r) && toStringArray(r.rule_set).length === 1));
   let lateGeneral = false;
   if (dns >= 0 && route >= 0) {
-    const dnsAllows = hasException(dnsRules, rejects, dns);
-    const routeAllows = hasException(routeRules, isRejectRoute, route);
+    const dnsAllows = hasException(dnsRules, rejects);
+    const routeAllows = hasException(routeRules, isRejectRoute);
     if (dnsAllows !== routeAllows) details.push(dnsAllows ? text.missingRoute : text.missingDns);
-    lateGeneral = before.some(r => !r?.invert && (!r?.action || r.action === 'route') &&
-      (collectNestedRuleArray(r, 'rule_set').some(t => /^(?:cn|cnip|geo(?:site|ip)-cn|proxy)$/i.test(t)) ||
-        collectNestedRuleArray(r, 'domain_suffix').some(t => /^\.?cn$/i.test(t)) ||
-        (isUnconditionalRule(r) && /^proxy$/i.test(r.outbound))));
+    lateGeneral = before.some(r => (!r?.action || r.action === 'route') && evaluateRule(r, c =>
+      toStringArray(c.rule_set).some(t => /^(?:cn|cnip|geo(?:site|ip)-cn|proxy)$/i.test(t)) ||
+      toStringArray(c.domain_suffix).some(t => /^\.?cn$/i.test(t)) ||
+      (isUnconditionalRule(c) && /^proxy$/i.test(c.outbound)) || undefined) === true);
     if (lateGeneral) details.push(text.routeOrder);
   }
   const hoistWhite = lateWhite.some(canHoistDirect);

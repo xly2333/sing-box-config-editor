@@ -1,5 +1,6 @@
-import { insertJsoncArrayItem, parseJsonc, patchJsonc, removeJsoncArrayItem } from './jsonc';
-import { isRecord, toStringArray, extractResolverServer } from './analyzerHelpers';
+import { findDuplicateJsoncKeys, insertJsoncArrayItem, parseJsonc, patchJsonc, removeJsoncArrayItem } from './jsonc';
+import { hasRef1ndExtensions, isRecord, toStringArray } from './analyzerHelpers';
+import { collectDnsReferences } from './dnsReferences';
 import { blockedDnsOutbounds } from './analyzerRefs';
 
 export { collectFakeIpPrefixes } from './analyzerHelpers';
@@ -23,16 +24,11 @@ function splitBareHostPort(addr: string): { host: string; port?: number } {
 
 export function modernizeConfig114(rawText: string): string {
   const { data: cfg } = parseJsonc<any>(rawText);
-  if (!isRecord(cfg)) return rawText;
+  if (!isRecord(cfg) || findDuplicateJsoncKeys(rawText).length) return rawText;
   let next = rawText;
   const rules: any[] = Array.isArray(cfg.route?.rules) ? cfg.route.rules : [];
   const sniff: Record<string, any>[] = [];
-  const isRef1nd =
-    Array.isArray(cfg.providers) ||
-    Array.isArray(cfg.outbound_providers) ||
-    Array.isArray(cfg.http_clients) ||
-    Boolean(cfg.experimental?.urltest_unified_delay) ||
-    (Array.isArray(cfg.inbounds) && cfg.inbounds.some((i: any) => i?.type === 'ebpf'));
+  const isRef1nd = hasRef1ndExtensions(cfg);
 
   if (Array.isArray(cfg.inbounds)) {
     cfg.inbounds.forEach((inb: any, idx: number) => {
@@ -72,12 +68,7 @@ export function modernizeConfig114(rawText: string): string {
       ['success', 'NOERROR'], ['noerror', 'NOERROR'], ['name_error', 'NXDOMAIN'], ['nxdomain', 'NXDOMAIN'],
       ['format_error', 'FORMERR'], ['server_failure', 'SERVFAIL'], ['not_implemented', 'NOTIMP'], ['refused', 'REFUSED']
     ]);
-    const resolvers = new Set([extractResolverServer(cd?.route?.default_domain_resolver)]);
-    for (const list of [cd?.dns?.servers, cd?.outbounds, cd?.endpoints, cd?.http_clients]) {
-      if (Array.isArray(list)) for (const v of list) {
-        resolvers.add(extractResolverServer(v?.domain_resolver ?? v?.address_resolver));
-      }
-    }
+    const resolvers = new Set(collectDnsReferences(cd).filter(ref => !ref.canMigrateRcode).map(ref => ref.tag));
     const finalTag = cd?.dns?.final || cd?.dns?.servers?.[0]?.tag;
     if (Array.isArray(cd?.dns?.servers)) {
       for (let i = cd.dns.servers.length - 1; i >= 0; i--) {

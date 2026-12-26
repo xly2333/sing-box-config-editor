@@ -13,6 +13,12 @@ export function extractResolverServer(v: unknown): string | null {
   return null;
 }
 
+export function hasRef1ndExtensions(cfg: Record<string, any>): boolean {
+  return Array.isArray(cfg.providers) || Array.isArray(cfg.outbound_providers) ||
+    Boolean(cfg.experimental?.urltest_unified_delay) ||
+    (Array.isArray(cfg.inbounds) && cfg.inbounds.some((i: any) => i?.type === 'ebpf'));
+}
+
 const CN_DIRECT_RULESET_NAMES = new Set([
   'cn', 'direct', 'cnip', 'private', 'geosite-cn', 'geoip-cn',
   'cn-domain', 'cn-ip', 'private-domain', 'private-ip', 'china', 'domestic'
@@ -243,6 +249,20 @@ export function isPublicListenAddr(addr: unknown): boolean {
 
 export function isRecord(v: unknown): v is Record<string, any> {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+const dnsRouteOptions = new Set(['type', 'invert', 'action', 'server', 'strategy', 'disable_cache',
+  'disable_optimistic_cache', 'rewrite_ttl', 'client_subnet', 'timeout']);
+
+export function isUnconditionalTerminalDnsRule(rule: unknown): boolean {
+  return isRecord(rule) && (rule.type === undefined || rule.type === 'default') && !rule.invert
+    && (rule.action === undefined || rule.action === 'route') && typeof rule.server === 'string'
+    && !!rule.server.trim() && Object.keys(rule).every(k => dnsRouteOptions.has(k));
+}
+
+export function dnsRuleInsertIndex(rules: any[]): number {
+  const index = rules.findIndex(isUnconditionalTerminalDnsRule);
+  return index < 0 ? rules.length : index;
 }
 
 export function isPureAaaaBlockRule(r: any): boolean {

@@ -1,7 +1,7 @@
 import { blockedDnsOutbounds } from './analyzerRefs';
 import {
   isRecord, dnsProxyPlan, fakeRouteMatcher, isPureAaaaBlockRule, isPureV6Reject,
-  isCnOrDirectRouteRule,
+  isCnOrDirectRouteRule, dnsRuleInsertIndex,
   isPublicListenAddr,
   isUnconditionalRule,
   toStringArray
@@ -56,8 +56,8 @@ export function runConfigLintRules(ctx: LintContext, issues: LintIssue[]): {
   }
 
   if (cfg.dns?.final && dnsRules.length > 0) {
-    const idx = dnsRules.findIndex((r: any) => isUnconditionalRule(r) && typeof r.server === 'string');
-    if (idx !== -1) {
+    const idx = dnsRuleInsertIndex(dnsRules);
+    if (idx < dnsRules.length) {
       issues.push({
         id: 'shadow-dns-final',
         severity: 'info',
@@ -281,7 +281,8 @@ export function runConfigLintRules(ctx: LintContext, issues: LintIssue[]): {
   const tunAddrs = toStringArray(tunIn?.address);
   const hasTunV6 = tunAddrs.some((a) => a.includes(':'));
   const hasV6RejectRoute = routeRules.some(isPureV6Reject);
-  const hasUncondAaaaBlockDns = dnsRules.some(isPureAaaaBlockRule);
+  const block = dnsRules.findIndex(isPureAaaaBlockRule);
+  const hasUncondAaaaBlockDns = block >= 0 && block < dnsRuleInsertIndex(dnsRules);
 
   let ipv6Mode: ConfigAnalysis['ipv6Mode'] = 'custom';
   if (dnsStrat === 'ipv4_only' && (!tunIn || !hasTunV6)) {

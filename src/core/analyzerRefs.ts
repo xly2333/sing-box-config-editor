@@ -1,4 +1,5 @@
-import { isRecord, extractResolverServer, toStringArray } from './analyzerHelpers';
+import { isRecord, toStringArray } from './analyzerHelpers';
+import { collectDnsReferences } from './dnsReferences';
 import type { ExpandedRuleSet, LintIssue } from './types';
 
 export interface RefCheckContext {
@@ -53,24 +54,20 @@ export function checkConfigReferences(ctx: RefCheckContext, issues: LintIssue[])
   checkDupTags([...outbounds, ...endpoints], 'ob', '出站/端点');
   checkDupTags(dnsServers, 'dns', 'DNS 服务器');
   checkDupTags(providers, 'provider', '订阅源');
+  checkDupTags(httpClients, 'http-client', 'HTTP 客户端');
   checkDupTags(expandedRuleSets, 'rs', '规则集');
 
-  const checkResolverRef = (val: unknown, where: string) => {
-    const srv = extractResolverServer(val);
-    if (srv && !dnsServerSet.has(srv)) {
-      issues.push({
-        id: `ref-resolver-${where}-${srv}`,
-        severity: 'error',
-        category: 'reference',
-        title: `${where} 的 domain_resolver 引用了不存在的 DNS 服务器 "${srv}"`,
-        detail: '请检查 dns.servers 列表中是否存在该 tag。'
-      });
-    }
-  };
+  for (const { tag, where, kind } of collectDnsReferences(cfg)) {
+    if (dnsServerSet.has(tag)) continue;
+    const prefix = kind === 'final' ? 'dns-final' : kind === 'dns-rule' ? 'dns-srv'
+      : kind === 'resolve' ? 'route-resolve' : 'resolver-' + where;
+    issues.push({
+      id: `ref-${prefix}-${tag}`, severity: 'error', category: 'reference',
+      title: `${where} 引用了不存在的 DNS 服务器 "${tag}"`,
+      detail: '请检查 dns.servers 列表中是否存在该 tag。'
+    });
+  }
 
-  checkResolverRef(cfg.route?.default_domain_resolver, 'route.default_domain_resolver');
-
-  // route.final & dns.final checks
   if (typeof cfg.route?.final === 'string' && cfg.route.final.trim() && !outboundSet.has(cfg.route.final)) {
     issues.push({
       id: `ref-route-final-${cfg.route.final}`,
@@ -78,15 +75,6 @@ export function checkConfigReferences(ctx: RefCheckContext, issues: LintIssue[])
       category: 'reference',
       title: `route.final 引用了不存在的出站 "${cfg.route.final}"`,
       detail: '请检查 outbounds 或 endpoints 列表中是否存在该 tag。'
-    });
-  }
-  if (typeof cfg.dns?.final === 'string' && cfg.dns.final.trim() && !dnsServerSet.has(cfg.dns.final)) {
-    issues.push({
-      id: `ref-dns-final-${cfg.dns.final}`,
-      severity: 'error',
-      category: 'reference',
-      title: `dns.final 引用了不存在的 DNS 服务器 "${cfg.dns.final}"`,
-      detail: '请检查 dns.servers 列表中是否存在该 tag。'
     });
   }
 
@@ -107,15 +95,6 @@ export function checkConfigReferences(ctx: RefCheckContext, issues: LintIssue[])
           detail: '请检查 route.rule_set 中是否定义了该 tag（支持数组批量展开）。'
         });
       }
-    }
-    if (typeof r.server === 'string' && r.server.trim() && !dnsServerSet.has(r.server)) {
-      issues.push({
-        id: `ref-dns-srv-${r.server}`,
-        severity: 'error',
-        category: 'reference',
-        title: `DNS 规则引用了不存在的 server: "${r.server}"`,
-        detail: '请检查 dns.servers 列表。'
-      });
     }
   }
 
@@ -138,7 +117,6 @@ export function checkConfigReferences(ctx: RefCheckContext, issues: LintIssue[])
         detail: '请检查 outbounds 列表。'
       });
     }
-    checkResolverRef(srv?.domain_resolver || srv?.address_resolver, `dns.servers[${srv?.tag || srv?.type}]`);
   }
 
   const hasClashApi = Boolean(cfg.experimental?.clash_api);
@@ -256,7 +234,6 @@ export function checkConfigReferences(ctx: RefCheckContext, issues: LintIssue[])
         });
       }
     }
-    checkResolverRef(ob?.domain_resolver, `outbounds[${ob?.tag}]`);
   }
 
   for (const ep of endpoints) {
@@ -269,7 +246,6 @@ export function checkConfigReferences(ctx: RefCheckContext, issues: LintIssue[])
         detail: '请检查 outbounds 列表。'
       });
     }
-    checkResolverRef(ep?.domain_resolver, `endpoints[${ep?.tag}]`);
   }
 
   for (const rs of expandedRuleSets) {
@@ -298,7 +274,16 @@ export function checkConfigReferences(ctx: RefCheckContext, issues: LintIssue[])
     };
     checkHttpClientRef(cfg.route?.default_http_client, 'route.default_http_client');
     dnsServers.forEach((srv: any, i) => checkHttpClientRef(srv?.http_client, 'dns.servers[' + i + ']'));
-    providers.forEach((p: any) => checkHttpClientRef(p?.http_client, `providers[${p?.tag}]`));
+    providers.forEach((p: any, i) => {
+      checkHttpClientRef(p?.http_client, `providers[${p?.tag}]`);
+      if (typeof p?.download_detour === 'string' && p.download_detour && !outboundSet.has(p.download_detour)) {
+        issues.push({
+          id: 'ref-provider-detour-' + (p.tag || i), severity: 'error', category: 'reference',
+          title: `订阅源 "${p.tag || i}" 的 download_detour 引用了不存在的出站 "${p.download_detour}"`,
+          detail: '请检查 outbounds 或 endpoints 列表。'
+        });
+      }
+    });
     expandedRuleSets.forEach((rs) => checkHttpClientRef(rs.http_client, `rule_set[${rs.tag}]`));
   }
 
@@ -312,7 +297,6 @@ export function checkConfigReferences(ctx: RefCheckContext, issues: LintIssue[])
         detail: '请检查 outbounds 列表。'
       });
     }
-    checkResolverRef(hc?.domain_resolver, `http_clients[${hc?.tag}]`);
   }
 
   for (const inb of inbounds) {

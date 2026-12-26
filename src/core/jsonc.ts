@@ -12,9 +12,45 @@ export function normalizeUtf8Lf(text: string): string {
   return String(text ?? '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
 }
 
+// jsonc-parser descends recursively. Count actual delimiters (never comments
+// or strings) before entering it, including on direct structured-edit calls.
+const maxDepth = 256;
+const openObject: SyntaxKind.OpenBraceToken = 1;
+const closeObject: SyntaxKind.CloseBraceToken = 2;
+const openArray: SyntaxKind.OpenBracketToken = 3;
+const closeArray: SyntaxKind.CloseBracketToken = 4;
+
+function depthOverflow(text: string) {
+  if (text.length <= maxDepth) return -1;
+  const scanner = createScanner(text, true);
+  let depth = 0;
+  for (let token = scanner.scan(); token !== eof; token = scanner.scan()) {
+    if (token === openObject || token === openArray) {
+      if (++depth > maxDepth) return scanner.getTokenOffset();
+    } else if (token === closeObject || token === closeArray) depth = Math.max(0, depth - 1);
+  }
+  return -1;
+}
+
+function depthError(text: string, offset: number) {
+  const lines = text.slice(0, offset).split(/\r\n?|\n/);
+  return { data: null, errors: [{
+    line: lines.length, col: lines.at(-1)!.length + 1, offset,
+    message: 'JSONC 嵌套过深，请在源码中减少嵌套层数（上限 ' + maxDepth + '）'
+  }] };
+}
+
 export function parseJsonc<T = any>(text: string): JsoncParseResult<T> {
   const rawErrors: ParseError[] = [];
-  const data = parse(text, rawErrors, { allowTrailingComma: true }) as T;
+  const overflow = depthOverflow(text);
+  if (overflow >= 0) return depthError(text, overflow);
+  let data: T;
+  try {
+    data = parse(text, rawErrors, { allowTrailingComma: true }) as T;
+  } catch (error) {
+    if (error instanceof RangeError) return depthError(text, 0);
+    throw error;
+  }
   const starts = [0];
   if (rawErrors.length) {
     for (let i = 0; i < text.length; i++) {
@@ -145,12 +181,80 @@ function insert(text: string, parent: JsoncNode, idx: number, depth: number, raw
 }
 
 function treeOf(text: string) {
-  return parseTree(text, [], { allowTrailingComma: true });
+  if (depthOverflow(text) >= 0) return null;
+  try {
+    return parseTree(text, [], { allowTrailingComma: true });
+  } catch (error) {
+    if (error instanceof RangeError) return null;
+    throw error;
+  }
+}
+
+export interface DuplicateJsoncKey {
+  path: JSONPath;
+  firstOffset: number;
+  offset: number;
+}
+
+function duplicates(root: JsoncNode): DuplicateJsoncKey[] {
+  const found: DuplicateJsoncKey[] = [];
+  const path: JSONPath = [];
+  function visit(node: JsoncNode) {
+    if (node.type === 'array') {
+      node.children?.forEach((item, index) => {
+        path.push(index);
+        visit(item);
+        path.pop();
+      });
+    } else if (node.type === 'object') {
+      const seen = new Map<string, number>();
+      for (const property of node.children ?? []) {
+        const [key, value] = property.children ?? [];
+        if (!key) continue;
+        path.push(key.value);
+        const firstOffset = seen.get(key.value);
+        if (firstOffset === undefined) seen.set(key.value, key.offset);
+        else found.push({ path: [...path], firstOffset, offset: key.offset });
+        if (value) visit(value);
+        path.pop();
+      }
+    }
+  }
+  visit(root);
+  return found;
+}
+
+export function findDuplicateJsoncKeys(text: string): DuplicateJsoncKey[] {
+  const root = treeOf(text);
+  return root ? duplicates(root) : [];
+}
+
+// Multi-step operations must check every section they rely on before the
+// first edit. A later rejected patch would otherwise leave a partial result.
+export function hasDuplicateInSections(text: string, sections: readonly string[]) {
+  return findDuplicateJsoncKeys(text).some(d => typeof d.path[0] === 'string' && sections.includes(d.path[0]));
+}
+
+// Limit incoming values too, before JSON.stringify and before creating parents.
+function fitsDepth(value: unknown, depth: number): boolean {
+  if (depth > maxDepth) return false;
+  if (!value || typeof value !== 'object') return true;
+  return depth < maxDepth && Object.values(value).every(child => fitsDepth(child, depth + 1));
+}
+
+// A lookup through a duplicate is ambiguous. Replacing its enclosing object
+// would also silently erase one definition. Independent branches stay editable.
+function overlaps(path: JSONPath, duplicate: JSONPath) {
+  for (let i = 0; i < Math.min(path.length, duplicate.length); i++) {
+    if (path[i] !== duplicate[i]) return false;
+  }
+  return true;
 }
 
 /** Patch the smallest existing container, preserving all sibling source slices. */
 export function patchJsonc(text: string, path: JSONPath, value: unknown): string {
   const root = treeOf(text);
+  if (root === null || !fitsDepth(value, path.length) || (root && duplicates(root).some(d => overlaps(path, d.path)))) return text;
   if (!root || !path.length) {
     if (value === undefined) return text;
     return applyEdits(text, modify(text, path, value, { formattingOptions: {
@@ -187,12 +291,13 @@ export function patchJsonc(text: string, path: JSONPath, value: unknown): string
 
 function arrayAt(text: string, path: JSONPath) {
   const root = treeOf(text);
+  if (root && duplicates(root).some(d => overlaps(path, d.path))) return;
   const node = root && findNodeAtLocation(root, path);
   return node?.type === 'array' ? node : undefined;
 }
 
 export function insertJsoncArrayItems(text: string, path: JSONPath, index: number, values: readonly unknown[]): string {
-  if (!values.length) return text;
+  if (!values.length || !fitsDepth(values, path.length)) return text;
   const parent = arrayAt(text, path);
   if (!parent) return patchJsonc(text, path, values);
   const list = parent.children ?? [];
@@ -223,5 +328,7 @@ export function moveJsoncArrayItem(text: string, arrayPath: JSONPath, fromIdx: n
 }
 
 export function patchJsoncMany(text: string, patches: Array<{ path: JSONPath; value: unknown }>): string {
+  const conflicts = findDuplicateJsoncKeys(text);
+  if (patches.some(p => !fitsDepth(p.value, p.path.length) || conflicts.some(d => overlaps(p.path, d.path)))) return text;
   return patches.reduce((next, p) => patchJsonc(next, p.path, p.value), text);
 }
