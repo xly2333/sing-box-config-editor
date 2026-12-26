@@ -5,7 +5,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"time"
 )
 
@@ -64,7 +63,7 @@ func controlWinSvc(wd, br, act, cfgFile string) serviceResult {
 	if act != "start" && act != "restart" && act != "recover" && act != "stop" {
 		return serviceResult{Message: "不支持的服务操作"}
 	}
-	targetRel := firstNonEmpty(strings.TrimSpace(cfgFile), "config.json")
+	targetRel := firstNonEmpty(cfgFile, "config.json")
 	targetFull, err := resolveSafeFilePath(wd, targetRel)
 	if err != nil {
 		return serviceResult{Message: err.Error()}

@@ -51,14 +51,17 @@ func cleanJSONC(src []byte) ([]byte, error) {
 		return nil, errors.New("无效 UTF-8")
 	}
 	b := bytes.Clone(bytes.TrimPrefix(src, []byte("\uFEFF")))
-	quoted, comma := false, -1
+	quoteStart, comma := -1, -1
 	for i := 0; i < len(b); i++ {
 		c := b[i]
-		if quoted {
+		if quoteStart >= 0 {
 			if c == '\\' {
 				i++
 			} else if c == '"' {
-				quoted = false
+				if !validSurrogates(b[quoteStart:i]) {
+					return nil, errInvalidUnicode
+				}
+				quoteStart = -1
 			}
 			continue
 		}
@@ -87,7 +90,7 @@ func cleanJSONC(src []byte) ([]byte, error) {
 		case ' ', '\t', '\n', '\r':
 			continue
 		case '"':
-			quoted = true
+			quoteStart = i + 1
 		case ',':
 			// A trailing comma may only follow a value.
 			j := i - 1
@@ -105,7 +108,7 @@ func cleanJSONC(src []byte) ([]byte, error) {
 		}
 		comma = -1
 	}
-	if !validSurrogates(b) {
+	if quoteStart >= 0 && !validSurrogates(b[quoteStart:]) {
 		return nil, errInvalidUnicode
 	}
 	return b, nil

@@ -53,8 +53,9 @@ func checkPathComponents(path string) error {
 }
 
 func resolveSafePath(workDir, rel string) (string, error) {
-	rel = strings.ReplaceAll(strings.TrimSpace(rel), `\`, "/")
-	if rel == "" || strings.HasPrefix(rel, "/") || strings.ContainsAny(rel, ":\x00") ||
+	// A listed file's leading spaces are part of its identity.
+	rel = strings.ReplaceAll(rel, `\`, "/")
+	if strings.TrimSpace(rel) == "" || strings.HasPrefix(rel, "/") || strings.ContainsAny(rel, ":\x00") ||
 		filepath.VolumeName(rel) != "" || filepath.IsAbs(rel) || !filepath.IsLocal(filepath.FromSlash(rel)) {
 		return "", errUnsafePath
 	}
@@ -68,6 +69,19 @@ func resolveSafePath(workDir, rel string) (string, error) {
 	root, err := filepath.Abs(workDir)
 	if err != nil {
 		return "", err
+	}
+	// Join cleans "dir/.." before any Lstat. Check the discarded prefix too,
+	// retaining compatibility with local paths such as "source/../config.json".
+	if strings.Contains(rel, "..") {
+		prefix := root
+		for _, part := range strings.Split(rel, "/") {
+			if part == ".." {
+				if err := checkPathComponents(prefix); err != nil {
+					return "", err
+				}
+			}
+			prefix = filepath.Join(prefix, part)
+		}
 	}
 	full := filepath.Join(root, filepath.FromSlash(rel))
 	if local, err := filepath.Rel(root, full); err != nil || !filepath.IsLocal(local) {

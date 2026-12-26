@@ -76,7 +76,7 @@ func (a *appState) handleLogs(w http.ResponseWriter, r *http.Request, wd string)
 		}
 		tail = n
 	}
-	reqRel := strings.TrimSpace(r.URL.Query().Get("rel"))
+	reqRel := r.URL.Query().Get("rel")
 	avail, pathMap := []string{}, map[string]string{}
 	addCand := func(label string) {
 		if _, exists := pathMap[label]; exists {

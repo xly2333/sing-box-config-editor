@@ -67,6 +67,8 @@ func TestRejectLinkedParentsAndJunctions(t *testing.T) {
 				linkFixture(t, outside, link)
 			}
 			const rel = "log/nested/outside_dir_probe.log"
+			expect(t, request(a, "/api/fs/list?rel=log/..", nil), 400)
+			expect(t, request(a, "/api/fs/write", fields{"rel": "log/../probe.txt", "content": "unexpected"}), 400)
 			expect(t, request(a, "/api/fs/read?rel="+rel, nil), 400)
 			expect(t, request(a, "/api/fs/list?rel=log/nested", nil), 400)
 			expect(t, request(a, "/api/fs/write", fields{"rel": rel, "content": "after"}), 400)
@@ -163,5 +165,41 @@ func TestSubscriptionRechecksParentLinks(t *testing.T) {
 	}
 	if err := atomicWritePreservingMeta(path, []byte("new")); err == nil {
 		t.Fatal("storage bypassed link guard")
+	}
+}
+
+func TestListedNamesStayDistinct(t *testing.T) {
+	wd := t.TempDir()
+	a := &appState{workDir: wd}
+	for _, prefix := range []string{"", ".editor-profiles/"} {
+		fixture(t, wd, prefix+"demo.json", `{"id":1}`)
+		fixture(t, wd, prefix+" demo.json", `{"id":2}`)
+	}
+	if v := scopedResult(t, a, "/api/fs/read?rel=%20demo.json", nil, 200); v["content"] != `{"id":2}` {
+		t.Fatal("read a different file with a trimmed name")
+	}
+	scopedResult(t, a, "/api/fs/write", fields{"rel": " demo.json", "content": "{}"}, 200)
+	if contents(t, filepath.Join(wd, "demo.json")) != `{"id":1}` {
+		t.Fatal("overwrote a different file")
+	}
+	t.Setenv("PATH", wd)
+	scopedResult(t, a, "/api/profiles/save", fields{"name": " demo", "content": `{"id":3}`}, 200)
+	scopedResult(t, a, "/api/profiles/activate", fields{"name": " demo", "targetConfig": " demo.json", "forceSkipCheck": true}, 200)
+	if contents(t, filepath.Join(wd, " demo.json")) != `{"id":3}` || contents(t, filepath.Join(wd, "demo.json")) != `{"id":1}` {
+		t.Fatal("activation changed the wrong configuration")
+	}
+	scopedResult(t, a, "/api/profiles/delete", fields{"name": " demo"}, 200)
+	dir := filepath.Join(wd, ".editor-profiles")
+	if _, err := os.Stat(filepath.Join(dir, " demo.json")); !os.IsNotExist(err) || contents(t, filepath.Join(dir, "demo.json")) != `{"id":1}` {
+		t.Fatal("deleted a different profile")
+	}
+	folder := filepath.Join(dir, "folder.json")
+	if err := os.Mkdir(folder, 0700); err != nil {
+		t.Fatal(err)
+	}
+	scopedResult(t, a, "/api/profiles/rename", fields{"from": "folder", "to": "moved"}, 400)
+	scopedResult(t, a, "/api/profiles/delete", fields{"name": "folder"}, 400)
+	if info, err := os.Stat(folder); err != nil || !info.IsDir() {
+		t.Fatal("directory modified as a profile")
 	}
 }

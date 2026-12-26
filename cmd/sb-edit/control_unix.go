@@ -16,7 +16,7 @@ func controlUnixSvc(wd, explicitRoot, act, config string) serviceResult {
 	if !start && act != "stop" && act != "recover" {
 		return serviceResult{Message: "不支持的操作: " + act}
 	}
-	rel := firstNonEmpty(strings.TrimSpace(config), "config.json")
+	rel := firstNonEmpty(config, "config.json")
 	full, err := resolveSafeFilePath(wd, rel)
 	if err != nil {
 		return serviceResult{Message: err.Error()}

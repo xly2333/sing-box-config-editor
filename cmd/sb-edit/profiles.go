@@ -8,14 +8,13 @@ import (
 )
 
 func cleanProfileName(s string) string {
-	s = strings.TrimSpace(s)
 	if !validLeaf(s) {
 		return ""
 	}
 	if strings.HasSuffix(strings.ToLower(s), ".json") {
 		s = s[:len(s)-5]
 	}
-	return profileID(strings.TrimSpace(s))
+	return profileID(s)
 }
 
 // A listed name is an exact ID. Only a newly supplied filename loses a suffix.
@@ -122,9 +121,9 @@ func (a *appState) handleProfiles(w http.ResponseWriter, r *http.Request, wd str
 			sendJSON(w, 400, map[string]any{"ok": false, "error": "方案名称无效"})
 			return
 		}
-		path, err := profilePath(nm)
+		path, err := safeRegularFile(pdir, nm+".json")
 		if err != nil {
-			apiError(w, 400, err)
+			fileError(w, err)
 			return
 		}
 		b, err := readLimited(path)
@@ -132,10 +131,7 @@ func (a *appState) handleProfiles(w http.ResponseWriter, r *http.Request, wd str
 			fileError(w, err)
 			return
 		}
-		targetRel := strings.TrimSpace(body.TargetConfig)
-		if targetRel == "" {
-			targetRel = "config.json"
-		}
+		targetRel := firstNonEmpty(body.TargetConfig, "config.json")
 		cfgPath, err := resolveSafeFilePath(wd, targetRel)
 		if err != nil {
 			apiError(w, 400, err)
@@ -174,9 +170,9 @@ func (a *appState) handleProfiles(w http.ResponseWriter, r *http.Request, wd str
 			sendJSON(w, 400, map[string]any{"error": "方案名称不能为空"})
 			return
 		}
-		path, err := profilePath(nm)
+		path, err := safeRegularFile(pdir, nm+".json")
 		if err != nil {
-			apiError(w, 400, err)
+			fileError(w, err)
 			return
 		}
 		if err := os.Remove(path); err != nil {
@@ -196,18 +192,14 @@ func (a *appState) handleProfiles(w http.ResponseWriter, r *http.Request, wd str
 			sendJSON(w, 400, map[string]any{"error": "名称不能为空"})
 			return
 		}
-		srcPath, err := profilePath(f)
+		srcPath, err := safeRegularFile(pdir, f+".json")
 		if err != nil {
-			apiError(w, 400, err)
+			fileError(w, err)
 			return
 		}
 		dstPath, err := profilePath(t)
 		if err != nil {
 			apiError(w, 400, err)
-			return
-		}
-		if _, err := os.Lstat(srcPath); err != nil {
-			fileError(w, err)
 			return
 		}
 		if f != t {

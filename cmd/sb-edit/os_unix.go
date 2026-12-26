@@ -14,6 +14,10 @@ import (
 
 func isReparsePoint(os.FileInfo) bool { return false }
 
+func publishNewFile(tmp, target string) error {
+	return os.Link(tmp, target)
+}
+
 func hideWindow(cmd *exec.Cmd) {}
 
 func openBrowser(url string) error { return nil }

@@ -110,7 +110,7 @@ func atomicWrite(target string, data []byte, createOnly bool) error {
 	}
 	if createOnly {
 		// Publish the fully synced file without replacing a concurrent creator.
-		return os.Link(tmp, target)
+		return publishNewFile(tmp, target)
 	}
 	for i := 0; i < 3; i++ {
 		if err = os.Rename(tmp, target); err == nil {

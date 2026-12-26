@@ -174,10 +174,7 @@ func runSingBoxCheck(workDir, explicitBoxRoot, content string) checkResult {
 }
 
 func checkDiskConfigBeforeStart(workDir, explicitBoxRoot, configFile string) *checkResult {
-	rel := strings.TrimSpace(configFile)
-	if rel == "" {
-		rel = "config.json"
-	}
+	rel := firstNonEmpty(configFile, "config.json")
 	cfgPath, err := resolveSafeFilePath(workDir, rel)
 	if err != nil {
 		return &checkResult{OK: false, Output: err.Error()}

@@ -19,6 +19,12 @@ func isReparsePoint(info os.FileInfo) bool {
 	return ok && data.FileAttributes&syscall.FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
+// syscall.Rename uses MoveFileW without replace-existing semantics, including
+// on removable volumes that cannot create hard links.
+func publishNewFile(tmp, target string) error {
+	return syscall.Rename(tmp, target)
+}
+
 func hideWindow(cmd *exec.Cmd) {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}

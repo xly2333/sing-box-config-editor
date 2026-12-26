@@ -116,6 +116,15 @@ func TestProfileCreateOnlyAtomic(t *testing.T) {
 	}
 }
 
+func TestPublishDoesNotReplaceConcurrentCreator(t *testing.T) {
+	dir := t.TempDir()
+	tmp := fixture(t, dir, "pending.tmp", "new")
+	target := fixture(t, dir, "published.json", "first")
+	if err := publishNewFile(tmp, target); !os.IsExist(err) || contents(t, target) != "first" {
+		t.Fatal("exclusive publish did not preserve the first file")
+	}
+}
+
 func TestStrictUnicodeHTTP(t *testing.T) {
 	wd := t.TempDir()
 	a := &appState{workDir: wd}
@@ -141,6 +150,7 @@ func TestStrictUnicodeHTTP(t *testing.T) {
 	}
 	scopedResult(t, a, "/api/profiles/save", fields{"name": "demo", "content": `{"text":"\ud800"}`}, 400)
 	scopedResult(t, a, "/api/fs/write", fields{"rel": "config.json", "content": `{"text":"\udfff"}`}, 400)
+	scopedResult(t, a, "/api/fs/write", fields{"rel": "config.json", "content": `{"text":"\udfff"} /* unfinished`}, 400)
 	const draft = `/* \udfff */ {"text":"\\uD800","pair":"\ud83d\ude00"}`
 	scopedResult(t, a, "/api/fs/write", fields{"rel": "config.json", "content": draft}, 200)
 	if contents(t, filepath.Join(wd, "config.json")) != draft {

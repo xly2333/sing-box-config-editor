@@ -113,7 +113,7 @@ func (a *appState) handleSubFetch(w http.ResponseWriter, r *http.Request, wd str
 			return
 		}
 	}
-	rel := strings.TrimSpace(body.SavePath)
+	rel := firstNonEmpty(body.SavePath)
 	if rel == "" && body.Tag != "" {
 		rel = "source/" + filepath.Base(body.Tag) + ".json"
 	}
