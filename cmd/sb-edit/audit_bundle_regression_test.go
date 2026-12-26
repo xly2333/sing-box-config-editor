@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -13,14 +14,49 @@ func bundleShell(t *testing.T) string {
 	if sh := os.Getenv("SBEDIT_TEST_SH"); sh != "" {
 		return sh
 	}
-	sh, err := exec.LookPath("sh")
-	if err != nil {
-		t.Skip("POSIX shell unavailable")
+	candidates := make([]string, 0, 8)
+	if runtime.GOOS == "windows" {
+		// w64devkit often wins PATH lookup but lacks the coreutils used by the
+		// bundle tests. Prefer a complete Git for Windows POSIX toolchain.
+		if git, err := exec.LookPath("git.exe"); err == nil {
+			root := filepath.Dir(filepath.Dir(git))
+			candidates = append(candidates, filepath.Join(root, "usr", "bin", "sh.exe"))
+		}
+		for _, root := range []string{`D:\AI\runtimes\git`, `C:\Program Files\Git`, `C:\Program Files (x86)\Git`} {
+			candidates = append(candidates, filepath.Join(root, "usr", "bin", "sh.exe"))
+		}
 	}
-	if runtime.GOOS == "windows" && exec.Command(sh, "-c", "test -n \"$BASH_VERSION\"").Run() != nil {
-		t.Skip("set SBEDIT_TEST_SH to the Git Bash sh executable")
+	if sh, err := exec.LookPath("sh"); err == nil {
+		candidates = append(candidates, sh)
 	}
-	return sh
+	seen := map[string]bool{}
+	for _, sh := range candidates {
+		if sh == "" || seen[strings.ToLower(sh)] {
+			continue
+		}
+		seen[strings.ToLower(sh)] = true
+		if _, err := os.Stat(sh); err != nil {
+			continue
+		}
+		if runtime.GOOS != "windows" {
+			return sh
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(sh), "mkdir.exe")); err != nil {
+			continue
+		}
+		probe := exec.Command(sh, "-c", `set -e
+PATH=/usr/bin:/bin
+export PATH
+for tool in mkdir sed cp cat chmod rm sh; do command -v "$tool" >/dev/null; done
+mkdir mkdir-check`)
+		probe.Dir = t.TempDir()
+		if probe.Run() == nil {
+			t.Logf("POSIX shell: %s", sh)
+			return sh
+		}
+	}
+	t.Skip("POSIX shell with mkdir unavailable, set SBEDIT_TEST_SH to a complete Git Bash sh.exe")
+	return ""
 }
 
 func TestAuditBundle(t *testing.T) {

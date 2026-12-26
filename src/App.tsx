@@ -3,6 +3,8 @@ import { useWorkspaceController } from './hooks/useWorkspaceController';
 import { AppHeader, type AccentId } from './components/AppHeader';
 import { AppNav, type TabId } from './components/AppNav';
 import { OverviewTab } from './components/OverviewTab';
+import { allProviders, providerConflict, relativeFile } from './components/providerPaths';
+import { toProviderNodes, workspaceProviderWriter } from './components/providerLocal';
 
 const RulesTab = lazy(() => import('./components/RulesTab').then((m) => ({ default: m.RulesTab })));
 const ProvidersTab = lazy(() => import('./components/ProvidersTab').then((m) => ({ default: m.ProvidersTab })));
@@ -42,11 +44,24 @@ export const App: React.FC = () => {
   const {
     bridge, env, activeBox4, activeConfigFile, configFiles, loading, saving, checking, isDirty,
     rawConfig, savedConfig, analysis, undoCount, redoCount, handleUndo, handleRedo, updateConfig,
-    toast, notify, localRuleSets, providerFiles, handleSaveLocalRuleSet, handleProviderFetched,
+    toast, notify, localRuleSets, localRuleSetMeta, providerFiles, companionsLoading,
+    workspaceEpoch, expectedWorkDir, handleSaveLocalRuleSet, handleProviderFetched,
     handleSaveAsNewConfig, handleSwitchConfigFile, handleUniversalImport, handleRunCheck,
     handleSaveConfig, handleQuickFix, refreshEnvStatus, checkResult, backups, handleRestoreBackup
   } = workspace;
   const errCount = analysis.issues.filter(i => i.severity === 'error').length;
+  const providerWriter = workspaceProviderWriter(workspace);
+  const saveLocalProvider: typeof providerWriter = async (tag, nodes, relPath, meta) => {
+    if (relPath !== undefined) return providerWriter(tag, nodes, relPath, meta);
+    // Older callers pass a relative path and raw outbounds. Resolve the same
+    // local file and snapshot before routing them through the checked writer.
+    if (companionsLoading || meta !== undefined || providerFiles[tag] || !tag.includes('/')) return false;
+    const local = allProviders(analysis).filter(p => p?.type === 'local');
+    const match = local.find(p => relativeFile(p.path) === tag);
+    if (!match || local.some(p => !relativeFile(p.path)) ||
+      providerConflict(analysis, configFiles, match.tag, tag, match)) return false;
+    return providerWriter(match.tag, toProviderNodes(nodes), tag, providerFiles[match.tag]?.meta);
+  };
 
   useEffect(() => {
     const clear = () => { dragDepthRef.current = 0; setDraggingFile(false); };
@@ -122,20 +137,27 @@ export const App: React.FC = () => {
                     onQuickFix={(f) => void handleQuickFix(f)} onNavigateTab={setTab} onNotify={notify}
                   />
                 )}
-                {/* W2-B/C 合并后透传 workspace.localRuleSetMeta、companionsLoading、workspaceEpoch、
-                    expectedWorkDir、configFiles，并用 handleSaveLocalProvider 替换旧路径适配。 */}
                 {tab === 'rules' && (
-                  <RulesTab rawConfig={rawConfig} analysis={analysis} localRuleSets={localRuleSets} onSaveLocalRuleSet={handleSaveLocalRuleSet} onUpdateConfig={updateConfig} onNotify={notify} />
+                  <RulesTab
+                    rawConfig={rawConfig} analysis={analysis} localRuleSets={localRuleSets}
+                    localRuleSetMeta={localRuleSetMeta} companionsLoading={companionsLoading}
+                    workspaceEpoch={workspaceEpoch} onSaveLocalRuleSet={handleSaveLocalRuleSet}
+                    onUpdateConfig={updateConfig} onNotify={notify}
+                  />
                 )}
                 {tab === 'providers' && (
                   <ProvidersTab
                     bridge={bridge} rawConfig={rawConfig} analysis={analysis} providerFiles={providerFiles}
-                    onProviderFetched={handleProviderFetched}
-                    onUpdateConfig={updateConfig} onSaveLocalProvider={workspace.saveProviderByPath} onNotify={notify}
+                    companionsLoading={companionsLoading} workspaceEpoch={workspaceEpoch}
+                    expectedWorkDir={expectedWorkDir} configFiles={configFiles}
+                    activeConfigFile={activeConfigFile} onProviderFetched={handleProviderFetched}
+                    onUpdateConfig={updateConfig} onSaveLocalProvider={saveLocalProvider} onNotify={notify}
                   />
                 )}
                 {tab === 'features' && (
-                  <FeaturesTab bridge={bridge} rawConfig={rawConfig} env={env} activeBox4={activeBox4} analysis={analysis} onRefreshEnv={refreshEnvStatus} onUpdateConfig={updateConfig} onNotify={notify} />
+                  <FeaturesTab bridge={bridge} rawConfig={rawConfig} env={env} activeBox4={activeBox4} analysis={analysis}
+                    expectedWorkDir={expectedWorkDir} workspaceEpoch={workspaceEpoch}
+                    onRefreshEnv={refreshEnvStatus} onUpdateConfig={updateConfig} onNotify={notify} />
                 )}
                 {tab === 'code' && (
                   <CodeTab

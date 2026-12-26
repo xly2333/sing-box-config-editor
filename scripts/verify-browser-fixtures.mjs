@@ -1,134 +1,7 @@
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { measureDeslop, runDeslopSelfTest } from './verify-browser-deslop.mjs';
+import { measureBothThemes, runDeslopSelfTest, settleColors } from './verify-browser-deslop.mjs';
 
-export const SAMPLE_CONFIG = `{
-  "log": { "level": "error", "timestamp": true },
-  "experimental": {
-    "urltest_unified_delay": true, // 【1.15 新特性】统一测速延迟
-    "cache_file": { "enabled": true, "path": "cache.db", "store_fakeip": true, "store_dns": true },
-    "clash_api": { "default_mode": "Rule", "external_controller": "0.0.0.0:9090", "external_ui": "zashboard" }
-  },
-  "services": [{ "type": "api", "listen": "::", "listen_port": 9999, "dashboard": true }],
-  "dns": {
-    "strategy": "prefer_ipv4", // 【开启 IPv6】
-    "servers": [
-      { "type": "quic", "tag": "alidns-quic", "server": "223.5.5.5" },
-      { "type": "https", "tag": "dnspub-doh", "server": "doh.pub" },
-      { "type": "https", "tag": "cf-dot", "detour": "📦 sing-box", "server": "1.1.1.1" },
-      { "type": "fakeip", "tag": "fakeip", "inet4_range": "198.18.0.0/15", "inet6_range": "fc00::/18" }
-    ],
-    "rules": [
-      { "rule_set": ["geosite-category-ads-all"], "action": "reject" },
-      { "rule_set": ["direct"], "server": "alidns-quic" }, // 【保留DNS内行注释】
-      { "rule_set": "cn", "server": "dnspub-doh" },
-      { "query_type": ["AAAA"], "action": "predefined", "rcode": "NOERROR" },
-      { "server": "fakeip" }
-    ],
-    "final": "cf-dot",
-    "optimistic": { "enabled": true, "timeout": "1h0m0s" }
-  },
-  "http_clients": [
-    { "tag": "default", "version": 2, "detour": "direct" },
-    { "tag": "proxy", "version": 2, "detour": "📦 sing-box" },
-    { "tag": "provider-dl", "version": 2, "detour": "direct" }
-  ],
-  "inbounds": [
-    {
-      "type": "ebpf",
-      "tag": "ebpf-in",
-      "local": {
-        "enabled": true,
-        "bypass_exclude": ["100.64.0.0/10", "fd7a:115c:a1e0::/48"]
-      }
-    },
-    {
-      "type": "mixed",
-      "tag": "mixed-in",
-      "listen": "127.0.0.1",
-      "listen_port": 7080
-    }
-  ],
-  "outbounds": [
-    { "type": "selector", "tag": "📦 sing-box", "outbounds": ["Global-Auto", "HongKong-Auto", "🇸🇬 新加坡内联 01"], "providers": ["R", "R2"] },
-    { "type": "selector", "tag": "FINAL", "outbounds": ["📦 sing-box", "direct"] },
-    { "type": "direct", "tag": "direct" },
-    { "type": "urltest", "tag": "Global-Auto", "providers": ["R"], "interval": "10m", "tolerance": 50 },
-    { "type": "urltest", "tag": "HongKong-Auto", "providers": ["R"], "include": "(?i)香港|HK|Hong Kong", "interval": "10m", "tolerance": 50 },
-    { "type": "vless", "tag": "🇸🇬 新加坡内联 01", "server": "sg.example.com", "server_port": 443, "uuid": "11111111-1111-1111-1111-111111111111" },
-    { "type": "hysteria2", "tag": "🇯🇵 日本内联 02", "server": "jp.example.com", "server_port": 8443, "password": "demo" }
-  ],
-  "providers": [
-    { "type": "local", "tag": "R2", "path": "./source/R2.json" },
-    { "type": "remote", "tag": "R", "url": "https://example.com/sub", "path": "./source/R.json", "http_client": "provider-dl" }
-  ],
-  "route": {
-    "default_http_client": "default",
-    "rules": [
-      { "action": "sniff" }, // 【保留路由内行注释】
-      { "ip_version": 6, "action": "reject" },
-      { "rule_set": ["proxy", "gfw", "domain-ai"], "outbound": "📦 sing-box" },
-      { "ip_cidr": ["198.18.0.0/15", "fc00::/18"], "outbound": "📦 sing-box" },
-      { "rule_set": ["geosite-category-ads-all"], "action": "reject" },
-      { "rule_set": ["direct"], "outbound": "direct" },
-      { "rule_set": ["private", "cn", "cnip"], "outbound": "direct" },
-      { "outbound": "📦 sing-box" }
-    ],
-    "rule_set": [
-      { "type": "remote", "tag": ["private", "cn", "cnip"], "url": "https://cdn.jsdelivr.net/gh/DustinWin/ruleset_geodata@sing-box-ruleset/{tag}.srs", "http_client": "default" },
-      { "type": "remote", "tag": "geosite-category-ads-all", "url": "https://cdn.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set/geosite-category-ads-all.srs", "http_client": "default" },
-      { "type": "remote", "tag": "gfw", "url": "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geosite/gfw.srs", "http_client": "default" },
-      { "type": "remote", "tag": "domain-ai", "url": "https://gh-proxy.com/https://raw.githubusercontent.com/Yuu518/sing-box-rules/rule_set/rule_set_site/category-ai-!cn.srs", "http_client": "default" },
-      { "type": "local", "tag": ["block", "direct", "proxy"], "format": "source", "path": "./source/{tag}.json" }
-    ],
-    "final": "FINAL",
-    "find_process": false
-  }
-}
-`;
-
-export const SAMPLE_R = `# upload=1073741824; download=5368709120; total=107374182400; expire=1893456000;
-{"outbounds":[{"type":"vless","tag":"🇭🇰 香港 HK 01","server":"hk.example.com","server_port":443},{"type":"anytls","tag":"🇯🇵 日本 JP 01","server":"jp.example.com","server_port":8443}]}
-`;
-
-export const SAMPLE_R2 = `{"outbounds":[{"type":"hysteria2","tag":"🇺🇸 美国 US 01","server":"us.example.com","server_port":443}]}
-`;
-
-export function createSandbox() {
-  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sbedit-e2e-work-'));
-  const boxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sbedit-e2e-box-'));
-  fs.writeFileSync(path.join(workDir, 'config.json'), SAMPLE_CONFIG, 'utf8');
-  fs.writeFileSync(path.join(workDir, 'config.alt.json'), SAMPLE_CONFIG.replace('"level": "error"', '"level": "info"'), 'utf8');
-  fs.mkdirSync(path.join(workDir, 'source'), { recursive: true });
-  fs.writeFileSync(path.join(workDir, 'source', 'direct.json'), JSON.stringify({ version: 2, rules: [{ domain_suffix: ['qq.com', 'weixin.qq.com.cn'] }] }, null, 2) + '\n', 'utf8');
-  fs.writeFileSync(path.join(workDir, 'source', 'proxy.json'), JSON.stringify({ version: 2, rules: [{ domain_suffix: ['openai.com', 'claude.ai'] }] }, null, 2) + '\n', 'utf8');
-  fs.writeFileSync(path.join(workDir, 'source', 'block.json'), JSON.stringify({ version: 2, rules: [{ domain_suffix: ['doubleclick.net'] }] }, null, 2) + '\n', 'utf8');
-  fs.writeFileSync(path.join(workDir, 'source', 'R.json'), SAMPLE_R, 'utf8');
-  fs.writeFileSync(path.join(workDir, 'source', 'R2.json'), SAMPLE_R2, 'utf8');
-  fs.mkdirSync(path.join(workDir, 'log'), { recursive: true });
-  fs.writeFileSync(path.join(workDir, 'log', 'sing_e2e.log'), 'INFO[0000] sing-box started\nWARN[0001] sample log line for filter test\nERROR[0002] mock 429 rate-limit test\n', 'utf8');
-
-  fs.mkdirSync(path.join(boxDir, 'scripts'), { recursive: true });
-  fs.writeFileSync(
-    path.join(boxDir, 'scripts', 'tproxy.conf'),
-    'PROXY_MODE=0\nPROXY_IPV6=1\nBLOCK_QUIC=false\nPERFORMANCE_MODE=false\nAPP_PROXY_ENABLE=false\nAPP_PROXY_MODE="blacklist"\nBYPASS_IPv4_LIST="0.0.0.0/8 100.64.0.0/10"\n',
-    'utf8'
-  );
-  return { workDir, boxDir };
-}
-
-export async function waitForServer(url, timeoutMs = 8000) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    try {
-      const r = await fetch(url);
-      if (r.ok) return;
-    } catch { /* retry */ }
-    await new Promise((r) => setTimeout(r, 150));
-  }
-  throw new Error(`Timed out waiting for server at ${url}`);
-}
+export { SAMPLE_CONFIG, SAMPLE_R, SAMPLE_R2 } from './verify-browser-sandbox.mjs';
 
 export async function measureVisibleLayout(page, label, extraSelectors = []) {
   const result = await page.evaluate((extras) => {
@@ -353,13 +226,14 @@ export async function runMeasurementSelfTest(page) {
     document.body.appendChild(host);
   });
 
-  const faulted = await measureVisibleLayout(page, 'self-test-injected');
+  let faulted;
+  try {
+    faulted = await measureVisibleLayout(page, 'self-test-injected');
+  } finally {
+    await page.evaluate(() => document.getElementById('__measure_self_test__')?.remove());
+  }
   const kinds = new Set(faulted.violations.map((v) => v.kind));
   const okAll3 = kinds.has('text-overflow') && kinds.has('sibling-overlap') && kinds.has('container-escape');
-
-  await page.evaluate(() => {
-    document.getElementById('__measure_self_test__')?.remove();
-  });
 
   if (!okAll3) {
     throw new Error(`Layout measurement self-test FAILED to detect all 3 faults! Detected: ${Array.from(kinds).join(', ')}`);
@@ -369,7 +243,7 @@ export async function runMeasurementSelfTest(page) {
 }
 
 export function attachPageMonitors(page, state) {
-  page.on('console', (msg) => { if (msg.type() === 'error') state.consoleErrors.push(msg.text()); });
+  page.on('console', (msg) => { if (msg.type() === 'error') state.consoleErrors.push({ text: msg.text(), url: msg.location().url }); });
   page.on('pageerror', (err) => state.pageErrors.push(String(err)));
   page.on('dialog', async (dlg) => {
     state.nativeDialogs.push(`${dlg.type()}: ${dlg.message()}`);
@@ -377,20 +251,21 @@ export function attachPageMonitors(page, state) {
   });
   page.on('response', (res) => {
     if (res.status() >= 400 && !res.url().includes('favicon.ico')) {
-      state.badResponses.push(`${res.status()} ${res.url()}`);
+      state.badResponses.push(res);
     }
   });
 }
 
 export async function snapAndMeasure(page, shotDir, filename, label, state) {
   await page.evaluate(() => window.scrollTo(0, 0));
-  await page.waitForTimeout(240);
+  await settleColors(page);
   await page.screenshot({ path: path.join(shotDir, filename), fullPage: true });
   state.shots.push(filename);
   const m = await measureVisibleLayout(page, label);
-  m.violations.push(...(await measureDeslop(page)));
+  const { violations, minimum, counts } = await measureBothThemes(page);
+  m.violations.push(...violations);
   if (m.violations.length > 0) {
     state.addFinding(`[LAYOUT:${label}] ${m.violations.length} violation(s): ${JSON.stringify(m.violations.slice(0, 4))}`);
   }
-  console.log(`[shot] ${filename} | measured=${m.measuredCount} | layout_violations=${m.violations.length}`);
+  console.log(`[shot] ${filename} | measured=${m.measuredCount} | dark/light min=${minimum.toFixed(2)}:1 primary=${counts.primary} gutter=${counts.gutter} card=${counts.card} | layout_violations=${m.violations.length}`);
 }

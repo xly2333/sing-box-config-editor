@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown, ChevronUp, Download, FileCode2, GitCompare, History,
   RefreshCw, RotateCcw, ShieldCheck, Upload
@@ -53,6 +53,7 @@ export const CodeTab: React.FC<Props> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
   const gutterRef = useRef<HTMLDivElement | null>(null);
+  const pendingSelection = useRef<[number, number] | null>(null);
 
   const text = useMemo(() => normalizeUtf8Lf(rawConfig), [rawConfig]);
   const jumpLine = parseLine(jumpLineInput);
@@ -77,20 +78,28 @@ export const CodeTab: React.FC<Props> = ({
     return out;
   }, [text, searchQuery]);
 
-  const focusOffsetRange = (startOffset: number, endOffset: number) => {
-    const lineNum = text.slice(0, startOffset).split('\n').length;
+  const selectRange = (start: number, end: number) => {
+    const el = editorRef.current;
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(start, end);
+    const lineNum = text.slice(0, start).split('\n').length;
+    el.scrollTop = Math.max(0, (lineNum - 5) * LINE_HEIGHT_PX);
+    if (gutterRef.current) gutterRef.current.scrollTop = el.scrollTop;
+  };
+
+  // Only a jump from the diff view needs to wait for the textarea to mount.
+  useLayoutEffect(() => {
+    if (view !== 'edit' || !pendingSelection.current) return;
+    const range = pendingSelection.current;
+    pendingSelection.current = null;
+    selectRange(...range);
+  }, [view]);
+
+  const focusOffsetRange = (start: number, end: number) => {
+    if (editorRef.current) return selectRange(start, end);
+    pendingSelection.current = [start, end];
     setView('edit');
-    const focus = () => {
-      const el = editorRef.current;
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(startOffset, endOffset);
-      const nextTop = Math.max(0, (lineNum - 5) * LINE_HEIGHT_PX);
-      el.scrollTop = nextTop;
-      if (gutterRef.current) gutterRef.current.scrollTop = nextTop;
-    };
-    if (editorRef.current) focus();
-    else requestAnimationFrame(focus);
   };
 
   const jumpToLine = (targetLine: number) => {

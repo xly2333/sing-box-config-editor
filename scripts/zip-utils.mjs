@@ -27,27 +27,49 @@ export function copyDir(src, dst) {
 
 export function walkFiles(dir, base = '') {
   const out = [];
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+  const entries = fs.readdirSync(dir, { withFileTypes: true });
+  for (const entry of entries) {
     const rel = base ? `${base}/${entry.name}` : entry.name;
     const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...walkFiles(full, rel));
+    if (entry.isDirectory()) {
+      out.push({ rel: `${rel}/`, full, directory: true });
+      out.push(...walkFiles(full, rel));
+    }
     else out.push({ rel, full });
   }
-  if (!base) out.sort((a, b) => a.rel.localeCompare(b.rel));
   return out;
 }
 
 export function buildZip(files, outZipPath) {
+  if (!Array.isArray(files) || files.length > 0xffff) throw new Error('ZIP32 entry count exceeds 65535');
   const localParts = [];
   const centralParts = [];
   let offset = 0;
+  const names = new Set();
+  let centralSize = 0;
+  const sorted = files.map(f => ({ ...f, rel: f.rel.replace(/\\/g, '/') }))
+    .sort((a, b) => a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0);
 
-  for (const { rel, full } of files) {
-    const data = fs.readFileSync(full);
-    const compressed = zlib.deflateRawSync(data, { level: 9 });
-    const nameBuf = Buffer.from(rel, 'utf8');
+  for (const { rel: cleanRel, full, directory = false } of sorted) {
+    const name = directory ? cleanRel.slice(0, -1) : cleanRel;
+    if (directory !== cleanRel.endsWith('/') || /[:\0]/.test(name) ||
+        name.split('/').some(part => !part || part === '.' || part === '..')) {
+      throw new Error('Invalid ZIP path or directory marker');
+    }
+    const nameBuf = Buffer.from(cleanRel, 'utf8');
+    if (!nameBuf.length || nameBuf.length > 0xffff || names.has(name)) throw new Error('Invalid or duplicate ZIP entry');
+    names.add(name);
+    if (!directory && fs.statSync(full).size > 0xffffffff) throw new Error('ZIP32 file is too large');
+    const data = directory ? Buffer.alloc(0) : fs.readFileSync(full);
+    if (data.length > 0xffffffff) throw new Error(`ZIP32 file is too large: ${cleanRel}`);
+    const compressed = directory ? data : zlib.deflateRawSync(data, { level: 9 });
+    if (compressed.length > 0xffffffff || offset > 0xffffffff) throw new Error(`ZIP32 limit exceeded at ${cleanRel}`);
+    centralSize += 46 + nameBuf.length;
+    if (offset + 30 + nameBuf.length + compressed.length + centralSize + 22 > 0xffffffff) {
+      throw new Error('ZIP32 archive size exceeds 4 GiB');
+    }
     const crc = crc32(data);
-    const method = 8;
+    const method = directory ? 0 : 8;
 
     const localHeader = Buffer.alloc(30);
     localHeader.writeUInt32LE(0x04034b50, 0);
@@ -55,7 +77,7 @@ export function buildZip(files, outZipPath) {
     localHeader.writeUInt16LE(0x0800, 6);
     localHeader.writeUInt16LE(method, 8);
     localHeader.writeUInt16LE(0, 10);
-    localHeader.writeUInt16LE(0x0021, 12); // DOS date 1980-01-01
+    localHeader.writeUInt16LE(0x0021, 12); // deterministic DOS date 1980-01-01
     localHeader.writeUInt32LE(crc, 14);
     localHeader.writeUInt32LE(compressed.length, 18);
     localHeader.writeUInt32LE(data.length, 22);
@@ -75,15 +97,14 @@ export function buildZip(files, outZipPath) {
     central.writeUInt32LE(compressed.length, 20);
     central.writeUInt32LE(data.length, 24);
     central.writeUInt16LE(nameBuf.length, 28);
-    const unixMode = (rel.endsWith('.sh') || path.basename(rel) === 'sb-edit') ? 0o100755 : 0o100644;
-    central.writeUInt32LE((unixMode << 16) >>> 0, 38);
+    const unixMode = directory ? 0o40755 : ((cleanRel.endsWith('.sh') || path.basename(cleanRel) === 'sb-edit') ? 0o100755 : 0o100644);
+    central.writeUInt32LE(((unixMode << 16) | (directory ? 0x10 : 0)) >>> 0, 38);
     central.writeUInt32LE(offset, 42);
 
     centralParts.push(central, nameBuf);
     offset += localHeader.length + nameBuf.length + compressed.length;
   }
 
-  const centralSize = centralParts.reduce((s, b) => s + b.length, 0);
   const eocd = Buffer.alloc(22);
   eocd.writeUInt32LE(0x06054b50, 0);
   eocd.writeUInt16LE(files.length, 8);

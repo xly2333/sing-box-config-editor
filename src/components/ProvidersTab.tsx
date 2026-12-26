@@ -17,6 +17,7 @@ type SubView = 'all' | 'groups' | 'providers' | 'nodes';
 
 interface Props extends ProviderFiles {
   bridge?: PlatformBridge;
+  activeConfigFile?: string;
   rawConfig: string;
   analysis: ConfigAnalysis;
   onUpdateConfig: (updater: string | ((prev: string) => string)) => void;
@@ -29,7 +30,7 @@ export const ProvidersTab: React.FC<Props> = props =>
 const ProviderWorkspace: React.FC<Props> = (props) => {
   const {
     bridge, rawConfig, analysis, providerFiles, onUpdateConfig, onProviderFetched, onSaveLocalProvider,
-    onNotify, configFiles, companionsLoading, workspaceEpoch, expectedWorkDir
+    onNotify, configFiles, companionsLoading, workspaceEpoch, expectedWorkDir, activeConfigFile
   } = props;
   const latest = useRef<Props | null>(props);
   const busy = useRef(false);
@@ -128,7 +129,7 @@ const ProviderWorkspace: React.FC<Props> = (props) => {
     };
     try {
       const request = {
-        url: p.url, savePath, tag: p.tag, expectedWorkDir, workspaceEpoch,
+        url: p.url, savePath, tag: p.tag, expectedWorkDir, workspaceEpoch, configFile: activeConfigFile,
         proxyUrl: resolveEffectiveProxyUrl()
       };
       const r = await bridge.fetchSubscription(request);
@@ -170,7 +171,7 @@ const ProviderWorkspace: React.FC<Props> = (props) => {
         let fmt = '';
         if (bridge?.fetchSubscription) {
           const request = {
-            url: opts.prov.url, expectedWorkDir, workspaceEpoch,
+            url: opts.prov.url, expectedWorkDir, workspaceEpoch, configFile: activeConfigFile,
             savePath: '',
             proxyUrl: resolveEffectiveProxyUrl()
           };
