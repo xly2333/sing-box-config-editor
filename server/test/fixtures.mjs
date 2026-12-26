@@ -26,12 +26,23 @@ export async function listen(t, server) {
     s.on('error', () => {});
     s.on('close', () => sockets.delete(s));
   });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  t.after(() => {
+  const base = Number(process.env.SBEDIT_TEST_PORT_BASE || 0);
+  // A small port pool can immediately reuse an address from the previous test.
+  if (base) server.maxRequestsPerSocket = 1;
+  for (let i = 0; ; i++) {
+    try {
+      server.listen(base ? base + i % 5 : 0, '127.0.0.1');
+      await once(server, 'listening');
+      break;
+    } catch (err) {
+      if (!base || err.code !== 'EADDRINUSE' || i >= 500) throw err;
+      if (i % 5 === 4) await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  }
+  t.after(() => new Promise(resolve => {
     for (const s of sockets) s.destroy();
-    server.close();
-  });
+    server.close(resolve);
+  }));
   return 'http://127.0.0.1:' + server.address().port;
 }
 
@@ -39,9 +50,10 @@ export async function listen(t, server) {
 export async function editor(t) {
   const w = workspace(t);
   const src = fileURLToPath(new URL('../', import.meta.url));
+  fs.copyFileSync(path.join(src, '..', 'package.json'), w.file('package.json'));
   fs.mkdirSync(w.file('server'));
   for (const name of fs.readdirSync(src)) {
-    if (name.endsWith('.mjs') || name === 'recover-nrpt.ps1') fs.copyFileSync(path.join(src, name), w.file('server/' + name));
+    if (name.endsWith('.mjs') || name.endsWith('.ps1')) fs.copyFileSync(path.join(src, name), w.file('server/' + name));
   }
   const argv = process.argv;
   const original = http.Server.prototype.listen;
@@ -56,7 +68,7 @@ export async function editor(t) {
   }
   const base = await listen(t, server);
   async function api(route, body, headers = {}) {
-    const response = await fetch(base + '/api/' + route, body === undefined ? {} : {
+    const response = await fetch(base + '/api/' + route, body === undefined ? { headers } : {
       method: 'POST', headers, body: JSON.stringify(body)
     });
     return { ...(await response.json()), status: response.status };

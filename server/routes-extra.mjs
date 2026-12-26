@@ -3,13 +3,14 @@ import path from 'node:path';
 import {
   atomicWrite, backupDir, backupExisting, cleanProfileName, httpError, isWindows,
   parseConfig, prepareWrite, profilesDir, pruneBackups, readConfigFile, readTailLines,
-  resolveSafeFilePath, writeWithBackup
+  resolveSafeFilePath, resolveSafePath, writeWithBackup
 } from './fs-utils.mjs';
 import {
-  ALLOWED_BOX4_KEYS, CGNAT8_RE, flagValue, formatValidatedBox4Value, modeValue,
+  ALLOWED_BOX4_KEYS, CGNAT8_RE, appProxyMode, flagValue, formatValidatedBox4Value, modeValue,
   locateBox4Cgnat, replaceShellKVLine, resolveBoxRoot, rewriteCgnatInBox4Text
 } from './box4.mjs';
 import { runSingBoxCheck, stopProxy } from './service.mjs';
+import { markWritten } from './write-guard.mjs';
 
 // 列表返回的名称即身份。只在创建新名称时剥掉一次可选扩展名。
 function profileName(input, creating = false) {
@@ -18,7 +19,8 @@ function profileName(input, creating = false) {
   return name;
 }
 
-export async function handleProfilesRoute(req, res, pathname, workDir, boxRoot, body, sendJson) {
+export async function handleProfilesRoute(req, res, pathname, workDir, boxRoot, body, send) {
+  const sendJson = (response, status, data) => send(response, status, { workDir, ...data });
   const pdir = profilesDir(workDir);
   if (pathname === '/api/profiles' && req.method === 'GET') {
     if (!fs.existsSync(pdir)) return sendJson(res, 200, { profiles: [] });
@@ -46,8 +48,15 @@ export async function handleProfilesRoute(req, res, pathname, workDir, boxRoot, 
   const name = profileName(input, save && !existing);
   const fp = resolveSafeFilePath(pdir, name + '.json');
   if (save) {
+    if (body.createOnly !== undefined && typeof body.createOnly !== 'boolean') {
+      throw httpError(400, 'createOnly 必须是布尔值');
+    }
     const content = body.content ?? body.Content;
     parseConfig(content);
+    if (body.createOnly === true) {
+      atomicWrite(fp, content, { createOnly: true });
+      return sendJson(res, 200, { ok: true, name, backupName: null });
+    }
     const backupName = writeWithBackup(workDir, fp, content);
     return sendJson(res, 200, { ok: true, name, backupName });
   }
@@ -71,6 +80,7 @@ export async function handleProfilesRoute(req, res, pathname, workDir, boxRoot, 
       return sendJson(res, 422, { ok: false, rel, error: '该方案未通过 sing-box check', check });
     }
     const backupName = writeWithBackup(workDir, target, content);
+    markWritten(target);
     return sendJson(res, 200, { ok: true, name, content, check, backupName });
   }
   if (rename) {
@@ -88,20 +98,27 @@ export async function handleProfilesRoute(req, res, pathname, workDir, boxRoot, 
 
 async function commitBoxChanges(workDir, changes, cleanup) {
   const prepared = [], committed = [], backups = new Set();
+  let restoreProxy;
   try {
     for (const [file, data] of changes) {
       if (data === file.txt) continue;
       prepared.push({ file, write: prepareWrite(file.fp, data) });
       backups.add(backupExisting(workDir, file.fp, 'box4_' + path.basename(file.fp)));
     }
-    if (cleanup) await cleanup();
+    if (cleanup) restoreProxy = await cleanup();
     for (const { file, write } of prepared) {
       write.commit();
       committed.push(file);
     }
     if (committed.length) pruneBackups(backupDir(workDir), 30, backups);
+    for (const file of committed) markWritten(file.fp);
   } catch (err) {
-    for (const file of committed.reverse()) atomicWrite(file.fp, file.txt);
+    let failed = false;
+    for (const file of committed.reverse()) {
+      try { atomicWrite(file.fp, file.original); } catch { failed = true; }
+    }
+    try { await restoreProxy?.(); } catch { failed = true; }
+    if (failed) throw httpError(502, '写入失败，未能完整恢复 box4 配置或透明代理，请检查服务状态');
     throw err;
   } finally {
     for (const { write } of prepared) write.discard();
@@ -117,21 +134,21 @@ export async function handleBox4Route(req, res, pathname, workDir, explicitBoxRo
     return req.method === 'POST' ? enqueue(dispatch) : dispatch();
   }
   const isPost = pathname !== '/api/box4/extra';
-  if (req.method !== (isPost ? 'POST' : 'GET')) return sendJson(res, 405, { ok: false, error: 'Method not allowed' });
+  if (req.method !== (isPost ? 'POST' : 'GET')) return sendJson(res, 405, { workDir, ok: false, error: 'Method not allowed' });
   const root = resolveBoxRoot(workDir, explicitBoxRoot);
   const loc = locateBox4Cgnat(root);
   if (!loc) {
-    return sendJson(res, 200, isPost ? { ok: false, available: false, error: '未找到 box4 配置' } : { available: false });
+    return sendJson(res, 200, isPost ? { ok: false, available: false, error: '未找到 box4 配置' } : { workDir, available: false });
   }
   const { kv, origins, files } = loc;
   const hasIssue = CGNAT8_RE.test(loc.v4);
   if (!isPost) {
     const ipv6 = flagValue(kv.PROXY_IPV6);
     return sendJson(res, 200, {
-      available: true, tproxyConf: loc.fp, hasTailscaleCgnatIssue: hasIssue, bypassIpv4: loc.v4,
+      workDir, available: true, tproxyConf: loc.fp, hasTailscaleCgnatIssue: hasIssue, bypassIpv4: loc.v4,
       blockQuic: flagValue(kv.BLOCK_QUIC) ?? undefined, perfMode: flagValue(kv.PERFORMANCE_MODE) ?? undefined,
       proxyMode: modeValue(kv.PROXY_MODE) ?? undefined, proxyIpv6: ipv6 === null ? undefined : Number(ipv6),
-      appProxyEnable: flagValue(kv.APP_PROXY_ENABLE) ?? undefined, appProxyMode: kv.APP_PROXY_MODE || 'blacklist',
+      appProxyEnable: flagValue(kv.APP_PROXY_ENABLE) ?? undefined, appProxyMode: appProxyMode(kv),
       bypassAppsList: kv.BYPASS_APPS_LIST || '', proxyAppsList: kv.PROXY_APPS_LIST || ''
     });
   }
@@ -148,7 +165,7 @@ export async function handleBox4Route(req, res, pathname, workDir, explicitBoxRo
     if (!ALLOWED_BOX4_KEYS.has(key)) continue;
     const formatted = formatValidatedBox4Value(key, val);
     const alias = { PROXY_IPV6: 'ipv6', APP_PROXY_MODE: 'proxy_mode' }[key];
-    const field = alias && !origins.has(key) && origins.has(alias) ? alias : key;
+    const field = alias && origins.has(alias) && (key === 'APP_PROXY_MODE' || !origins.has(key)) ? alias : key;
     const file = origins.get(field) || files[0];
     changes.set(file, replaceShellKVLine(changes.get(file) ?? file.txt, field, formatted));
     if (!isWindows() && key === 'PROXY_MODE' && formatted === '3' && modeValue(kv.PROXY_MODE) !== 3) {
@@ -165,32 +182,33 @@ export function handleLogsRoute(url, res, workDir, explicitBoxRoot, sendJson) {
   const reqRel = (url.searchParams.get('rel') || '').trim();
   const available = [];
   const pathMap = new Map();
-  const addCand = (label, absPath) => {
+  const addCand = (label, root = workDir, rel = label) => {
     if (pathMap.has(label)) return;
     try {
+      const absPath = resolveSafeFilePath(root, rel);
       const st = fs.statSync(absPath);
-      if (!st.isDirectory()) { available.push(label); pathMap.set(label, absPath); }
+      if (st.isFile()) { available.push(label); pathMap.set(label, absPath); }
     } catch { /* ignore */ }
   };
-  addCand('sing-box.log', path.join(workDir, 'sing-box.log'));
-  const logDir = path.join(workDir, 'log');
-  if (fs.existsSync(logDir)) {
+  addCand('sing-box.log');
+  try {
+    const logDir = resolveSafePath(workDir, 'log');
     const sub = [];
     for (const f of fs.readdirSync(logDir)) {
       if (!f.endsWith('.log')) continue;
       try {
-        const st = fs.statSync(path.join(logDir, f));
-        if (!st.isDirectory()) sub.push({ f, m: st.mtimeMs });
+        const st = fs.statSync(resolveSafeFilePath(workDir, `log/${f}`));
+        if (st.isFile()) sub.push({ f, m: st.mtimeMs });
       } catch { /* ignore */ }
     }
     sub.sort((a, b) => b.m - a.m);
-    for (const item of sub.slice(0, 8)) addCand(`log/${item.f}`, path.join(logDir, item.f));
-  }
+    for (const item of sub.slice(0, 8)) addCand(`log/${item.f}`);
+  } catch { /* No readable, link-free log directory. */ }
   if (!isWindows()) {
     const br = resolveBoxRoot(workDir, explicitBoxRoot);
     if (br) {
       for (const r of ['run/run.log', 'run/runs.log', 'run/error_sing-box.log', 'run/check.log', 'sbedit/sb-edit.log']) {
-        addCand(`box/${r}`, path.join(br, r));
+        addCand(`box/${r}`, br, r);
       }
     }
   }
@@ -198,10 +216,8 @@ export function handleLogsRoute(url, res, workDir, explicitBoxRoot, sendJson) {
   if (reqRel) {
     if (pathMap.has(reqRel)) chosen = reqRel;
     else {
-      try {
-        const safe = resolveSafeFilePath(workDir, reqRel);
-        if (fs.existsSync(safe) && !fs.statSync(safe).isDirectory()) { chosen = reqRel; pathMap.set(reqRel, safe); }
-      } catch { /* fallback */ }
+      const safe = resolveSafeFilePath(workDir, reqRel);
+      if (fs.statSync(safe, { throwIfNoEntry: false })?.isFile()) { chosen = reqRel; pathMap.set(reqRel, safe); }
     }
   }
   if (!chosen && available.length > 0) chosen = available[0];

@@ -17,48 +17,20 @@ async function powershell(workDir, command, vars = {}) {
 }
 
 // 路径经环境变量传入。检查可执行文件、run 参数和绝对工作区，再以启动时间复核 PID。
-export async function windowsProcess(workDir, bin, stop) {
-  const result = await powershell(workDir, String.raw`
-$exe = $env:SB_EDIT_EXE
-$dir = $env:SB_EDIT_DIR.TrimEnd('\')
-$stop = $env:SB_EDIT_STOP -eq '1'
-$found = $false
-$name = [IO.Path]::GetFileName($exe)
-if ($name -notmatch '^[\w.-]+$') { throw 'Invalid file name' }
-foreach ($p in Get-CimInstance Win32_Process -Filter "Name='$name'") {
-  if (!$p.ExecutablePath) { if ($stop) { throw 'Unknown owner' }; continue }
-  if ($p.ExecutablePath -ne $exe) { continue }
-  $argsList = @([regex]::Matches($p.CommandLine, '"[^"]*"|[^\s"]+') | ForEach-Object { $_.Value.Trim('"') })
-  if ($argsList -notcontains 'run') { continue }
-  $idx = [Array]::IndexOf($argsList, '-D')
-  if ($idx -lt 0 -or !$argsList[$idx+1]) { if ($stop) { throw 'Unknown workspace' }; continue }
-  if ($argsList[$idx+1].TrimEnd('\') -ne $dir) { continue }
-  $cfg = [Array]::IndexOf($argsList, '-c')
-  if ($cfg -ge 0) {
-    $arg = $argsList[$cfg+1]
-    if (![IO.Path]::IsPathRooted($arg)) { $arg = [IO.Path]::Combine($dir, $arg) }
-    if (![IO.Path]::GetFullPath($arg).StartsWith($dir + '\', [StringComparison]::OrdinalIgnoreCase)) {
-      if ($stop) { throw 'Foreign configuration' }
-      continue
-    }
-  }
-  $proc = Get-Process -Id $p.ProcessId
-  if ($proc.Path -ne $exe -or [Math]::Abs(($proc.StartTime - $p.CreationDate).TotalMilliseconds) -gt 1) { throw 'Process changed' }
-  $found = $true
-  if ($stop) {
-    Stop-Process -InputObject $proc -Force
-    if (!$proc.WaitForExit(5000)) { throw 'Stop timeout' }
-  }
-}
-Write-Output $found
-`, { SB_EDIT_EXE: bin, SB_EDIT_STOP: stop ? '1' : '0' });
+export async function windowsProcess(workDir, bin, stop, target) {
+  if (stop && !target) throw new Error('Missing config');
+  const script = fs.readFileSync(new URL('./windows-process.ps1', import.meta.url), 'utf8');
+  const result = await powershell(workDir, script, {
+    SB_EDIT_EXE: bin, SB_EDIT_STOP: stop ? '1' : '0', SB_EDIT_CONFIG: target ?? ''
+  });
+  if (result !== 'True' && result !== 'False') throw new Error('Unconfirmed process state');
   return result === 'True';
 }
 
-export function tunPrefixes(workDir) {
+export function tunPrefixes(workDir, configFile = 'config.json') {
   const prefixes = [];
   try {
-    const { inbounds } = readConfigFile(resolveSafeFilePath(workDir, 'config.json')).config;
+    const { inbounds } = readConfigFile(resolveSafeFilePath(workDir, configFile)).config;
     if (!Array.isArray(inbounds)) return '';
     for (const inbound of inbounds) {
       if (inbound?.type !== 'tun') continue;
@@ -79,9 +51,9 @@ export function tunPrefixes(workDir) {
   return prefixes.join(',');
 }
 
-export async function recoverDns(workDir) {
+export async function recoverDns(workDir, legacyConfig) {
   const script = fs.readFileSync(new URL('./recover-nrpt.ps1', import.meta.url), 'utf8');
   await powershell(workDir, script + '\nClear-DnsClientCache', {
-    SB_EDIT_DIR: path.resolve(workDir), SB_EDIT_TUN: tunPrefixes(workDir)
+    SB_EDIT_DIR: path.resolve(workDir), SB_EDIT_TUN: legacyConfig ? tunPrefixes(workDir, legacyConfig) : ''
   });
 }

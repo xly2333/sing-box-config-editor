@@ -10,12 +10,13 @@ A lossless JSONC configuration editor and multi-format converter built for **`si
 - `http://127.0.0.1:9999` — sing-box Native API Dashboard
 - `http://127.0.0.1:9099` — **`sb-edit` Config Editor** (supports PWA "Add to Home Screen")
 
-## What's new in v1.8.0
+## What's new in v1.8.1
 
+- **Faster instance checks.** The Windows launcher checks the adapter, backend, version and working directory before opening an existing editor. The identity probe skips core version checks and process scans.
 - **Safer saves and workspace changes.** The editor and backend check the working directory and discard stale responses after a switch. A failed backup stops the write. Activating a profile requires a second confirmation if the core pre-check was skipped.
 - **Lossless JSONC and consistent conversion.** Field edits and array moves preserve comments and indentation. Go, Node and TypeScript run against the same Clash, SS, Xray and SIP008 samples. A failed conversion leaves the previous subscription snapshot intact.
 - **Readable controls and keyboard navigation.** Primary buttons, card text and code line numbers must meet the WCAG AA contrast threshold of 4.5:1 across four accents in both themes. The `/de-slop` rules allow one page-level primary action per screen and use Lucide icons. Keyboard focus stays inside open dialogs.
-- **275+ automated tests.** The main suite runs 265 tests. The browser command adds 10 regression tests and 16 real-browser scenarios. Fault injection checks for low contrast, invalid performance samples, unexpected server identities and missing backups.
+- **Automated tests.** Core and browser regression tests cover configuration edits, service control and workspace changes. Fault injection checks for low contrast, invalid performance samples, unexpected server identities and missing backups.
 
 ## Key features
 
@@ -30,16 +31,16 @@ A lossless JSONC configuration editor and multi-format converter built for **`si
 
 | Artifact | Platform | Description |
 | :--- | :--- | :--- |
-| `sb-edit-android-arm64-v1.8.0.zip` | **Android Root (`box4` / KernelSU / Magisk / APatch)** | **Recommended**: Single Go binary (no module flash or reboot needed), includes `ctl.sh` & `install.sh` with boot autostart |
-| `sing-box-edit-windows-amd64-v1.8.0.exe` | **Windows Desktop (x64)** | **Recommended**: Zero-dependency single `.exe` (no Node.js required), launches `http://127.0.0.1:9099` without a console window |
-| `sing-box-edit-ksu-v1.8.0.zip` | Android KernelSU / APatch / Magisk (WebUI-X) | Pure static WebUI module, zero background daemon |
-| `sing-box-edit-portable-v1.8.0.zip` | Linux / macOS / Node.js Desktop | Portable bundle (requires Node.js 18+) |
-| `sing-box-edit-web-static-v1.8.0.zip` | Any Browser / Static Hosting | Pure offline static web app supporting multi-format & `box.zip` import |
+| `sb-edit-android-arm64-v1.8.1.zip` | **Android Root (`box4` / KernelSU / Magisk / APatch)** | **Recommended**: Single Go binary (no module flash or reboot needed), includes `ctl.sh` & `install.sh` with boot autostart |
+| `sing-box-edit-windows-amd64-v1.8.1.exe` | **Windows Desktop (x64)** | **Recommended**: Zero-dependency single `.exe` (no Node.js required), launches `http://127.0.0.1:9099` without a console window |
+| `sing-box-edit-ksu-v1.8.1.zip` | Android KernelSU / APatch / Magisk (WebUI-X) | Pure static WebUI module, zero background daemon |
+| `sing-box-edit-portable-v1.8.1.zip` | Linux / macOS / Node.js Desktop | Portable bundle (requires Node.js 18+) |
+| `sing-box-edit-web-static-v1.8.1.zip` | Any Browser / Static Hosting | Pure offline static web app supporting multi-format & `box.zip` import |
 
 Check the download against `SHA256SUMS.txt` from the same release.
 
 ### Android Root Module-Free Install
-1. Extract `sb-edit-android-arm64-v1.8.0.zip` to a temporary folder (e.g., `/sdcard/Download/sb-edit`);
+1. Extract `sb-edit-android-arm64-v1.8.1.zip` to a temporary folder (e.g., `/sdcard/Download/sb-edit`);
 2. Run in a Root shell:
    ```sh
    su -c 'sh /sdcard/Download/sb-edit/install.sh'
@@ -47,7 +48,7 @@ Check the download against `SHA256SUMS.txt` from the same release.
 3. Open **`http://127.0.0.1:9099`** in your mobile browser.
 
 ### Windows Desktop
-- Place `sing-box-edit-windows-amd64-v1.8.0.exe` inside your `sing-box` directory and double-click to open `http://127.0.0.1:9099`.
+- Place `sing-box-edit-windows-amd64-v1.8.1.exe` inside your `sing-box` directory and double-click to open `http://127.0.0.1:9099`.
 
 ---
 

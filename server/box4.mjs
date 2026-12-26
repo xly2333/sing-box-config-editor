@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { isWindows, normalizeLF, readText, resolveSafeFilePath } from './fs-utils.mjs';
+import { decodeText, isWindows, normalizeLF, readBytes, resolveSafeFilePath } from './fs-utils.mjs';
 import { bypassValues, parseShellKV } from './shell-values.mjs';
 
 export { CGNAT8_RE, CGNAT8_GLOBAL_RE, parseShellKV, replaceShellKVLine, rewriteCgnatInBox4Text } from './shell-values.mjs';
@@ -58,14 +58,19 @@ export function resolveBoxRoot(workDir, explicitBoxRoot) {
   return explicitBoxRoot ? path.resolve(explicitBoxRoot) : isWindows() ? '' : path.dirname(workDir);
 }
 
+export function appProxyMode(kv) {
+  return (kv.proxy_mode || kv.APP_PROXY_MODE || 'blacklist').trim().toLowerCase();
+}
+
 export function locateBox4Cgnat(root) {
   if (!root) return null;
   const files = [], origins = new Map(), kv = Object.create(null);
   for (const rel of ['scripts/tproxy.conf', 'scripts/box.config', 'settings.ini']) {
     const fp = resolveSafeFilePath(root, rel);
     if (!fs.existsSync(fp)) continue;
-    const txt = normalizeLF(readText(fp));
-    const file = { fp, txt, v4: bypassValues(txt) };
+    const original = readBytes(fp);
+    const txt = normalizeLF(decodeText(original));
+    const file = { fp, txt, original, v4: bypassValues(txt) };
     files.push(file);
     for (const [key, value] of Object.entries(parseShellKV(txt))) {
       if (origins.has(key)) continue;
@@ -93,15 +98,11 @@ export function detectBox4Info(workDir, explicitBoxRoot) {
   const tp = Number(m.tproxy_port || m.PROXY_TCP_PORT) || null;
   const rp = Number(m.redir_port || m.REDIR_PORT) || null;
   const iv6 = flagValue(m.PROXY_IPV6);
-  let proxyMode = (m.proxy_mode || '').toLowerCase();
-  if (!proxyMode) {
-    proxyMode = (flagValue(m.APP_PROXY_ENABLE) ? (m.APP_PROXY_MODE || 'blacklist') : 'blacklist').toLowerCase();
-  }
   return {
     variant,
     configFile: cfgFile,
     binName: m.bin_name || m.BIN_NAME || 'sing-box',
-    proxyMode,
+    proxyMode: appProxyMode(m),
     proxyMethod: method,
     rawProxyModeNum: Number.isFinite(rawMode) ? rawMode : null,
     tproxyPort: tp,

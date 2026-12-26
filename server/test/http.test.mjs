@@ -30,6 +30,10 @@ test('ASB-06 missing static resources never return the SPA shell', async t => {
     '/a.css', '/a.map', '/a.svg', '/a.png', '/a.ico', '/a.woff2', '/a.webmanifest', '/a.json']) {
     const response = await fetch(base + target);
     assert.equal(response.status, 404, target);
+    assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(response.headers.get('x-frame-options'), 'DENY');
+    assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(response.headers.get('cache-control'), 'no-store');
     assert.doesNotMatch(response.headers.get('content-type') ?? '', /text\/html/);
     assert.notEqual(await response.text(), 'app shell');
   }
@@ -239,7 +243,8 @@ test('A-07 stale in-flight subscription cannot commit after a directory switch',
   await started;
   assert.equal((await api('env/workdir', { workDir: file('alternate') })).status, 200);
   finish();
-  assert.equal((await pending).status, 409);
+  const stale = await pending;
+  assert.deepEqual([stale.status, stale.code, stale.workDir], [409, 'STALE_WRITE', file('alternate')]);
   for (const folder of ['alternate', 'sing-box']) assert.ok(!fs.existsSync(file(folder + '/source/cache.json')));
 });
 
@@ -249,4 +254,68 @@ test('A-35 absent flags stay optional instead of false, zero or null', async t =
   for (const field of ['blockQuic', 'perfMode', 'proxyIpv6', 'appProxyEnable']) {
     assert.equal(info[field], undefined);
   }
+});
+
+async function delayedFetch(t, api, savePath = 'source/cache.json') {
+  let release, ready;
+  const started = new Promise(resolve => { ready = resolve; });
+  const upstream = http.createServer((_, res) => {
+    release = () => res.end('socks://one.invalid:1080');
+    ready();
+  });
+  const url = await listen(t, upstream);
+  const pending = api('sub/fetch', { url, savePath, proxyUrl: 'direct' });
+  await Promise.race([started, pending.then(result => assert.fail('fetch returned early: ' + result.status))]);
+  return async () => { release(); upstream.close(); return pending; };
+}
+
+test('A5 A→B→A invalidates an earlier fetch even with unchanged file bytes', async t => {
+  const { api, dir, put, file, read } = await editor(t);
+  put('sing-box/source/cache.json', '{"outbounds":[]}');
+  put('alternate/config.json', '{}');
+  const finish = await delayedFetch(t, api);
+  for (const workDir of [file('alternate'), dir]) assert.equal((await api('env/workdir', { workDir })).status, 200);
+  const r = await finish();
+  assert.deepEqual([r.status, r.code, r.workDir], [409, 'STALE_WRITE', dir]);
+  assert.equal(read('sing-box/source/cache.json'), '{"outbounds":[]}');
+  assert.deepEqual((await api('backups')).backups, []);
+});
+
+test('A5 same-path saves, including identical content and profile activation, win against delayed pulls', async t => {
+  const { api, put, read } = await editor(t);
+  const rel = './source/cache.json';
+  const content = '{"outbounds":[]}';
+  put('sing-box/source/cache.json', content);
+  await api('profiles/save', { name: 'new', content });
+  for (const [route, payload] of [['fs/write', { rel, content }], ['file', { rel, content: content + '\n' }],
+    ['profiles/activate', { name: 'new', targetConfig: rel, forceSkipCheck: true }]]) {
+    const finish = await delayedFetch(t, api);
+    assert.equal((await api(route, payload)).status, 200);
+    const before = (await api('backups')).backups;
+    const result = await finish();
+    assert.deepEqual([result.status, result.code], [409, 'STALE_WRITE']);
+    assert.deepEqual((await api('backups')).backups, before);
+    assert.equal(read('sing-box/source/cache.json'), payload.content ?? content);
+  }
+});
+
+test('A5 unrelated or failed saves do not invalidate subscriptions', async t => {
+  const { api, read } = await editor(t);
+  const finish = await delayedFetch(t, api);
+  assert.equal((await api('fs/write', { rel: 'config.json', content: '{}' })).status, 200);
+  assert.equal((await api('fs/write', { rel: 'source/cache.json', content: '' })).status, 400);
+  assert.equal((await finish()).status, 200);
+  assert.match(read('sing-box/source/cache.json'), /one\.invalid/);
+});
+
+test('A5 box4 updates invalidate a pending write to the same file', async t => {
+  const { api, root, read, put } = await editor(t);
+  put('config.json', '{}');
+  put('scripts/tproxy.conf', '');
+  assert.equal((await api('env/workdir', { workDir: root })).workDir, root);
+  const finish = await delayedFetch(t, api, 'scripts/tproxy.conf');
+  assert.equal((await api('box4/update', { BLOCK_QUIC: true })).status, 200);
+  const result = await finish();
+  assert.deepEqual([result.status, result.code], [409, 'STALE_WRITE']);
+  assert.match(read('scripts/tproxy.conf'), /BLOCK_QUIC=1/);
 });

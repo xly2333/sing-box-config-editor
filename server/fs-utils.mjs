@@ -18,8 +18,8 @@ function readAppVersion() {
 export const MAX_BYTES = 16 * 1024 * 1024;
 export const APP_VERSION = readAppVersion();
 
-export function httpError(statusCode, message) {
-  return Object.assign(new Error(message), { statusCode });
+export function httpError(statusCode, message, responseCode) {
+  return Object.assign(new Error(message), { statusCode, responseCode });
 }
 
 export function pathKey(file) {
@@ -27,7 +27,7 @@ export function pathKey(file) {
   return isWindows() ? key.toLowerCase() : key;
 }
 
-function readBytes(file, limit) {
+export function readBytes(file, limit = MAX_BYTES) {
   if (!fs.statSync(file).isFile()) throw httpError(400, '目标不是普通文件');
   const fd = fs.openSync(file, 'r');
   try {
@@ -47,8 +47,15 @@ function readBytes(file, limit) {
   } finally { fs.closeSync(fd); }
 }
 
+export function decodeText(bytes) {
+  try {
+    // Keep a real BOM in the returned text. Only the write path normalizes it.
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch { throw httpError(422, '文件不是有效的 UTF-8 文本'); }
+}
+
 export function readText(file, limit = MAX_BYTES) {
-  return readBytes(file, limit).toString('utf8');
+  return decodeText(readBytes(file, limit));
 }
 
 // Activation and legacy NRPT ownership both require intact JSONC. Keep I/O
@@ -56,7 +63,7 @@ export function readText(file, limit = MAX_BYTES) {
 export function readConfigFile(file) {
   const bytes = readBytes(file, MAX_BYTES);
   try {
-    const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    const content = decodeText(bytes);
     return { content, config: parseConfig(content) };
   } catch {
     throw httpError(422, '配置须为合法 UTF-8 JSONC 且顶层为对象');
@@ -138,13 +145,17 @@ export function listWorkspaceConfigFiles(workDir) {
 }
 
 // 先准备并同步临时文件，允许 box4 在执行清链前完成全部可失败的准备工作。
-export function prepareWrite(target, content) {
-  const clean = normalizeLF(content);
+export function prepareWrite(target, content, { createOnly = false } = {}) {
+  // Only rollback supplies raw bytes. New text always goes through normalization.
+  const clean = Buffer.isBuffer(content) ? content : normalizeLF(content);
   if (Buffer.byteLength(clean) > MAX_BYTES) throw httpError(413, '文件体积超限');
   const dir = path.dirname(target);
   fs.mkdirSync(dir, { recursive: true });
   const st = fs.lstatSync(target, { throwIfNoEntry: false });
+  const exists = () => httpError(409, '方案名已存在', 'PROFILE_EXISTS');
+  if (createOnly && st) throw exists();
   if (st && !st.isFile()) throw httpError(400, '写入目标不是普通文件');
+  if (st && st.size > MAX_BYTES) throw httpError(413, '文件体积超限');
   const tmp = path.join(dir, `.write.${process.pid}.${crypto.randomUUID()}.tmp`);
   let pending = false;
   const discard = () => { if (pending) fs.rmSync(tmp, { force: true }); pending = false; };
@@ -163,6 +174,12 @@ export function prepareWrite(target, content) {
     return {
       discard,
       commit() {
+        if (createOnly) {
+          // Publish the synced file without replacing even a concurrent external creator.
+          try { publishExclusive(tmp, target); }
+          catch (err) { if (err.code === 'EEXIST') throw exists(); throw err; }
+          return;
+        }
         const now = fs.lstatSync(target, { throwIfNoEntry: false });
         if (now?.ino !== st?.ino || now?.ctimeMs !== st?.ctimeMs || now?.size !== st?.size) {
           throw httpError(409, '写入前目标文件已变更');
@@ -174,9 +191,33 @@ export function prepareWrite(target, content) {
   } catch (e) { discard(); throw e; }
 }
 
-export function atomicWrite(target, content) {
-  const write = prepareWrite(target, content);
+export function atomicWrite(target, content, options) {
+  const write = prepareWrite(target, content, options);
   try { write.commit(); } finally { write.discard(); }
+}
+
+function publishExclusive(tmp, target) {
+  try { fs.linkSync(tmp, target); }
+  catch (err) {
+    // FAT and some mounted volumes lack hard links. Never use a replacing rename.
+    if (!['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EPERM', 'EINVAL'].includes(err.code)) throw err;
+    copyExclusive(tmp, target);
+  }
+}
+
+function copyExclusive(src, dst) {
+  // On EEXIST the destination belongs to someone else. Only remove our own copy.
+  fs.copyFileSync(src, dst, fs.constants.COPYFILE_EXCL);
+  try {
+    const fd = fs.openSync(dst, 'r+');
+    try {
+      if (fs.fstatSync(fd).size > MAX_BYTES) throw httpError(413, '文件体积超限');
+      fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
+  } catch (err) {
+    fs.rmSync(dst, { force: true });
+    throw err;
+  }
 }
 
 let backupSeq = 0;
@@ -238,15 +279,14 @@ export function backupExisting(workDir, target, label = path.relative(workDir, t
   const st = fs.lstatSync(target, { throwIfNoEntry: false });
   if (!st) return null;
   if (!st.isFile()) throw httpError(400, '备份目标不是普通文件');
+  if (st.size > MAX_BYTES) throw httpError(413, '文件体积超限');
   const dir = backupDir(workDir);
   fs.mkdirSync(dir, { recursive: true });
   for (;;) {
     const name = `${label.replace(/[\\/]/g, '_')}.${uniqueBackupStamp()}.bak`;
     const dst = path.join(dir, name);
-    try { fs.copyFileSync(target, dst, fs.constants.COPYFILE_EXCL); }
+    try { copyExclusive(target, dst); }
     catch (e) { if (e.code === 'EEXIST') continue; throw e; }
-    const fd = fs.openSync(dst, 'r+');
-    try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     return name;
   }
 }

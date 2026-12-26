@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import https from 'node:https';
+import fs from 'node:fs';
+import path from 'node:path';
 import net from 'node:net';
 import tls from 'node:tls';
 import { execFileSync } from 'node:child_process';
@@ -9,10 +11,24 @@ import { fetchSubWithFallback as pull } from '../sub-fetch.mjs';
 import { detectLocalInboundProxy } from '../fs-utils.mjs';
 import { workspace, listen } from './fixtures.mjs';
 
+function opensslTool() {
+  if (process.env.OPENSSL || process.env.OPENSSL_BIN) return process.env.OPENSSL || process.env.OPENSSL_BIN;
+  if (process.platform === 'win32') {
+    try {
+      const execPath = execFileSync('git', ['--exec-path'], { encoding: 'utf8', windowsHide: true }).trim();
+      for (const rel of ['../../../usr/bin/openssl.exe', '../../bin/openssl.exe']) {
+        const file = path.resolve(execPath, rel);
+        if (fs.existsSync(file)) return file;
+      }
+    } catch { /* Fall back to PATH without requiring Git. */ }
+  }
+  return 'openssl';
+}
+
 test('A-22 D-P1-01 TLS data traverses CONNECT instead of a second connection', async t => {
   const { dir } = workspace(t);
   // 每次在内存生成独立的测试证书，客户端仅在本用例信任它。
-  const pem = execFileSync(process.env.OPENSSL || 'openssl', [
+  const pem = execFileSync(opensslTool(), [
     'req', '-new', '-x509', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=localhost',
     '-addext', 'subjectAltName=IP:127.0.0.1,IP:::1', '-days', '1', '-keyout', '-', '-out', '-'
   ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
@@ -53,6 +69,22 @@ test('A-23 D-P1-02 HTTP 503 triggers local HTTP fallback', async t => {
   await listen(t, proxy);
   put('sing-box/config.json', JSON.stringify({ inbounds: [{ type: 'mixed', listen_port: proxy.address().port }] }));
   assert.equal((await pull(target, '', dir, () => true)).text, 'retry');
+});
+
+test('AS2-P2-07 explicit direct never uses an inbound, including on failure', async t => {
+  const { dir, put } = workspace(t);
+  let probes = 0, hits = 0;
+  const target = await listen(t, http.createServer((req, res) => {
+    res.writeHead(req.url === '/' ? 200 : 503);
+    res.end('origin');
+  }));
+  const proxy = http.createServer((_, res) => { hits++; res.end('proxy'); });
+  await listen(t, proxy);
+  put('sing-box/config.json', JSON.stringify({ inbounds: [{ type: 'mixed', listen_port: proxy.address().port }] }));
+  const running = () => { probes++; return true; };
+  assert.equal((await pull(target, 'direct', dir, running)).text, 'origin');
+  assert.equal((await pull(target + '/fail', ' DiReCt ', dir, running)).status, 503);
+  assert.deepEqual([hits, probes], [0, 0]);
 });
 
 test('A-24 no SOCKS as HTTP, forced auto must not silently connect directly', async t => {

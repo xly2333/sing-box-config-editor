@@ -121,7 +121,7 @@ export async function fetchSubWithFallback(input, rawProxy, workDir, isRunning, 
   const auto = spec.toLowerCase() === 'auto';
   const local = !spec || auto ? detectLocalInboundProxy(workDir, opts.configFile) : '';
   if (auto && !local) throw httpError(400, '未发现可用的 mixed/HTTP 入站，便携版不支持 SOCKS 代理');
-  const proxy = auto ? local : spec;
+  const proxy = auto ? local : spec.toLowerCase() === 'direct' ? '' : spec;
   const controller = new AbortController();
   const { signal } = controller;
   let timer;

@@ -7,6 +7,7 @@ import {
 import { findSingBoxBin, isSingBoxRunning } from './service.mjs';
 import { convertSubBody, parseUserinfoHeader } from './sub-convert.mjs';
 import { fetchSubWithFallback } from './sub-fetch.mjs';
+import { captureWriteGuard } from './write-guard.mjs';
 
 const queues = new Map();
 async function serialize(target, job) {
@@ -60,14 +61,18 @@ function assertCachePath(root, target, configFile) {
   }
 }
 
-export async function handleSubscription(body, res, workDir, boxRoot, mutate, sendJson) {
+export async function handleSubscription(body, res, workDir, boxRoot, mutate, sendJson, epoch) {
   const url = String(body.url || body.URL || '').trim();
   const tag = String(body.tag || body.Tag || '').trim();
   const rel = String(body.savePath || body.SavePath || '').trim() || (tag ? `source/${path.basename(tag)}.json` : '');
   const configFile = body.configFile || 'config.json';
   const target = rel && resolveSafeFilePath(workDir, rel);
+  const checkWrite = target && captureWriteGuard(target, epoch);
   return serialize(target, async () => {
-    if (target) assertCachePath(workDir, target, configFile);
+    if (target) {
+      checkWrite();
+      assertCachePath(workDir, target, configFile);
+    }
     const response = await fetchSubWithFallback(url, body.proxyUrl || body.ProxyURL, workDir,
       () => isSingBoxRunning(workDir, findSingBoxBin(workDir, boxRoot)), { configFile });
     if (response.status < 200 || response.status >= 300) {
@@ -86,7 +91,7 @@ export async function handleSubscription(body, res, workDir, boxRoot, mutate, se
       const full = resolveSafeFilePath(workDir, rel);
       assertCachePath(workDir, full, configFile);
       return writeWithBackup(workDir, full, content);
-    }) : null;
+    }, checkWrite) : null;
     return sendJson(res, 200, {
       ok: true, format, nodeCount: obs.length, meta: parseUserinfoHeader(ui), savedPath: rel, content, backupName
     });

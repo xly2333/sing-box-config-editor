@@ -37,11 +37,11 @@ Probe = "node.exe -e ""const path=require('path'),http=require('http');" & _
     "const version='v'+require(path.join(root,'package.json')).version;" & _
     "const canonical=p=>path.resolve(p).toLowerCase();" & _
     "setTimeout(()=>process.exit(3),3000);" & _
-    "http.get('http://127.0.0.1:9099/api/env',r=>{" & _
+    "http.get('http://127.0.0.1:9099/api/env?probe=identity',r=>{" & _
     "if(r.statusCode!==200)process.exit(3);" & _
     "let text='';r.setEncoding('utf8');r.on('data',s=>{text+=s;if(text.length>1048576)process.exit(3)});" & _
     "r.on('end',()=>{try{const env=JSON.parse(text);" & _
-    "if(env.backend!=='node-portable')process.exit(3);" & _
+    "if(env.adapter!=='http')process.exit(3);if(env.backend!=='node-portable')process.exit(3);" & _
     "if(env.version!==version)process.exit(3);" & _
     "if(!path.isAbsolute(env.workDir))process.exit(3);" & _
     "process.exit(canonical(env.workDir)===canonical(expected)?0:2)" & _

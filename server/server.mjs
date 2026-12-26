@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { serveStatic } from './static-serve.mjs';
 import { handleSubscription } from './routes-sub.mjs';
+import { markWritten, workDirEpoch, workspaceSwitched } from './write-guard.mjs';
 import {
   APP_VERSION, MAX_BYTES, PROJECT_ROOT, backupDir, httpError, pathKey, readText, writeWithBackup,
   isWindows, listWorkspaceConfigFiles, resolveSafeFilePath, resolveSafePath
@@ -75,6 +76,13 @@ function isTrustedRequest(req) {
   } catch { return false; }
 }
 
+function validateString(key, value) {
+  // In Unicode mode a valid pair is a single code point outside this range.
+  const lone = /[\uD800-\uDFFF]/u;
+  if (lone.test(key) || (typeof value === 'string' && lone.test(value))) throw httpError(400, 'Invalid Unicode');
+  return value;
+}
+
 function readBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -93,8 +101,8 @@ function readBody(req) {
       if (settled) return;
       settled = true;
       try {
-        const raw = Buffer.concat(chunks).toString('utf8');
-        const body = raw ? JSON.parse(raw) : {};
+        const raw = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
+        const body = raw ? JSON.parse(raw, validateString) : {};
         if (!body || typeof body !== 'object' || Array.isArray(body)) throw httpError(400, 'Expected object');
         resolve(body);
       } catch {
@@ -117,10 +125,15 @@ function sendJson(res, status, data) {
 }
 
 function checkWorkspace(workDir, req, body) {
-  for (const expected of [workDir, req.headers['x-sb-workdir'], body.expectedWorkDir]) {
+  let header = req.headers['x-sb-workdir'];
+  // httpBridge encodes non-ASCII paths for the ByteString-only Fetch header.
+  if (/[^\x20-\x7e]/.test(currentWorkDir) && typeof header === 'string') {
+    try { header = decodeURIComponent(header); } catch { /* fail the comparison below */ }
+  }
+  for (const expected of [workDir, header, body.expectedWorkDir]) {
     if (expected === undefined) continue;
     if (typeof expected !== 'string' || !expected.trim() || pathKey(expected.trim()) !== pathKey(currentWorkDir)) {
-      throw httpError(409, 'workDir mismatch');
+      throw httpError(409, 'workDir mismatch', 'WORKSPACE_MISMATCH');
     }
   }
 }
@@ -137,14 +150,15 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 403, { error: 'Forbidden cross-origin or untrusted Host request' });
     }
     const workDir = currentWorkDir;
-    if (pathname === '/api/fs/read' && req.method === 'GET') readDir = workDir;
+    const epoch = workDirEpoch;
+    if (pathname.startsWith('/api/')) readDir = workDir;
     const body = req.method === 'POST' && pathname.startsWith('/api/') ? await readBody(req) : {};
     const guard = () => checkWorkspace(workDir, req, body);
-    const mutate = fn => enqueueMutation(() => { guard(); return fn(); });
+    const mutate = (fn, checkWrite) => enqueueMutation(() => { checkWrite?.(); guard(); return fn(); });
+    if (readDir) guard();
     if (req.method === 'POST') {
-      guard();
       if (pathname === '/api/sub/fetch') {
-        return await handleSubscription(body, res, workDir, args.boxRoot, mutate, sendJson);
+        return await handleSubscription(body, res, workDir, args.boxRoot, mutate, sendJson, epoch);
       }
       return await mutate(() => route(req, res, url, workDir, body));
     }
@@ -156,20 +170,26 @@ const server = http.createServer(async (req, res) => {
     }
     if (res.destroyed) return;
     const status = err.statusCode || 500;
-    sendJson(res, status, { ok: false, workDir: readDir, error: status === 500 ? '服务器操作失败，请检查文件及权限' : err.message });
+    const conflict = ['WORKSPACE_MISMATCH', 'STALE_WRITE'].includes(err.responseCode);
+    sendJson(res, status, {
+      ok: false, code: err.responseCode, workDir: conflict ? currentWorkDir : readDir,
+      error: status === 500 ? '服务器操作失败，请检查文件及权限' : err.message
+    });
   }
 });
 
 async function route(req, res, url, workDir, body) {
   const pathname = url.pathname;
   if (pathname === '/api/env' && req.method === 'GET') {
+    const identity = { adapter: 'http', backend: 'node-portable', version: APP_VERSION, workDir };
+    if (url.searchParams.get('probe') === 'identity') return sendJson(res, 200, identity);
     const bin = findSingBoxBin(workDir, args.boxRoot);
     const b4 = detectBox4Info(workDir, args.boxRoot);
     const [coreVersion, running] = await Promise.all([getCoreVersion(bin), isSingBoxRunning(workDir, bin)]);
     return sendJson(res, 200, {
-      adapter: 'http', backend: 'node-portable', version: APP_VERSION,
+      ...identity,
       platform: isWindows() ? 'windows' : (b4 ? 'android' : process.platform),
-      workDir, configFiles: listWorkspaceConfigFiles(workDir),
+      configFiles: listWorkspaceConfigFiles(workDir),
       binPath: bin, coreVersion, running,
       hasStartVbs: fs.existsSync(path.join(workDir, 'sing-box.start.vbs')),
       hasStopVbs: fs.existsSync(path.join(workDir, 'sing-box.stop.vbs')),
@@ -185,6 +205,7 @@ async function route(req, res, url, workDir, body) {
       nextDir = path.join(nextDir, 'sing-box');
     }
     currentWorkDir = nextDir;
+    workspaceSwitched();
     return sendJson(res, 200, { ok: true, workDir: currentWorkDir });
   }
   if (pathname === '/api/fs/configs' && req.method === 'GET') return sendJson(res, 200, { files: listWorkspaceConfigFiles(workDir) });
@@ -222,11 +243,12 @@ async function route(req, res, url, workDir, body) {
       }
     }
     const backupName = writeWithBackup(workDir, full, content);
+    markWritten(full);
     return sendJson(res, 200, { ok: true, rel, backupName, check: checkResult });
   }
   if (pathname === '/api/backups' && req.method === 'GET') {
     const bdir = backupDir(workDir);
-    if (!fs.existsSync(bdir)) return sendJson(res, 200, { backups: [] });
+    if (!fs.existsSync(bdir)) return sendJson(res, 200, { workDir, backups: [] });
     const backups = [];
     for (const name of fs.readdirSync(bdir)) {
       try {
@@ -235,14 +257,14 @@ async function route(req, res, url, workDir, body) {
       } catch { /* ignore */ }
     }
     backups.sort((a, b) => b.mtime - a.mtime);
-    return sendJson(res, 200, { backups });
+    return sendJson(res, 200, { workDir, backups });
   }
   if (pathname === '/api/backups/read' && req.method === 'GET') {
     const name = path.basename(url.searchParams.get('name') || '');
-    if (!name || name === '.' || name === '..') return sendJson(res, 404, { error: '备份不存在' });
+    if (!name || name === '.' || name === '..') return sendJson(res, 404, { workDir, error: '备份不存在' });
     const full = resolveSafeFilePath(backupDir(workDir), name);
-    if (!fs.existsSync(full) || fs.statSync(full).isDirectory()) return sendJson(res, 404, { error: '备份不存在' });
-    return sendJson(res, 200, { name, content: readText(full) });
+    if (!fs.existsSync(full) || fs.statSync(full).isDirectory()) return sendJson(res, 404, { workDir, error: '备份不存在' });
+    return sendJson(res, 200, { workDir, name, content: readText(full) });
   }
   if (pathname === '/api/core/check' && req.method === 'POST') {
     return sendJson(res, 200, await runSingBoxCheck(workDir, args.boxRoot, String(body.content ?? '')));
