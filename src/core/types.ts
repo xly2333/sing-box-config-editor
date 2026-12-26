@@ -32,6 +32,13 @@ export interface EnvInfo {
   box4: Box4ConfigInfo | null;
 }
 
+export interface FileReadResult {
+  content: string;
+  bytes: number;
+  mtime: number;
+  workDir?: string;
+}
+
 export interface DirEntry {
   name: string;
   type: 'file' | 'directory';
@@ -137,7 +144,7 @@ export interface PlatformBridge {
   setWorkDir(workDir: string): Promise<{ ok: boolean; workDir: string }>;
   listDir(rel?: string): Promise<DirEntry[]>;
   listConfigFiles?(): Promise<string[]>;
-  readFile(rel: string): Promise<{ content: string; bytes: number; mtime: number }>;
+  readFile(rel: string): Promise<FileReadResult>;
   writeFile(rel: string, content: string, opts?: WriteOptions): Promise<WriteResult>;
   checkConfig(content: string): Promise<CheckResult>;
   listBackups(): Promise<BackupEntry[]>;

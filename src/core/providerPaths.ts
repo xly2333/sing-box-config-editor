@@ -1,3 +1,15 @@
+export const providerKeys = ['providers', 'outbound_providers'] as const;
+
+// Read both spellings, but keep array indices anchored to one original JSONC field for edits.
+export function providerList(cfg: any): any[] {
+  return providerKeys.flatMap(key => Array.isArray(cfg?.[key]) ? cfg[key] : []);
+}
+
+export function getProviderKey(cfg: any) {
+  return providerKeys.find(key => Array.isArray(cfg?.[key]) && cfg[key].length > 0)
+    ?? providerKeys.find(key => Array.isArray(cfg?.[key])) ?? 'providers';
+}
+
 // Keep the original path for I/O. Fold aliases only for collision checks.
 export function relativeFile(path: unknown): string {
   if (typeof path !== 'string' || path !== path.trim() || /^[\\/]|[<>:"|?*\x00-\x1f]|[\\/]$/.test(path)) return '';

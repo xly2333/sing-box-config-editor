@@ -1,16 +1,13 @@
 import type { ConfigAnalysis } from '../core/types';
 import { isConfigPath } from '../adapters/workspaceConfig';
-import { fileKey, sameFile } from '../core/providerPaths';
+import { fileKey, providerList, sameFile } from '../core/providerPaths';
 export { relativeFile, fileKey, sameFile } from '../core/providerPaths';
 
 export const isTag = (tag: unknown): tag is string => typeof tag === 'string' && !!tag.trim();
 export const isGroup = (o: any) => isTag(o?.tag) && (o.type === 'urltest' || o.type === 'selector');
 
 export function allProviders(analysis: ConfigAnalysis): any[] {
-  return ['providers', 'outbound_providers'].flatMap(k => {
-    const list = analysis.parsed?.[k];
-    return Array.isArray(list) ? list : [];
-  });
+  return providerList(analysis.parsed);
 }
 
 export function providerConflict(analysis: ConfigAnalysis, files: string[], tag: unknown, path: unknown, self?: any) {

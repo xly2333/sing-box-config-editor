@@ -8,6 +8,36 @@ import { editor, listen } from './fixtures.mjs';
 
 const cfg = 'sing-box/config.json';
 
+test('ASB-04 reads retain their original absolute directory across a workspace switch', async t => {
+  const { api, dir, file, put } = await editor(t);
+  const next = file('alternate');
+  put('alternate/config.json', '{"b":true}');
+  put('alternate/source/local.json', '[]');
+  const first = await api('fs/read?rel=config.json');
+  assert.equal((await api('env/workdir', { workDir: next, expectedWorkDir: dir })).status, 200);
+  assert.equal((await api('env')).workDir, next);
+  assert.deepEqual([first.workDir, first.content], [dir, '{}']);
+  for (const [rel, status] of [['config.json', 200], ['source/local.json', 200], ['source/missing.json', 404]]) {
+    const result = await api('fs/read?rel=' + rel);
+    assert.deepEqual([result.workDir, result.status], [next, status]);
+  }
+});
+
+test('ASB-06 missing static resources never return the SPA shell', async t => {
+  const { base, put } = await editor(t);
+  put('dist/index.html', 'app shell');
+  for (const target of ['/assets/nonexistent.js', '/assets/unknown', '/missing.js?v=1', '/a.MJS',
+    '/a.css', '/a.map', '/a.svg', '/a.png', '/a.ico', '/a.woff2', '/a.webmanifest', '/a.json']) {
+    const response = await fetch(base + target);
+    assert.equal(response.status, 404, target);
+    assert.doesNotMatch(response.headers.get('content-type') ?? '', /text\/html/);
+    assert.notEqual(await response.text(), 'app shell');
+  }
+  const route = await fetch(base + '/editor/config');
+  assert.equal(route.status, 200);
+  assert.equal(await route.text(), 'app shell');
+});
+
 test('A-04 gzip failure has one completed error response', async t => {
   const { server, put } = await editor(t);
   put('dist/fail.js', 'a'.repeat(1200));
@@ -65,10 +95,11 @@ test('A-08 no missing, coerced or blank content', async t => {
 });
 
 test('A-12 bounded disk read', async t => {
-  const { api, put } = await editor(t);
+  const { api, put, dir } = await editor(t);
   const bytes = 'a'.repeat(16 * 1024 * 1024 + 1);
   put('sing-box/large', bytes);
-  assert.equal((await api('fs/read?rel=large')).status, 413);
+  const result = await api('fs/read?rel=large');
+  assert.deepEqual([result.status, result.workDir], [413, dir]);
 });
 
 test('A-31 structured 413 before disconnect', async t => {

@@ -11,6 +11,7 @@ import {
 import { runConfigLintRules } from './analyzerLint';
 import { checkConfigReferences } from './analyzerRefs';
 import { checkLocalProviders } from './providerLint';
+import { getProviderKey, providerList } from './providerPaths';
 import type { AnalyzeOptions, Box4ConfigInfo, ConfigAnalysis, LintIssue, ProviderNode } from './types';
 export type { AnalyzeOptions } from './types';
 
@@ -108,9 +109,8 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null, opt
   const dnsServerTags: string[] = dnsServers.map((s: any) => s?.tag).filter((t: any): t is string => typeof t === 'string');
   const dnsServerSet = new Set<string>(dnsServerTags);
 
-  const providerFieldKey: 'providers' | 'outbound_providers' =
-    !Array.isArray(cfg.providers) && Array.isArray(cfg.outbound_providers) ? 'outbound_providers' : 'providers';
-  const providers = Array.isArray(cfg[providerFieldKey]) ? cfg[providerFieldKey] : [];
+  const providerFieldKey = getProviderKey(cfg);
+  const providers = providerList(cfg);
   const providerTags: string[] = providers.map((p: any) => p?.tag).filter((t: any): t is string => typeof t === 'string');
   const providerSet = new Set<string>(providerTags);
 

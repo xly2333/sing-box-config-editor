@@ -16,14 +16,14 @@ const ACCENTS: AccentId[] = ['default', 'blue', 'sage', 'amber'];
 const safeGetStorage = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 const safeSetStorage = (key: string, val: string) => { try { localStorage.setItem(key, val); } catch { /* ignore */ } };
 
-class TabBoundary extends React.Component<{ children: React.ReactNode; repair: () => void }, { failed: boolean }> {
+class ViewBoundary extends React.Component<{ children: React.ReactNode; repair: () => void; header?: boolean }, { failed: boolean }> {
   state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
   render() {
     return this.state.failed ? (
       <div className="card" role="alert">
-        配置字段异常，当前视图无法显示。草稿已保留。
-        <button className="btn" onClick={this.props.repair}>前往源码修复</button>
+        {this.props.header ? '顶栏无法显示，草稿已保留。' : '配置字段异常，当前视图无法显示。草稿已保留。'}
+        <button className="btn" onClick={this.props.repair}>{this.props.header ? '重新加载工作区' : '前往源码修复'}</button>
       </div>
     ) : this.props.children;
   }
@@ -98,18 +98,20 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      <AppHeader
-        env={env} lang={lang} theme={theme} accent={accent} activeConfigFile={activeConfigFile} configFiles={configFiles}
-        loading={loading || !!workspace.failure} saving={saving} checking={checking} isDirty={isDirty}
-        canUndo={!saving && undoCount > 0} canRedo={!saving && redoCount > 0}
-        onSwitchConfigFile={(f) => void handleSwitchConfigFile(f)}
-        onUndo={handleUndo} onRedo={handleRedo} onSaveAs={() => void handleSaveAsNewConfig()}
-        onImportFile={(f) => void handleUniversalImport(f)}
-        onToggleLang={() => setLang((l) => { const nx = l === 'zh' ? 'en' : 'zh'; safeSetStorage('sb_lang', nx); return nx; })}
-        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-        onCycleAccent={() => setAccent((a) => ACCENTS[(ACCENTS.indexOf(a) + 1) % ACCENTS.length])}
-        onRunCheck={() => void handleRunCheck()} onSave={() => void handleSaveConfig()}
-      />
+      <ViewBoundary header key={workspaceEpoch} repair={workspace.retryLoad}>
+        <AppHeader
+          env={env} lang={lang} theme={theme} accent={accent} activeConfigFile={activeConfigFile} configFiles={configFiles}
+          loading={loading || !!workspace.failure} saving={saving} checking={checking} isDirty={isDirty}
+          canUndo={!saving && undoCount > 0} canRedo={!saving && redoCount > 0}
+          onSwitchConfigFile={(f) => void handleSwitchConfigFile(f)}
+          onUndo={handleUndo} onRedo={handleRedo} onSaveAs={() => void handleSaveAsNewConfig()}
+          onImportFile={(f) => void handleUniversalImport(f)}
+          onToggleLang={() => setLang((l) => { const nx = l === 'zh' ? 'en' : 'zh'; safeSetStorage('sb_lang', nx); return nx; })}
+          onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          onCycleAccent={() => setAccent((a) => ACCENTS[(ACCENTS.indexOf(a) + 1) % ACCENTS.length])}
+          onRunCheck={() => void handleRunCheck()} onSave={() => void handleSaveConfig()}
+        />
+      </ViewBoundary>
 
       {toast && <div className={`toast ${toast.ok ? 'toast-ok' : 'toast-err'}`} role="status" aria-live="polite">{toast.msg}</div>}
 
@@ -126,7 +128,7 @@ export const App: React.FC = () => {
           {!bridge && workspace.failure ? null : loading || !bridge ? (
             <div className="card"><div className="muted">{lang === 'en' ? 'Detecting environment and loading sing-box config…' : '正在探测运行环境并读取 sing-box 配置…'}</div></div>
           ) : (
-            <TabBoundary key={tab + workspace.workspaceEpoch} repair={() => setTab('code')}>
+            <ViewBoundary key={tab + workspace.workspaceEpoch} repair={() => setTab('code')}>
               <Suspense fallback={<div className="card"><div className="muted">{lang === 'en' ? 'Loading view…' : '正在加载视图…'}</div></div>}>
                 {tab === 'overview' && (
                   <OverviewTab
@@ -171,7 +173,7 @@ export const App: React.FC = () => {
                   />
                 )}
               </Suspense>
-            </TabBoundary>
+            </ViewBoundary>
           )}
         </main>
       </div>

@@ -3,6 +3,8 @@ import { parseProviderFile } from '../core/analyzer';
 import { normalizeUtf8Lf, parseJsonc, patchJsonc } from '../core/jsonc';
 import type { ConfigAnalysis, ParsedProviderFile, PlatformBridge, CompanionFileStatus } from '../core/types';
 import { readCompanionFiles } from '../core/workspaceLoader';
+import { WorkspaceMismatch } from '../core/workspaceRead';
+import { providerList } from '../core/providerPaths';
 
 interface Props {
   bridge: PlatformBridge | null;
@@ -16,6 +18,7 @@ interface Props {
   current: () => boolean;
   notify: (message: string, ok?: boolean) => void;
   onProviders: (files: ParsedProviderFile[]) => void;
+  onMismatch: (message: string) => void;
 }
 
 type Cache = {
@@ -46,15 +49,14 @@ function providerText(file: ParsedProviderFile, nodes: Record<string, any>[]) {
 }
 
 export function useWorkspaceCompanions({
-  bridge, workspaceEpoch, revision, loading, analysis, rawConfig, overrides, configFiles, current, notify, onProviders
+  bridge, workspaceEpoch, revision, loading, analysis, rawConfig, overrides, configFiles, current, notify, onProviders, onMismatch
 }: Props) {
   const [cache, setCache] = useState<Cache>();
   const [retry, setRetry] = useState(0);
   const latest = useRef<Cache | undefined>(undefined);
   const queues = useRef(new Map<string, Promise<boolean>>());
   const rules = analysis.expandedRuleSets;
-  const field = analysis.parsed?.[analysis.providerFieldKey];
-  const providers: any[] = Array.isArray(field) ? field : [];
+  const providers = providerList(analysis.parsed);
   // Include binding identity, not the entire draft. Undo/redo and path edits
   // invalidate the visible data in the render that changed the binding.
   const key = JSON.stringify([workspaceEpoch, retry, !!analysis.parsed,
@@ -86,6 +88,7 @@ export function useWorkspaceCompanions({
       if (alive && current()) publish({ ...result, key, localRuleSetMeta: result.localRuleSetMeta ?? Object.create(null) });
     })().catch(e => {
       if (!alive || !current()) return;
+      if (e instanceof WorkspaceMismatch) return onMismatch(e.message);
       publish({ key, localRuleSets: {}, localRuleSetMeta: {}, providerFiles: {} });
       notify('伴生文件读取失败，已暂停写入：' + e.message, false);
     });

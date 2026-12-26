@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -20,10 +21,18 @@ func hideWindow(cmd *exec.Cmd) {
 	cmd.SysProcAttr.HideWindow = true
 }
 
-func openBrowser(url string) {
-	cmd := exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
-	hideWindow(cmd)
-	_ = startDetached(cmd)
+func openBrowser(url string) error {
+	target, err := syscall.UTF16PtrFromString(url)
+	if err != nil {
+		return err
+	}
+	// Use the registered URL handler with SW_SHOWNORMAL. ShellExecute returns >32 on success.
+	open := syscall.NewLazyDLL("shell32.dll").NewProc("ShellExecuteW")
+	result, _, _ := open.Call(0, 0, uintptr(unsafe.Pointer(target)), 0, 0, 1)
+	if result <= 32 {
+		return fmt.Errorf("ShellExecuteW returned %d", result)
+	}
+	return nil
 }
 
 func applyFileOwnership(f *os.File, info os.FileInfo) error { return f.Chmod(info.Mode().Perm()) }

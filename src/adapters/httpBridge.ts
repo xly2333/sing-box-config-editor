@@ -8,6 +8,7 @@ import type {
   CheckResult,
   DirEntry,
   EnvInfo,
+  FileReadResult,
   LogResult,
   PlatformBridge,
   ServiceAction,
@@ -52,7 +53,7 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
       return { ...data, ok: false, error: data?.error || `HTTP ${res.status}` } as T;
     }
     if (!res.ok) {
-      throw Object.assign(new Error(data?.error || `HTTP ${res.status}`), { status: res.status });
+      throw Object.assign(new Error(data?.error || `HTTP ${res.status}`), { status: res.status, workDir: data?.workDir });
     }
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('服务返回了无效的 JSON 响应');
     return data as T;
@@ -108,7 +109,7 @@ export class HttpBridge implements PlatformBridge {
     }
   }
 
-  async readFile(rel: string): Promise<{ content: string; bytes: number; mtime: number }> {
+  async readFile(rel: string): Promise<FileReadResult> {
     const generation = this.generation;
     const primed = this.primedRead;
     if (primed && primed.rel === rel) {
@@ -117,7 +118,7 @@ export class HttpBridge implements PlatformBridge {
       if (generation !== this.generation) throw new Error('工作目录已切换');
       if (hit && typeof hit.content === 'string') return hit;
     }
-    const result = await reqJson<{ content: string; bytes: number; mtime: number }>(`/api/fs/read?rel=${encodeURIComponent(rel)}`);
+    const result = await reqJson<FileReadResult>(`/api/fs/read?rel=${encodeURIComponent(rel)}`);
     if (generation !== this.generation) throw new Error('工作目录已切换');
     if (typeof result.content !== 'string') throw new Error('文件响应缺少内容');
     return result;

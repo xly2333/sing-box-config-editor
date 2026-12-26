@@ -125,6 +125,13 @@ func (a *appState) dispatchAPI(w http.ResponseWriter, r *http.Request, expected 
 	}
 	switch {
 	case p == "/api/env" && r.Method == http.MethodGet:
+		if r.URL.Query().Get("probe") == "identity" {
+			// Launchers only need workspace identity. Skip core version and process discovery.
+			sendJSON(w, http.StatusOK, map[string]any{
+				"adapter": "http", "backend": "sb-edit-go", "version": appVersion, "workDir": wd,
+			})
+			return
+		}
 		b4 := detectBox4(wd, a.explicitBoxRoot)
 		bin := findSingBoxBin(wd, a.explicitBoxRoot)
 		var binPtr, verPtr *string

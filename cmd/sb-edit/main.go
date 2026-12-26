@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"mime"
@@ -18,6 +20,14 @@ import (
 	sbedit "github.com/xly2333/sing-box-config-editor"
 )
 
+func isStaticResource(rel string) bool {
+	switch strings.ToLower(path.Ext(rel)) {
+	case ".js", ".mjs", ".css", ".map", ".svg", ".png", ".ico", ".woff2", ".webmanifest", ".json":
+		return true
+	}
+	return rel == "assets" || strings.HasPrefix(rel, "assets/")
+}
+
 func (a *appState) serveStatic(w http.ResponseWriter, r *http.Request) {
 	rel := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 	if rel == "" {
@@ -25,6 +35,10 @@ func (a *appState) serveStatic(w http.ResponseWriter, r *http.Request) {
 	}
 	data, err := fs.ReadFile(a.webFS, rel)
 	if err != nil {
+		if isStaticResource(rel) {
+			http.NotFound(w, r)
+			return
+		}
 		rel = "index.html"
 		data, err = fs.ReadFile(a.webFS, rel)
 		if err != nil {
@@ -86,14 +100,27 @@ func detectDefaultWorkDir(explicitDir string) string {
 	return "."
 }
 
-func isExistingInstance(baseURL string) bool {
-	client := &http.Client{Timeout: 800 * time.Millisecond}
-	resp, err := client.Get(baseURL + "/api/env")
+func isExistingInstance(baseURL, workDir string) bool {
+	// Earlier builds ignore the query and may need several seconds to enumerate processes.
+	client := &http.Client{
+		Timeout:       8 * time.Second,
+		Transport:     &http.Transport{DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Get(baseURL + "/api/env?probe=identity")
 	if err != nil {
 		return false
 	}
 	defer resp.Body.Close()
-	return resp.StatusCode == 200
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	var info struct{ Adapter, Backend, Version, WorkDir string }
+	const limit = 64 << 10
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	return err == nil && len(data) <= limit && json.Unmarshal(data, &info) == nil &&
+		info.Adapter == "http" && info.Backend == "sb-edit-go" && info.Version == appVersion &&
+		filepath.IsAbs(info.WorkDir) && samePath(info.WorkDir, workDir)
 }
 
 func main() {
@@ -146,15 +173,22 @@ func main() {
 	url := fmt.Sprintf("http://%s", addr)
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		if runtime.GOOS == "windows" && autoOpen && !noOpen && isExistingInstance(url) {
-			openBrowser(url)
+		if runtime.GOOS == "windows" && autoOpen && !noOpen && isExistingInstance(url, st.getWorkDir()) {
+			if err := openBrowser(url); err != nil {
+				log.Fatalf("[sb-edit] open %s: %v", url, err)
+			}
 			return
 		}
 		log.Fatalf("[sb-edit] failed to listen on %s: %v", addr, err)
 	}
 	log.Printf("[sb-edit %s] listening at %s | workDir=%s", appVersion, url, st.getWorkDir())
 	if autoOpen && !noOpen {
-		go func() { time.Sleep(350 * time.Millisecond); openBrowser(url) }()
+		go func() {
+			time.Sleep(350 * time.Millisecond)
+			if err := openBrowser(url); err != nil {
+				log.Printf("[sb-edit] open %s: %v", url, err)
+			}
+		}()
 	}
 	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {

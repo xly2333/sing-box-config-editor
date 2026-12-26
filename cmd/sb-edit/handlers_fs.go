@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -9,27 +10,38 @@ import (
 
 func (a *appState) handleReadFile(w http.ResponseWriter, r *http.Request, wd string) {
 	rel := r.URL.Query().Get("rel")
+	// A missing companion may be created by the editor. Scope that result too.
+	readError := func(err error) {
+		status := http.StatusInternalServerError
+		switch {
+		case os.IsNotExist(err):
+			status = http.StatusNotFound
+		case errors.Is(err, errTooLarge):
+			status = http.StatusRequestEntityTooLarge
+		}
+		sendJSON(w, status, map[string]any{"ok": false, "workDir": wd, "error": err.Error()})
+	}
 	full, err := resolveSafeFilePath(wd, rel)
 	if err != nil {
-		sendJSON(w, 400, map[string]any{"error": err.Error()})
+		sendJSON(w, 400, map[string]any{"workDir": wd, "error": err.Error()})
 		return
 	}
 	fi, err := os.Stat(full)
 	if err != nil {
-		fileError(w, err)
+		readError(err)
 		return
 	}
 	if fi.IsDir() {
-		sendJSON(w, 400, map[string]any{"error": "目标路径是目录而非文件: " + rel})
+		sendJSON(w, 400, map[string]any{"workDir": wd, "error": "目标路径是目录而非文件: " + rel})
 		return
 	}
 	b, err := readLimited(full)
 	if err != nil {
-		fileError(w, err)
+		readError(err)
 		return
 	}
 	sendJSON(w, 200, map[string]any{
-		"rel": rel, "content": string(b), "bytes": fi.Size(), "mtime": fi.ModTime().UnixMilli(),
+		"workDir": wd, "rel": rel, "content": string(b), "bytes": fi.Size(), "mtime": fi.ModTime().UnixMilli(),
 	})
 }
 

@@ -50,6 +50,23 @@ func TestServeStaticGzipsTextAssets(t *testing.T) {
 	}
 }
 
+func TestMissingStaticResources(t *testing.T) {
+	st := &appState{webFS: fstest.MapFS{"index.html": {Data: []byte("app shell")}}}
+	for _, target := range []string{"/assets/nonexistent.js", "/assets/unknown", "/missing.js?v=1",
+		"/a.MJS", "/a.css", "/a.map", "/a.svg", "/a.png", "/a.ico", "/a.woff2", "/a.webmanifest", "/a.json"} {
+		rec := httptest.NewRecorder()
+		st.serveStatic(rec, httptest.NewRequest("GET", target, nil))
+		if rec.Code != 404 || strings.Contains(rec.Header().Get("Content-Type"), "text/html") || rec.Body.String() == "app shell" {
+			t.Errorf("missing resource fell back to app shell: %s", target)
+		}
+	}
+	rec := httptest.NewRecorder()
+	st.serveStatic(rec, httptest.NewRequest("GET", "/editor/config", nil))
+	if rec.Code != 200 || rec.Body.String() != "app shell" {
+		t.Fatal("client route must still load the app shell")
+	}
+}
+
 func TestGzipQuality(t *testing.T) {
 	for h, want := range map[string]bool{"*": true, "*;q=1, gzip;q=0": false, "GZip; Q=0.5, br": true, "gzip2": false, "gzip;q=bad": false, "br, gzip;q=0.000": false} {
 		req := httptest.NewRequest("GET", "/", nil)

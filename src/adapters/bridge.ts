@@ -7,8 +7,6 @@ export { CGNAT8_RE } from './ksuShell';
 
 type EarlyFetch = { env: Promise<EnvInfo | null>; cfg: Promise<any> };
 
-const PROBE_TIMEOUT_MS = 2000;
-
 const readJsonOrNull = (url: string, init?: RequestInit) =>
   fetch(url, init).then((r) => (r.ok ? r.json() : null)).catch(() => null);
 
@@ -23,9 +21,10 @@ export async function createPlatformBridge(): Promise<PlatformBridge> {
   const ctrl = new AbortController();
   void earlyConfig.catch(() => null);
   try {
-    const primed = early && await primedOrNull(early.env, PROBE_TIMEOUT_MS);
+    // Keep index.html's 8 s warmup budget. Windows process discovery can exceed 2 s.
+    const primed = early && await primedOrNull(early.env);
     const data = primed?.adapter === 'http' ? primed
-      : await primedOrNull(readJsonOrNull('/api/env', { signal: ctrl.signal }), PROBE_TIMEOUT_MS);
+      : await primedOrNull(readJsonOrNull('/api/env', { signal: ctrl.signal }));
     if (data && data.adapter === 'http') {
       // Hand the probe result and config read over so the first getEnv()/readFile() do not repeat round trips
       return new HttpBridge(data, { rel: 'config.json', pending: earlyConfig });

@@ -59,7 +59,12 @@ export async function serveStatic(res, pathname, acceptEncoding = '') {
   if (filePath !== distRoot && !filePath.startsWith(distPrefix)) {
     res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('Forbidden'); return;
   }
-  if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) filePath = path.join(distRoot, 'index.html');
+  if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+    if (/^assets(?:[\\/]|$)/.test(rel) || /\.(?:m?js|css|map|svg|png|ico|woff2|webmanifest|json)$/i.test(rel)) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('Not Found'); return;
+    }
+    filePath = path.join(distRoot, 'index.html');
+  }
   if (!fs.existsSync(filePath)) {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('Web UI not built yet. Run: npm run build'); return;
   }

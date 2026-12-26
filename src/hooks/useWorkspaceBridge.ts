@@ -1,5 +1,6 @@
 import { HttpBridge } from '../adapters/httpBridge';
 import { normalizeUtf8Lf } from '../core/jsonc';
+import { checkedRead, WorkspaceMismatch } from '../core/workspaceRead';
 import type { PlatformBridge, SubFetchResult, ActivateResult, WriteResult } from '../core/types';
 
 // Some W1 HTTP methods have no options argument. Supply the same directory
@@ -40,7 +41,8 @@ export function changeDirectory(b: PlatformBridge, workDir: string, expected: st
 }
 
 export function workspaceBridge(
-  b: PlatformBridge, dir: string, configFile: string, canWrite: () => boolean
+  b: PlatformBridge, dir: string, configFile: string, canWrite: () => boolean,
+  beginReadRetry?: () => () => void
 ): PlatformBridge {
   const http = b instanceof HttpBridge;
   const bodyOnly = http && /[^\x20-\x7e]/.test(dir);
@@ -54,7 +56,15 @@ export function workspaceBridge(
     setWorkDir: async () => { throw new Error('请通过工作区切换目录'); },
     listConfigFiles: b.listConfigFiles?.bind(b),
     listDir: b.listDir.bind(b),
-    readFile: b.readFile.bind(b),
+    readFile: async rel => {
+      try { return await checkedRead(b.readFile(rel), dir); }
+      catch (error) {
+        if (!(error instanceof WorkspaceMismatch)) throw error;
+        const finish = beginReadRetry?.();
+        try { return await checkedRead(b.readFile(rel), dir, true); }
+        finally { finish?.(); }
+      }
+    },
     listBackups: b.listBackups.bind(b),
     readBackup: b.readBackup.bind(b),
     readLogs: b.readLogs.bind(b),

@@ -52,6 +52,7 @@ export function checkConfigReferences(ctx: RefCheckContext, issues: LintIssue[])
   };
   checkDupTags([...outbounds, ...endpoints], 'ob', '出站/端点');
   checkDupTags(dnsServers, 'dns', 'DNS 服务器');
+  checkDupTags(providers, 'provider', '订阅源');
   checkDupTags(expandedRuleSets, 'rs', '规则集');
 
   const checkResolverRef = (val: unknown, where: string) => {

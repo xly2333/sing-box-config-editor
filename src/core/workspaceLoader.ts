@@ -1,5 +1,7 @@
 import { expandRuleSets, parseProviderFile } from './analyzerHelpers';
 import { parseJsonc } from './jsonc';
+import { WorkspaceMismatch } from './workspaceRead';
+import { providerList } from './providerPaths';
 import type { CompanionFileStatus, Box4ConfigInfo, ParsedProviderFile, PlatformBridge } from './types';
 
 // Converters / zip reader are only needed on import, so they load on demand
@@ -19,8 +21,11 @@ export async function readCompanionFiles(
   const localRuleSets: Record<string, any> = Object.create(null);
   const localRuleSetMeta: Record<string, CompanionFileStatus> = Object.create(null);
   const providerFiles: Record<string, ParsedProviderFile> = Object.create(null);
-  const providers: any[] = Array.isArray(cfg?.providers) ? cfg.providers
-    : Array.isArray(cfg?.outbound_providers) ? cfg.outbound_providers : [];
+  const providers = providerList(cfg);
+  const tagCounts = new Map<string, number>();
+  for (const p of providers) {
+    if (typeof p?.tag === 'string') tagCounts.set(p.tag, (tagCounts.get(p.tag) ?? 0) + 1);
+  }
 
   async function read(relPath: string): Promise<{ raw: string } | { missing: boolean; error: string }> {
     try {
@@ -29,6 +34,7 @@ export async function readCompanionFiles(
       if (typeof raw !== 'string') throw new Error('文件响应缺少内容');
       return { raw };
     } catch (e: any) {
+      if (e instanceof WorkspaceMismatch) throw e;
       const error = String(e?.message || e);
       // A numeric file name or an error detail must not override HTTP/OS status.
       const missing = e?.status != null ? Number(e.status) === 404
@@ -56,7 +62,11 @@ export async function readCompanionFiles(
       localRuleSetMeta[rs.tag] = { relPath, status: 'ok' };
     }),
     ...providers.map(async p => {
-      if (!p?.tag || !p?.path) return;
+      if (typeof p?.tag !== 'string' || !p.tag || !p.path) return;
+      if (tagCounts.get(p.tag) !== 1) {
+        providerFiles[p.tag] = { meta: null, nodes: [], loadError: 'Provider 标签重复，无法确定伴生文件' };
+        return;
+      }
       const relPath = String(p.path).replace(/^\.\//, '');
       const file = await read(relPath);
       if ('error' in file) {

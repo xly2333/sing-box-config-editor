@@ -66,6 +66,30 @@ func expect(t *testing.T, w *httptest.ResponseRecorder, status int) fields {
 	return v
 }
 
+func TestReadWorkspaceSnapshot(t *testing.T) {
+	first, second := t.TempDir(), t.TempDir()
+	fixture(t, first, "config.json", "{\"a\":true}")
+	fixture(t, second, "config.json", "{}")
+	fixture(t, second, "source/local.json", "[]")
+	a := &appState{workDir: first}
+	old := request(a, "/api/fs/read?rel=config.json", nil)
+	expect(t, request(a, "/api/env/workdir", fields{"workDir": second}, first), 200)
+	env := expect(t, request(a, "/api/env?probe=identity", nil), 200)
+	got := expect(t, old, 200)
+	if got["workDir"] != first || got["content"] != "{\"a\":true}" || env["workDir"] != second {
+		t.Fatal("late config lost its original workspace")
+	}
+	for _, rel := range []string{"config.json", "source/local.json", "source/missing.json"} {
+		status := 200
+		if rel == "source/missing.json" {
+			status = 404
+		}
+		if expect(t, request(a, "/api/fs/read?rel="+rel, nil), status)["workDir"] != second {
+			t.Fatal("wrong read workspace for", rel)
+		}
+	}
+}
+
 func TestWorkspaceScopeAndBody(t *testing.T) {
 	wd, other := t.TempDir(), t.TempDir()
 	a := &appState{workDir: wd}
@@ -97,7 +121,9 @@ func TestWorkspaceScopeAndBody(t *testing.T) {
 	if err := os.Truncate(path, maxJSONBodyBytes+1); err != nil {
 		t.Fatal(err)
 	}
-	expect(t, request(a, "/api/fs/read?rel=config.json", nil), 413)
+	if expect(t, request(a, "/api/fs/read?rel=config.json", nil), 413)["workDir"] != a.getWorkDir() {
+		t.Fatal("oversized read lost its workspace")
+	}
 }
 
 func TestStrictBackupsAndConcurrentSaves(t *testing.T) {

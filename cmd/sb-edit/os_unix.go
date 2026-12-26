@@ -14,7 +14,7 @@ import (
 
 func hideWindow(cmd *exec.Cmd) {}
 
-func openBrowser(url string) {}
+func openBrowser(url string) error { return nil }
 
 func applyFileOwnership(f *os.File, info os.FileInfo) error {
 	st, ok := info.Sys().(*syscall.Stat_t)

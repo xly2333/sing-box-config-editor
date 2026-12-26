@@ -126,6 +126,7 @@ function checkWorkspace(workDir, req, body) {
 }
 
 const server = http.createServer(async (req, res) => {
+  let readDir;
   try {
     let url;
     try { url = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`); } catch {
@@ -136,6 +137,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 403, { error: 'Forbidden cross-origin or untrusted Host request' });
     }
     const workDir = currentWorkDir;
+    if (pathname === '/api/fs/read' && req.method === 'GET') readDir = workDir;
     const body = req.method === 'POST' && pathname.startsWith('/api/') ? await readBody(req) : {};
     const guard = () => checkWorkspace(workDir, req, body);
     const mutate = fn => enqueueMutation(() => { guard(); return fn(); });
@@ -154,7 +156,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (res.destroyed) return;
     const status = err.statusCode || 500;
-    sendJson(res, status, { ok: false, error: status === 500 ? '服务器操作失败，请检查文件及权限' : err.message });
+    sendJson(res, status, { ok: false, workDir: readDir, error: status === 500 ? '服务器操作失败，请检查文件及权限' : err.message });
   }
 });
 
@@ -201,10 +203,10 @@ async function route(req, res, url, workDir, body) {
   if (pathname === '/api/fs/read' && req.method === 'GET') {
     const rel = url.searchParams.get('rel') || '';
     const full = resolveSafeFilePath(workDir, rel);
-    if (!fs.existsSync(full)) return sendJson(res, 404, { error: `文件不存在: ${rel}` });
-    const stat = fs.statSync(full);
-    if (stat.isDirectory()) return sendJson(res, 400, { error: `目标路径是目录: ${rel}` });
-    return sendJson(res, 200, { rel, content: readText(full), bytes: stat.size, mtime: stat.mtimeMs });
+    const stat = fs.statSync(full, { throwIfNoEntry: false });
+    if (!stat) return sendJson(res, 404, { workDir, error: `文件不存在: ${rel}` });
+    if (stat.isDirectory()) return sendJson(res, 400, { workDir, error: `目标路径是目录: ${rel}` });
+    return sendJson(res, 200, { workDir, rel, content: readText(full), bytes: stat.size, mtime: stat.mtimeMs });
   }
   if ((pathname === '/api/fs/write' || pathname === '/api/file') && req.method === 'POST') {
     const { rel, content } = body;

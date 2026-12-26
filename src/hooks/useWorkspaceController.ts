@@ -6,6 +6,7 @@ import { analyzeConfig } from '../core/analyzer';
 import { bundleProviderMeta, updateProviderMeta } from '../core/providerLint';
 import type { ProviderFileMeta } from '../core/types';
 import { normalizeUtf8Lf } from '../core/jsonc';
+import { checkedRead, sameDirectory, WorkspaceMismatch } from '../core/workspaceRead';
 import type { Box4ConfigInfo, CheckResult, EnvInfo, PlatformBridge } from '../core/types';
 import { useConfigHistory } from './useConfigHistory';
 import { changeDirectory, workspaceBridge } from './useWorkspaceBridge';
@@ -14,11 +15,17 @@ import { useWorkspaceOps } from './useWorkspaceOps';
 
 type Identity = { dir: string; file: string; revision: number };
 
+function fileNames(value: unknown): string[] {
+  return Array.isArray(value) ? [...new Set(value.filter((s): s is string => typeof s === 'string' && !!s.trim()))] : [];
+}
+
 async function discover(b: PlatformBridge) {
-  const info = await b.getEnv();
-  if (!info.workDir) throw new Error('未识别工作目录');
-  const files = info.configFiles?.length ? info.configFiles : await b.listConfigFiles?.();
-  return { info, files: files?.length ? files : ['config.json'] };
+  const env = await b.getEnv();
+  if (typeof env.workDir !== 'string' || !env.workDir.trim()) throw new Error('未识别工作目录');
+  const names = fileNames(env.configFiles);
+  const list = names.length ? names : fileNames(await b.listConfigFiles?.());
+  const files = list.length ? list : ['config.json'];
+  return { info: { ...env, configFiles: files }, files };
 }
 
 export function useWorkspaceController(showCode: () => void, createBridge = createPlatformBridge, lang: 'zh' | 'en' = 'zh') {
@@ -33,6 +40,8 @@ export function useWorkspaceController(showCode: () => void, createBridge = crea
   const [toast, setToast] = useState<{ msg: string; ok: boolean } | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const readRetries = useRef(0);
   const [check, setCheck] = useState<{ epoch: number; revision: number; result?: CheckResult }>();
   const [failure, setFailure] = useState('');
   const [workspaceEpoch, setEpoch] = useState(0);
@@ -74,6 +83,8 @@ export function useWorkspaceController(showCode: () => void, createBridge = crea
 
   function advance() {
     const epoch = ++workspaceEpochRef.current;
+    readRetries.current = 0;
+    setRetrying(false);
     setCompanionFiles([]);
     setEpoch(epoch);
     setCheck(undefined);
@@ -86,12 +97,24 @@ export function useWorkspaceController(showCode: () => void, createBridge = crea
   function current(epoch = workspaceEpoch) {
     return sameFile(epoch) && queued.current === committed && latest.current.revision === revision;
   }
-  function canApply() { return current() && !busyLockRef.current && !failure; }
+  function writable() { return !busyLockRef.current && !readRetries.current && !failure; }
+  function canApply() { return current() && writable(); }
+
+  // Parallel companions can retry independently. A late completion must
+  // never unlock the next workspace or another pending retry.
+  function beginReadRetry() {
+    if (!sameFile()) throw new WorkspaceMismatch();
+    readRetries.current++;
+    setRetrying(true);
+    return () => {
+      if (sameFile() && --readRetries.current === 0) setRetrying(false);
+    };
+  }
 
   // Keep the tab bridge stable during ordinary typing. Draft callbacks below
   // also check revision, including remote-inline imports from an unmounted tab.
   const bridge = useMemo(() => source && workspaceBridge(source, expectedWorkDir, activeConfigFile,
-    () => sameFile() && !failure && !busyLockRef.current),
+    () => sameFile() && writable(), beginReadRetry),
     [source, expectedWorkDir, activeConfigFile, workspaceEpoch, failure]);
 
   function updateConfig(next: Parameters<typeof history.updateConfig>[0]) {
@@ -117,6 +140,7 @@ export function useWorkspaceController(showCode: () => void, createBridge = crea
     const epoch = advance();
     setLoading(true);
     let moved = '';
+    let mixed = false;
     try {
       if (directory) {
         const result = await changeDirectory(b, directory, expectedWorkDir);
@@ -125,21 +149,32 @@ export function useWorkspaceController(showCode: () => void, createBridge = crea
         if (!current(epoch)) return;
       }
       const desired = target ?? activeConfigFile;
-      const early = b.readFile(desired);
-      void early.catch(() => {});
-      const { info, files } = await discover(b);
-      if (!current(epoch)) return;
       const expected = moved || (failure && !target ? '' : expectedWorkDir);
-      if (expected && info.workDir !== expected) {
-        setFailure('后端工作目录已改变，已暂停写入。重新加载将读取后端当前目录。');
-        throw new Error('工作目录不匹配');
+      // Keep both requests parallel. Only a mixed snapshot gets one fresh pair.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const early = b.readFile(desired);
+        void early.catch(() => {});
+        const { info, files } = await discover(b);
+        if (!current(epoch)) return;
+        if (expected && !sameDirectory(info.workDir, expected)) {
+          setFailure('后端工作目录已改变，已暂停写入。重新加载将读取后端当前目录。');
+          throw new Error('工作目录不匹配');
+        }
+        const chosen = target || (files.includes(desired) ? desired : files[0]);
+        try {
+          const read = chosen === desired ? early : b.readFile(chosen);
+          const { content } = await checkedRead(read, info.workDir, mixed);
+          if (!current(epoch)) return;
+          if (typeof content !== 'string') throw new Error('文件内容无效');
+          reset(content, chosen, info, files);
+          if (directory || target) notify('已切换至 ' + chosen);
+          return;
+        } catch (e) {
+          if (!current(epoch)) return;
+          if (!(e instanceof WorkspaceMismatch) || attempt > 0) throw e;
+          mixed = true;
+        }
       }
-      const chosen = target || (files.includes(desired) ? desired : files[0]);
-      const { content } = await (chosen === desired ? early : b.readFile(chosen));
-      if (!current(epoch)) return;
-      if (typeof content !== 'string') throw new Error('文件内容无效');
-      reset(content, chosen, info, files);
-      if (directory || target) notify('已切换至 ' + chosen);
     } catch (e: any) {
       if (!current(epoch)) return;
       let message = '工作区读取失败，已保留原草稿：' + e.message;
@@ -153,7 +188,7 @@ export function useWorkspaceController(showCode: () => void, createBridge = crea
         }
       }
       if (!current(epoch)) return;
-      if (!env) setFailure(message);
+      if (!env || mixed || e instanceof WorkspaceMismatch) setFailure(message);
       notify(message, false);
     } finally {
       if (workspaceEpochRef.current === epoch) {
@@ -205,6 +240,7 @@ export function useWorkspaceController(showCode: () => void, createBridge = crea
 
   const companions = useWorkspaceCompanions({ bridge, workspaceEpoch, revision, loading: loading || !!failure,
     analysis, rawConfig, overrides, configFiles, current, notify,
+    onMismatch: message => { advance(); setFailure(message); },
     onProviders: files => setCompanionFiles(previous => updateProviderMeta(previous, files)) });
 
   async function refreshEnvStatus() {
@@ -213,7 +249,7 @@ export function useWorkspaceController(showCode: () => void, createBridge = crea
     try {
       const { info, files } = await discover(source);
       if (id !== refreshId.current || !canApply()) return;
-      if (info.workDir !== expectedWorkDir) {
+      if (!sameDirectory(info.workDir, expectedWorkDir)) {
         advance();
         setFailure('后端工作目录已切换，原草稿已保留，已暂停写入。重新加载将读取后端当前目录。');
         return;
@@ -352,7 +388,7 @@ export function useWorkspaceController(showCode: () => void, createBridge = crea
   const validCheck = check?.epoch === workspaceEpoch && check.revision === revision ? check : undefined;
   return {
     ...companions, ...ops, workspaceEpoch, expectedWorkDir, env, bridge, configFiles, activeConfigFile,
-    rawConfig, savedConfig, activeBox4, analysis, revision, isDirty, toast, loading, saving, failure,
+    rawConfig, savedConfig, activeBox4, analysis, revision, isDirty, toast, loading, saving: saving || retrying, failure,
     checking: !!validCheck && !validCheck.result, checkResult: validCheck?.result ?? null,
     undoCount: history.undoCount, redoCount: history.redoCount, updateConfig,
     handleUndo: history.handleUndo, handleRedo: history.handleRedo,

@@ -1,6 +1,6 @@
 import { parseProviderFile } from './analyzerHelpers';
 import { PROXY_OUTBOUND_TYPES } from './outboundTypes';
-import { fileKey, relativeFile, sameFile } from './providerPaths';
+import { fileKey, providerList, relativeFile, sameFile } from './providerPaths';
 import type { AnalyzeOptions, ExpandedRuleSet, LintIssue, ParsedProviderFile, ProviderFileMeta } from './types';
 import { en } from '../i18n/en';
 import { zh } from '../i18n/zh';
@@ -49,21 +49,17 @@ export function checkLocalProviders(cfg: Record<string, any>, ruleSets: Expanded
   const paths = new Set<string>(), urls = new Set<string>();
   const otherPaths: string[] = [];
   let duplicatePath = false, duplicateUrl = false;
-  // Both extension spellings can coexist. A reference in either owns its file.
-  for (const list of [cfg.outbound_providers, cfg.providers]) {
-    if (!Array.isArray(list)) continue;
-    for (const provider of list) {
-      const path = typeof provider?.path === 'string' ? provider.path.trim() : '';
-      const url = typeof provider?.download_url === 'string' ? provider.download_url.trim() : '';
-      if (path) {
-        const key = fileKey(path);
-        if (!key) otherPaths.push(path);
-        if (paths.has(key || path)) duplicatePath = true;
-        paths.add(key || path);
-      }
-      if (url && urls.has(url)) duplicateUrl = true;
-      if (url) urls.add(url);
+  for (const provider of providerList(cfg)) {
+    const path = typeof provider?.path === 'string' ? provider.path.trim() : '';
+    const url = typeof provider?.download_url === 'string' ? provider.download_url.trim() : '';
+    if (path) {
+      const key = fileKey(path);
+      if (!key) otherPaths.push(path);
+      if (paths.has(key || path)) duplicatePath = true;
+      paths.add(key || path);
     }
+    if (url && urls.has(url)) duplicateUrl = true;
+    if (url) urls.add(url);
   }
   const unused = new Map<string, string>();
   for (const file of options.companionFiles ?? []) {

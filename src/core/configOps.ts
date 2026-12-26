@@ -1,5 +1,6 @@
 import { toStringArray } from './analyzerHelpers';
 import { outboundTags } from './outboundTypes';
+import { getProviderKey, providerKeys, providerList } from './providerPaths';
 import { insertJsoncArrayItem, moveJsoncArrayItem, parseJsonc, patchJsonc, removeJsoncArrayItem } from './jsonc';
 import {
   cleanOutboundReferencesAfterDelete,
@@ -14,10 +15,6 @@ export {
   updateInlineNodeInConfig
 } from './inlineNodeOps';
 
-function getProviderKey(cfg: any): 'providers' | 'outbound_providers' {
-  return !Array.isArray(cfg?.providers) && Array.isArray(cfg?.outbound_providers) ? 'outbound_providers' : 'providers';
-}
-
 function getGroupProviderKey(ob: any): 'providers' | 'outbound_providers' {
   return ob?.outbound_providers !== undefined && ob?.providers === undefined ? 'outbound_providers' : 'providers';
 }
@@ -27,8 +24,6 @@ export function isGroupUsingProvider(ob: any, providerTag: string): boolean {
   if (ob.use_all_providers) return true;
   return providerKeys.some(k => toStringArray(ob[k]).includes(providerTag));
 }
-
-const providerKeys = ['providers', 'outbound_providers'] as const;
 
 function unbind(raw: string, cfg: any, idx: number, tag: string, available: Set<string>, deleting: boolean): string | null {
   const ob = cfg.outbounds[idx];
@@ -62,8 +57,7 @@ export function setProviderGroupBinding(raw: string, providerTag: string, groupT
   const { data: cfg } = parseJsonc<any>(raw);
   if (!cfg || !Array.isArray(cfg.outbounds) || !providerTag || !groupTag) return raw;
 
-  const pKey = getProviderKey(cfg);
-  const allProvTags: string[] = (Array.isArray(cfg[pKey]) ? cfg[pKey] : [])
+  const allProvTags: string[] = providerList(cfg)
     .map((p: any) => String(p?.tag || '').trim())
     .filter(Boolean);
   if (!allProvTags.includes(providerTag)) allProvTags.push(providerTag);
@@ -127,7 +121,7 @@ export function removeProviderFromConfig(raw: string, idx: number, tag: string):
   const key = getProviderKey(cfg);
   if (!tag || !Array.isArray(cfg?.[key]) || cfg[key][idx]?.tag !== tag) return raw;
   const available = new Set<string>();
-  cfg[key].forEach((p: any, i: number) => { if (i !== idx && p?.tag) available.add(p.tag); });
+  providerList(cfg).forEach(p => { if (p !== cfg[key][idx] && p?.tag) available.add(p.tag); });
   let next = removeJsoncArrayItem(raw, [key], idx);
   if (!available.has(tag) && Array.isArray(cfg.outbounds)) {
     for (let i = 0; i < cfg.outbounds.length; i++) {

@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { chromium } from 'playwright-core';
 import { measureDeslop } from './verify-browser-deslop.mjs';
-import { checkSavedBytes, checkSkipped } from './verify-browser-safety.mjs';
+import { checkSavedBytes, checkSkipped, readDraft } from './verify-browser-safety.mjs';
 import { SAMPLE_CONFIG, VERSION, checkIdentity, waitForServer, withPage, withServer, withVerification } from './verify-browser-sandbox.mjs';
 import { positive, sampleCount, validateSample } from './verify-perf-guards.mjs';
 
@@ -96,6 +96,22 @@ test('WCAG: detect alpha blending on the second primary, card body and gutter', 
     for (const kind of ['primary', 'card', 'gutter']) assert.ok(violations.some(v => v.detail.includes(' ' + kind + ' ')));
   })));
 
+test('a slow Windows env probe keeps the HTTP workspace and reuses the first request', () =>
+  withVerification((browser, box) => withServer(box, 'sb-edit-go', ({ baseUrl }) =>
+    withPage(browser, { width: 1280, height: 800 }, async page => {
+      let probes = 0;
+      await page.route('**/api/env', async route => {
+        probes++;
+        await new Promise(resolve => setTimeout(resolve, 2500));
+        await route.continue();
+      });
+      await page.goto(baseUrl);
+      await page.locator('.topbar-select:enabled').waitFor();
+      assert.equal(probes, 1, 'slow startup must not trigger a second process scan');
+      assert.ok(await page.locator('.topbar-brand .badge-sky').isVisible());
+      await page.locator('.topology-grid').waitFor();
+    }))));
+
 test('D-P1-26: partial initialization rolls back its root', async t => {
   const mkdir = fs.mkdirSync;
   let root;
@@ -141,6 +157,53 @@ test('D-P1-25/26: concurrent Node and Go instances, failed context and browser c
 });
 
 for (const backend of ['node-portable', 'sb-edit-go']) {
+  test(backend + ': ASB-04 discard A prefetch before rendering or saving B, ASB-07 malformed configFiles', () =>
+    withVerification((browser, box) => withServer(box, backend, ({ baseUrl, workDir }) =>
+      withPage(browser, { width: 1280, height: 800 }, async page => {
+        const next = path.join(workDir, '..', 'alternate');
+        const original = '{"log":{"level":"warn"}}';
+        fs.mkdirSync(next);
+        fs.writeFileSync(path.join(next, 'config.json'), original);
+        const read = '/api/fs/read?rel=config.json';
+        const stale = await (await fetch(baseUrl + read)).json();
+        assert.equal(stale.workDir, workDir);
+        const switched = await fetch(baseUrl + '/api/env/workdir', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ workDir: next, expectedWorkDir: workDir })
+        });
+        assert.equal((await switched.json()).workDir, next);
+
+        const errors = [], writes = [];
+        let reads = 0, locked = false;
+        page.on('pageerror', e => errors.push(e.name));
+        await page.route('**/api/env', async route => {
+          const env = await (await route.fetch()).json();
+          await route.fulfill({ json: { ...env, configFiles: 'config.json' } });
+        });
+        await page.route(url => url.pathname + url.search === read, async route => {
+          if (++reads === 1) return route.fulfill({ json: stale });
+          locked = await page.locator('.topbar .btn-primary').isDisabled();
+          await page.keyboard.press('Control+s');
+          await route.continue();
+        });
+        await page.route('**/api/fs/write', async route => {
+          const { expectedWorkDir, content } = route.request().postDataJSON();
+          writes.push([expectedWorkDir, content]);
+          await route.fulfill({ json: { ok: true } });
+        });
+        await page.goto(baseUrl);
+        await page.locator('.topbar-select:enabled').waitFor();
+        assert.deepEqual([reads, locked, writes.length], [2, true, 0]);
+        assert.equal(await readDraft(page), original);
+        const draft = '// B\n' + original;
+        await page.locator('.code-editor-area').fill(draft);
+        await page.locator('.topbar .btn-primary').click();
+        await page.locator('.toast-ok').waitFor();
+        assert.deepEqual(writes, [[next, draft]]);
+        assert.deepEqual(errors, []);
+        assert.equal(fs.readFileSync(path.join(next, 'config.json'), 'utf8'), original);
+      }))));
+
   test(backend + ': save, backup, skipped activation and explicit retry', () =>
     withVerification((_, box) => withServer(box, backend, async ({ baseUrl, workDir }) => {
       const post = async (endpoint, body, status) => {
