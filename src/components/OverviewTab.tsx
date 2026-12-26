@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity, AlertCircle, AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, ExternalLink, FolderOpen,
   Info, LifeBuoy, Play, RefreshCw, RotateCw, ShieldCheck, Square, Terminal, Wrench
@@ -51,21 +51,27 @@ export const OverviewTab: React.FC<Props> = ({
   const [loadingLogs, setLoadingLogs] = useState(false);
   const [logFilter, setLogFilter] = useState('');
   const [showAllIssues, setShowAllIssues] = useState(false);
+  const logRequest = useRef(0);
+  const [logError, setLogError] = useState('');
 
   useEffect(() => {
     if (env?.workDir) setWorkDirInput(env.workDir);
   }, [env?.workDir]);
 
   const fetchLogs = async (rel?: string) => {
+    const id = ++logRequest.current;
+    const requested = rel || undefined;
     setLoadingLogs(true);
+    setLogError('');
     try {
-      const res = await bridge.readLogs(rel || undefined, 160);
+      const res = await bridge.readLogs(requested, 160);
+      if (id !== logRequest.current) return;
       setLogs(res);
-      if (res.file) setLogFile(res.file);
+      setLogFile(res.file || requested || '');
     } catch (e: any) {
-      onNotify(`读取日志失败: ${e?.message || e}`, false);
+      if (id === logRequest.current) setLogError(`读取日志失败：${e?.message || e}`);
     } finally {
-      setLoadingLogs(false);
+      if (id === logRequest.current) setLoadingLogs(false);
     }
   };
 
@@ -205,7 +211,7 @@ export const OverviewTab: React.FC<Props> = ({
           <div className="field">
             <label>sing-box 工作目录（包含 config.json 与 source/）</label>
             <div className="row">
-              <input
+              <input aria-label="sing-box 工作目录"
                 className="input mono flex-1"
                 value={workDirInput}
                 onChange={(e) => setWorkDirInput(e.target.value)}
@@ -292,10 +298,10 @@ export const OverviewTab: React.FC<Props> = ({
           </h2>
           <div className="row">
             {logs?.available && logs.available.length > 1 && (
-              <select
+              <select aria-label="日志文件"
                 className="select w-auto input-compact"
                 value={logFile}
-                onChange={(e) => { setLogFile(e.target.value); void fetchLogs(e.target.value); }}
+                onChange={(e) => { void fetchLogs(e.target.value); }}
               >
                 {logs.available.map((f) => (
                   <option key={f} value={f}>{f}</option>
@@ -308,9 +314,10 @@ export const OverviewTab: React.FC<Props> = ({
             </button>
           </div>
         </div>
+        {logError && <div className="issue-item issue-error" role="alert">{logError}</div>}
         {logs ? (
           <>
-            <input className="input mono" placeholder="按关键词过滤日志（如 error / 429 / tailscale / hijack）" value={logFilter} onChange={(e) => setLogFilter(e.target.value)} />
+            <input aria-label="按关键词过滤日志" className="input mono" placeholder="按关键词过滤日志（如 error / 429 / tailscale / hijack）" value={logFilter} onChange={(e) => setLogFilter(e.target.value)} />
             <div className="terminal">
               {(logFilter.trim()
                 ? (logs.content || '').split('\n').filter((l) => l.toLowerCase().includes(logFilter.trim().toLowerCase())).join('\n')

@@ -84,23 +84,23 @@ const RulesContent: React.FC<Props> = props => {
   return (
     <>
       <div className="subnav-bar">
-        <button className={`subnav-pill ${subView === 'all' ? 'active' : ''}`} onClick={() => setSubView('all')}>
+        <button aria-pressed={subView === 'all'} className={`subnav-pill ${subView === 'all' ? 'active' : ''}`} onClick={() => setSubView('all')}>
           <LayoutGrid className="ico-sm" strokeWidth={1.75} />
           全部
         </button>
-        <button className={`subnav-pill ${subView === 'local' ? 'active' : ''}`} onClick={() => setSubView('local')}>
+        <button aria-pressed={subView === 'local'} className={`subnav-pill ${subView === 'local' ? 'active' : ''}`} onClick={() => setSubView('local')}>
           <FileText className="ico-sm" strokeWidth={1.75} />
           本地规则 ({localTags.length})
         </button>
-        <button className={`subnav-pill ${subView === 'dns' ? 'active' : ''}`} onClick={() => setSubView('dns')}>
+        <button aria-pressed={subView === 'dns'} className={`subnav-pill ${subView === 'dns' ? 'active' : ''}`} onClick={() => setSubView('dns')}>
           <Radio className="ico-sm" strokeWidth={1.75} />
           DNS ({dnsRulesCount})
         </button>
-        <button className={`subnav-pill ${subView === 'route' ? 'active' : ''}`} onClick={() => setSubView('route')}>
+        <button aria-pressed={subView === 'route'} className={`subnav-pill ${subView === 'route' ? 'active' : ''}`} onClick={() => setSubView('route')}>
           <Split className="ico-sm" strokeWidth={1.75} />
           路由与规则集 ({routeRulesCount})
         </button>
-        <button className={`subnav-pill ${subView === 'sim' ? 'active' : ''}`} onClick={() => setSubView('sim')}>
+        <button aria-pressed={subView === 'sim'} className={`subnav-pill ${subView === 'sim' ? 'active' : ''}`} onClick={() => setSubView('sim')}>
           <FlaskConical className="ico-sm" strokeWidth={1.75} />
           命中模拟器
         </button>
@@ -118,7 +118,7 @@ const RulesContent: React.FC<Props> = props => {
             </h2>
             <div className="segmented">
               {localTags.map((tag) => (
-                <button key={tag} className={activeTag === tag ? 'active' : ''} onClick={() => { setSelectedTag(tag); setBulkInput(''); }}>
+                <button key={tag} className={activeTag === tag ? 'active' : ''} aria-pressed={activeTag === tag} onClick={() => { setSelectedTag(tag); setBulkInput(''); }}>
                   {tag === 'proxy' ? '强制代理 (proxy)' : tag === 'direct' ? '强制直连 (direct)' : tag === 'block' ? '屏蔽拦截 (block)' : tag}
                 </button>
               ))}
@@ -133,7 +133,7 @@ const RulesContent: React.FC<Props> = props => {
           <div className="grid-2">
             <div className="field">
               <label>默认添加类型（经典规则前缀与 IP CIDR 会自动识别归类）</label>
-              <select className="select" value={addField} onChange={(e) => setAddField(e.target.value as RuleField)}>
+              <select aria-label="匹配字段" className="select" value={addField} onChange={(e) => setAddField(e.target.value as RuleField)}>
                 {ALL_FIELDS.map((k) => (
                   <option key={k} value={k}>{FIELD_LABELS[k]}</option>
                 ))}
@@ -142,7 +142,7 @@ const RulesContent: React.FC<Props> = props => {
             <div className="field">
               <label>智能批量导入（兼容 Surge/Clash/QX 经典规则 DOMAIN-SUFFIX,xx / ||ad^ / +.xx 及纯域名）</label>
               <div className="row">
-                <textarea
+                <textarea aria-label="批量匹配内容"
                   className="textarea mono flex-1"
                   rows={1}
                   placeholder={addField === 'port' ? '如: 41641 3478' : addField === 'package_name' ? '如: com.miHoYo.Yuanshen' : '例如: example.com 或 DOMAIN-SUFFIX,openai.com,Proxy'}
@@ -219,7 +219,7 @@ const RulesContent: React.FC<Props> = props => {
           <div className="grid-3">
             <div className="field">
               <label>测试目标（域名 / IP:端口 / IPv6 / Android 包名）</label>
-              <input
+              <input aria-label="测试目标"
                 className="input mono"
                 value={simDomain}
                 onChange={(e) => setSimDomain(e.target.value)}
@@ -229,10 +229,10 @@ const RulesContent: React.FC<Props> = props => {
             <div className="field">
               <label>Clash 模式 & 传输层协议</label>
               <div className="row">
-                <select className="select flex-1" value={effectiveSimMode} onChange={(e) => setSimMode(e.target.value)}>
+                <select aria-label="模拟模式" className="select flex-1" value={effectiveSimMode} onChange={(e) => setSimMode(e.target.value)}>
                   {analysis.clashModes.map((m) => <option key={m} value={m}>{m}</option>)}
                 </select>
-                <select className="select flex-1" value={simNet} onChange={(e) => setSimNet(e.target.value as 'tcp' | 'udp')}>
+                <select aria-label="模拟网络类型" className="select flex-1" value={simNet} onChange={(e) => setSimNet(e.target.value as 'tcp' | 'udp')}>
                   <option value="tcp">TCP</option>
                   <option value="udp">UDP</option>
                 </select>
@@ -241,11 +241,11 @@ const RulesContent: React.FC<Props> = props => {
             <div className="field">
               <label>DNS 查询 / 路由 IP 版本</label>
               <div className="row">
-                <select className="select flex-1" value={simQtype} onChange={(e) => setSimQtype(e.target.value as 'A' | 'AAAA')}>
+                <select aria-label="DNS 查询类型" className="select flex-1" value={simQtype} onChange={(e) => setSimQtype(e.target.value as 'A' | 'AAAA')}>
                   <option value="A">DNS A (IPv4)</option>
                   <option value="AAAA">DNS AAAA (IPv6)</option>
                 </select>
-                <select className="select flex-1" value={simIpVer} onChange={(e) => setSimIpVer(Number(e.target.value) as 4 | 6)}>
+                <select aria-label="IP 版本" className="select flex-1" value={simIpVer} onChange={(e) => setSimIpVer(Number(e.target.value) as 4 | 6)}>
                   <option value={4}>路由 IPv4</option>
                   <option value={6}>路由 IPv6</option>
                 </select>

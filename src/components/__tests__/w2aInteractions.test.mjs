@@ -84,4 +84,31 @@ test('multi-line Tab and Shift+Tab keep selection and exclude trailing column ze
   await area.evaluate(el => el.setSelectionRange(8, 8));
   await p.keyboard.press('Tab');
   assert.equal(await area.inputValue(), 'a\n  one\n    one\nlast');
-})
+});
+
+test('AS4-P1-03 Escape releases native forward and backward Tab without an edit', async t => {
+  const p = await mount(t, true);
+  const area = p.getByRole('textbox', { name: '配置源码' });
+  const initial = await area.inputValue();
+  assert.match(await area.evaluate(el => document.getElementById(el.getAttribute('aria-describedby')).textContent), /Shift\+Tab/);
+  for (const key of ['Tab', 'Shift+Tab']) {
+    await area.focus();
+    await p.keyboard.press('Escape');
+    await p.keyboard.press(key);
+    assert.equal(await area.evaluate(el => el === document.activeElement), false);
+    assert.equal(await area.inputValue(), initial);
+  }
+});
+
+test('AS4-P2-01 cancelling activation, rename or deletion restores focus to the enabled trigger', async t => {
+  const p = await mount(t);
+  for (const name of ['切换生效', '重命名', '删除']) {
+    const button = p.locator('.sub-card').getByRole('button', { name, exact: true });
+    await button.click();
+    await p.getByRole('dialog').waitFor();
+    assert.equal(await button.isEnabled(), true);
+    await p.keyboard.press('Escape');
+    await p.getByRole('dialog').waitFor({ state: 'detached' });
+    assert.equal(await button.evaluate(el => el === document.activeElement), true);
+  }
+});

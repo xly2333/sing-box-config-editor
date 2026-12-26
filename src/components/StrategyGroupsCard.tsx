@@ -1,6 +1,6 @@
 import { StrategyProbe } from './strategyProbe';
 import { toStringArray } from '../core/analyzerHelpers';
-import { isGroup, isTag } from './providerPaths';
+import { isGroup, isTag, allProviders, setAllProviders, uniqueTag } from './providerPaths';
 import { ArrowLeft, Plus, X } from 'lucide-react';
 import React, { useMemo, useState } from 'react';
 import { filterNodesByPattern } from '../core/analyzer';
@@ -35,8 +35,7 @@ export const StrategyGroupsCard: React.FC<Props> = ({
   onNotify
 }) => {
   const { confirm, prompt } = useDialog();
-  const pKey = analysis.providerFieldKey;
-  const providers: any[] = useMemo(() => Array.isArray(analysis.parsed?.[pKey]) ? analysis.parsed[pKey] : [], [analysis.parsed, pKey]);
+  const providers = useMemo(() => allProviders(analysis), [analysis]);
   const outbounds: any[] = Array.isArray(analysis.parsed?.outbounds) ? analysis.parsed.outbounds : [];
   const inlineNodes = analysis.inlineNodes;
 
@@ -45,11 +44,15 @@ export const StrategyGroupsCard: React.FC<Props> = ({
     [outbounds]
   );
 
-  const [selectedTag, setSelectedTag] = useState('');
+  const ambiguousGroups = groupOutbounds.some(({ o }) => !uniqueTag(outbounds, o.tag));
+  const [choice, setChoice] = useState<{ index: number; tag: string }>();
   const [childToAdd, setChildToAdd] = useState('');
-
-  const selected = groupOutbounds.find(({ o }) => o.tag === selectedTag) ?? groupOutbounds[0];
+  // Preserve a unique selection across insertions. Never pick the first of two equal tags.
+  const matching = groupOutbounds.filter(({ o }) => o.tag === choice?.tag);
+  const selected = matching.find(({ idx }) => idx === choice?.index) ??
+    (matching.length === 1 ? matching[0] : groupOutbounds[0]);
   const activeGroup = selected?.o;
+  const duplicate = activeGroup && !uniqueTag(outbounds, activeGroup.tag);
   const activeGroupIdx = selected?.idx ?? -1;
   const activeStaticChildren = toStringArray(activeGroup?.outbounds);
   const invalidChildren = activeGroup?.outbounds !== undefined &&
@@ -110,7 +113,7 @@ export const StrategyGroupsCard: React.FC<Props> = ({
       return;
     }
     onUpdateConfig(updated);
-    setSelectedTag(nextTag.trim());
+    setChoice({ index: activeGroupIdx, tag: nextTag.trim() });
     onNotify(`已将策略组重命名为「${nextTag.trim()}」并同步全部引用`);
   };
 
@@ -126,7 +129,7 @@ export const StrategyGroupsCard: React.FC<Props> = ({
     const next = removeOutboundGroupFromConfig(rawConfig, activeGroupIdx);
     if (next === rawConfig) return onNotify('未删除，无法安全清理引用，请检查组成员和兜底出站', false);
     onUpdateConfig(next);
-    setSelectedTag('');
+    setChoice(undefined);
     onNotify(`已删除策略组「${activeGroup.tag}」并清理关联引用`);
   };
 
@@ -173,11 +176,11 @@ export const StrategyGroupsCard: React.FC<Props> = ({
         </h2>
         <div className="row">
           {outbounds.some((o) => o?.type === 'urltest' && o?.include) && (
-            <button className="btn btn-sm" onClick={handleConvertAllRegionalManual} title="保留全局自动测速组，将所有带地区过滤的测速组转为手动 selector 并关闭订阅后台测速">
+            <button className="btn btn-sm" disabled={ambiguousGroups} onClick={handleConvertAllRegionalManual} title="保留全局自动测速组，将所有带地区过滤的测速组转为手动 selector 并关闭订阅后台测速">
               地区组一键改手动（省流）
             </button>
           )}
-          <button className="btn btn-sm" onClick={() => handleAutoGenCountryGroups('selector')} title="扫描节点池自动补齐缺失的国家/地区手动策略组">
+          <button className="btn btn-sm" disabled={ambiguousGroups} onClick={() => handleAutoGenCountryGroups('selector')} title="扫描节点池自动补齐缺失的国家/地区手动策略组">
             自动生成国家手动组
           </button>
           <button className="btn btn-sm" onClick={onOpenAddGroup}><Plus className="ico-sm" strokeWidth={1.75} />新建策略组</button>
@@ -187,10 +190,10 @@ export const StrategyGroupsCard: React.FC<Props> = ({
       <div className="segmented" role="group" aria-label="策略组">
         {groupOutbounds.map(({ o, idx }) => (
           <button
-            key={o.tag}
+            key={`${o.tag}-${idx}`}
             aria-pressed={idx === activeGroupIdx}
             className={idx === activeGroupIdx ? 'active' : ''}
-            onClick={() => { setSelectedTag(o.tag); setChildToAdd(''); }}
+            onClick={() => { setChoice({ index: idx, tag: o.tag }); setChildToAdd(''); }}
           >
             {o.tag} <span className="muted">({o.type})</span>
           </button>
@@ -198,15 +201,16 @@ export const StrategyGroupsCard: React.FC<Props> = ({
       </div>
 
       {activeGroup && activeGroupIdx !== -1 && (
-        <div className="sub-card">
+        <fieldset className="sub-card" disabled={duplicate}>
+          {duplicate && <div role="alert">策略组标签重复，请先在源码中修复后再编辑。</div>}
           <div className="row-between">
             <div className="row">
               <strong>{activeGroup.tag}</strong>
               <div className="segmented">
-                <button className={activeGroup.type === 'selector' ? 'active' : ''} onClick={() => handleSwitchActiveGroupType('selector')}>
+                <button aria-pressed={activeGroup.type === 'selector'} className={activeGroup.type === 'selector' ? 'active' : ''} onClick={() => handleSwitchActiveGroupType('selector')}>
                   selector（手动选择）
                 </button>
-                <button className={activeGroup.type === 'urltest' ? 'active' : ''} onClick={() => handleSwitchActiveGroupType('urltest')}>
+                <button aria-pressed={activeGroup.type === 'urltest'} className={activeGroup.type === 'urltest' ? 'active' : ''} onClick={() => handleSwitchActiveGroupType('urltest')}>
                   urltest（自动测速）
                 </button>
               </div>
@@ -215,18 +219,12 @@ export const StrategyGroupsCard: React.FC<Props> = ({
             <div className="row">
               {providers.length > 0 && (
                 <label className="check-pill">
-                  <input
+                  <input aria-label="引用全部订阅"
                     type="checkbox"
                     checked={Boolean(activeGroup.use_all_providers)}
                     onChange={(e) => {
-                      let next = patchJsonc(rawConfig, ['outbounds', activeGroupIdx, 'use_all_providers'], e.target.checked ? true : undefined);
-                      if (e.target.checked) {
-                        if (activeGroup.providers) next = patchJsonc(next, ['outbounds', activeGroupIdx, 'providers'], undefined);
-                        if (activeGroup.outbound_providers) next = patchJsonc(next, ['outbounds', activeGroupIdx, 'outbound_providers'], undefined);
-                      } else {
-                        const allTags = providers.map(p => p?.tag).filter(isTag);
-                        if (allTags.length > 0) next = patchJsonc(next, ['outbounds', activeGroupIdx, pKey], allTags);
-                      }
+                      const next = setAllProviders(rawConfig, analysis, activeGroupIdx, e.target.checked);
+                      if (next === rawConfig) return onNotify('请先修复重复或无效的订阅标签', false);
                       onUpdateConfig(next);
                     }}
                   />
@@ -242,14 +240,18 @@ export const StrategyGroupsCard: React.FC<Props> = ({
             <div className="field">
               <label>此策略组引用的指定订阅源（可单独勾选部分机场订阅）</label>
               <div className="chip-list">
-                {providers.filter((p) => isTag(p?.tag) && typeof p.type === 'string').map((p) => {
+                {providers.filter((p) => isTag(p?.tag) && typeof p.type === 'string').map((p, i) => {
                   const bound = isGroupUsingProvider(activeGroup, String(p.tag));
                   return (
-                    <label key={p.tag} className="check-pill">
-                      <input
+                    <label key={i} className="check-pill">
+                      <input aria-label={p.tag}
                         type="checkbox"
                         checked={bound}
                         onChange={(e) => {
+                          if (!uniqueTag(providers, p.tag)) {
+                            onNotify('订阅标签重复，无法更改挂载', false);
+                            return;
+                          }
                           const next = setProviderGroupBinding(rawConfig, p.tag, activeGroup.tag, e.target.checked);
                           if (next === rawConfig) return onNotify('未更改，请检查策略组能否保留有效成员', false);
                           onUpdateConfig(next);
@@ -268,7 +270,7 @@ export const StrategyGroupsCard: React.FC<Props> = ({
           <div className="grid-2">
             <div className="field">
               <label>包含正则 (include，兼容 Go (?i))</label>
-              <input
+              <input aria-label="包含正则"
                 className="input mono"
                 value={activeGroup.include || ''}
                 placeholder="(?i)香港|HK"
@@ -277,7 +279,7 @@ export const StrategyGroupsCard: React.FC<Props> = ({
             </div>
             <div className="field">
               <label>排除正则 (exclude)</label>
-              <input
+              <input aria-label="排除正则"
                 className="input mono"
                 value={activeGroup.exclude || ''}
                 placeholder="(?i)官网|到期|剩余|限速"
@@ -290,7 +292,7 @@ export const StrategyGroupsCard: React.FC<Props> = ({
             <div className="grid-2">
               <div className="field">
                 <label>默认选中子出站 (default，可选)</label>
-                <select
+                <select aria-label="默认选中子出站"
                   className="select mono"
                   value={activeGroup.default || ''}
                   onChange={(e) => onUpdateConfig(patchJsonc(rawConfig, ['outbounds', activeGroupIdx, 'default'], e.target.value || undefined))}
@@ -302,7 +304,7 @@ export const StrategyGroupsCard: React.FC<Props> = ({
               <div className="field">
                 <label>切换连接行为</label>
                 <label className="check-pill">
-                  <input
+                  <input aria-label="切换节点时立即中断旧长连接"
                     type="checkbox"
                     checked={Boolean(activeGroup.interrupt_exist_connections)}
                     onChange={(e) => onUpdateConfig(patchJsonc(rawConfig, ['outbounds', activeGroupIdx, 'interrupt_exist_connections'], e.target.checked))}
@@ -321,7 +323,7 @@ export const StrategyGroupsCard: React.FC<Props> = ({
             {invalidChildren && <span role="alert" className="muted">子出站列表含无效成员，请在源码中修复。</span>}
             {!invalidChildren && availableChildrenToAdd.length > 0 && (
               <div className="row">
-                <select className="select mono w-auto input-compact" value={effectiveChildToAdd} onChange={(e) => setChildToAdd(e.target.value)}>
+                <select aria-label="添加子出站或子组" className="select mono w-auto input-compact" value={effectiveChildToAdd} onChange={(e) => setChildToAdd(e.target.value)}>
                   <option value="">添加子出站 / 子组…</option>
                   {availableChildrenToAdd.map((c) => <option key={c} value={c}>{c}</option>)}
                 </select>
@@ -377,7 +379,7 @@ export const StrategyGroupsCard: React.FC<Props> = ({
               {regexPreview.matched.length === 0 && <span className="muted">当前订阅节点池无正则匹配项（上方静态子出站仍正常生效）</span>}
             </div>
           )}
-        </div>
+        </fieldset>
       )}
     </div>
   );

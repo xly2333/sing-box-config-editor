@@ -108,20 +108,20 @@ export const DnsServersCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
       <div className="grid-3">
         <div className="field">
           <label>兜底 DNS 服务器 (dns.final)</label>
-          <select className="select mono" value={dns.final || ''} onChange={(e) => setDnsField(['final'], e.target.value || undefined)}>
+          <select aria-label="默认 DNS 服务器" className="select mono" value={dns.final || ''} onChange={(e) => setDnsField(['final'], e.target.value || undefined)}>
             <option value="">（默认首个服务器）</option>
             {analysis.dnsServerTags.map((t) => <option key={t} value={t}>{t}</option>)}
           </select>
         </div>
         <div className="field">
           <label>全局解析策略 (dns.strategy)</label>
-          <select className="select mono" value={dns.strategy || ''} onChange={(e) => setDnsField(['strategy'], e.target.value || undefined)}>
+          <select aria-label="DNS 查询策略" className="select mono" value={dns.strategy || ''} onChange={(e) => setDnsField(['strategy'], e.target.value || undefined)}>
             {DNS_STRATEGIES.map((st) => <option key={st} value={st}>{st || '默认 (双栈)'}</option>)}
           </select>
         </div>
         <div className="field">
           <label>EDNS 客户端子网 (client_subnet，可选)</label>
-          <input
+          <input aria-label="EDNS 客户端子网"
             className="input mono"
             placeholder="如 223.5.5.0/24"
             value={dns.client_subnet || ''}
@@ -134,21 +134,21 @@ export const DnsServersCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
         <div className="switch-row">
           <div><strong>reverse_mapping</strong><div className="muted">保存 IP→域名反向映射辅助分流</div></div>
           <label className="toggle">
-            <input type="checkbox" checked={Boolean(dns.reverse_mapping)} onChange={(e) => setDnsField(['reverse_mapping'], e.target.checked)} />
+            <input aria-label="DNS 反向映射" type="checkbox" checked={Boolean(dns.reverse_mapping)} onChange={(e) => setDnsField(['reverse_mapping'], e.target.checked)} />
             <span className="toggle-slider" />
           </label>
         </div>
         <div className="switch-row">
           <div><strong>disable_cache</strong><div className="muted">禁用内存 DNS 缓存</div></div>
           <label className="toggle">
-            <input type="checkbox" checked={Boolean(dns.disable_cache)} onChange={(e) => setDnsField(['disable_cache'], e.target.checked || undefined)} />
+            <input aria-label="禁用 DNS 缓存" type="checkbox" checked={Boolean(dns.disable_cache)} onChange={(e) => setDnsField(['disable_cache'], e.target.checked || undefined)} />
             <span className="toggle-slider" />
           </label>
         </div>
         <div className="switch-row">
           <div><strong>disable_expire</strong><div className="muted">禁用 DNS TTL 过期清理</div></div>
           <label className="toggle">
-            <input type="checkbox" checked={Boolean(dns.disable_expire)} onChange={(e) => setDnsField(['disable_expire'], e.target.checked || undefined)} />
+            <input aria-label="禁用 DNS 缓存过期" type="checkbox" checked={Boolean(dns.disable_expire)} onChange={(e) => setDnsField(['disable_expire'], e.target.checked || undefined)} />
             <span className="toggle-slider" />
           </label>
         </div>
@@ -167,7 +167,7 @@ export const DnsServersCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
           <div className="grid-2">
             <div className="field">
               <label>IPv4 FakeIP 网段 (inet4_range)</label>
-              <input
+              <input aria-label="FakeIP IPv4 网段"
                 className="input mono"
                 value={fakeSrv.inet4_range || ''}
                 placeholder="198.18.0.0/15"
@@ -177,7 +177,7 @@ export const DnsServersCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
             <div className="field">
               <label>IPv6 FakeIP 网段 (inet6_range，留空关闭 FakeIP v6)</label>
               <div className="row">
-                <input
+                <input aria-label="FakeIP IPv6 网段"
                   className="input mono"
                   style={{ flex: 1 }}
                   value={fakeSrv.inet6_range || ''}
@@ -210,15 +210,15 @@ export const DnsServersCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
           <div className="field">
             <label>标识 (tag) & 协议类型 (type)</label>
             <div className="row">
-              <input className="input mono" style={{ flex: 1 }} placeholder="tag (如 google-doh)" value={newTag} onChange={(e) => setNewTag(e.target.value)} />
-              <select className="select mono" style={{ width: 112 }} value={newType} onChange={(e) => setNewType(e.target.value)}>
+              <input aria-label="新 DNS 服务器标签" className="input mono" style={{ flex: 1 }} placeholder="tag (如 google-doh)" value={newTag} onChange={(e) => setNewTag(e.target.value)} />
+              <select aria-label="新 DNS 服务器类型" className="select mono" style={{ width: 112 }} value={newType} onChange={(e) => setNewType(e.target.value)}>
                 {DNS_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
               </select>
             </div>
           </div>
           <div className="field">
             <label>服务器地址 (server)</label>
-            <input
+            <input aria-label="新 DNS 服务器地址"
               className="input mono"
               disabled={['local', 'dhcp', 'fakeip'].includes(newType)}
               placeholder={['local', 'dhcp', 'fakeip'].includes(newType) ? '该类型无需地址' : '如 8.8.8.8 或 dns.alidns.com'}
@@ -229,7 +229,7 @@ export const DnsServersCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
           <div className="field">
             <label>代理出站 (detour，可选)</label>
             <div className="row">
-              <select className="select mono" style={{ flex: 1 }} value={newDetour} onChange={(e) => setNewDetour(e.target.value)}>
+              <select aria-label="新 DNS 服务器出站" className="select mono" style={{ flex: 1 }} value={newDetour} onChange={(e) => setNewDetour(e.target.value)}>
                 <option value="">直连 / 默认</option>
                 {analysis.outboundTags.map((t) => <option key={t} value={t}>{t}</option>)}
               </select>
@@ -280,20 +280,20 @@ export const DnsServersCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
               {isLegacyAddr ? (
                 <div className="field">
                   <label>旧版地址 (address)</label>
-                  <input className="input mono" value={s.address || ''} onChange={(e) => setDnsField(['servers', i, 'address'], e.target.value)} />
+                  <input aria-label="DNS 服务器地址" className="input mono" value={s.address || ''} onChange={(e) => setDnsField(['servers', i, 'address'], e.target.value)} />
                 </div>
               ) : s?.type !== 'fakeip' && s?.type !== 'hosts' && s?.type !== 'local' && s?.type !== 'dhcp' && s?.type !== 'tailscale' ? (
                 <div className="grid-2">
                   <div className="field">
                     <label>服务器 (server)</label>
-                    <input className="input mono" value={s?.server || ''} onChange={(e) => setDnsField(['servers', i, 'server'], e.target.value)} />
+                    <input aria-label="DNS 服务器主机" className="input mono" value={s?.server || ''} onChange={(e) => setDnsField(['servers', i, 'server'], e.target.value)} />
                   </div>
                   <div className="field">
                     <label>{s?.type === 'https' || s?.type === 'h3' ? 'DoH 路径 (path)' : '端口 (server_port)'}</label>
                     {s?.type === 'https' || s?.type === 'h3' ? (
-                      <input className="input mono" placeholder="/dns-query" value={s?.path ?? ''} onChange={(e) => setDnsField(['servers', i, 'path'], e.target.value || undefined)} />
+                      <input aria-label="DNS 请求路径" className="input mono" placeholder="/dns-query" value={s?.path ?? ''} onChange={(e) => setDnsField(['servers', i, 'path'], e.target.value || undefined)} />
                     ) : (
-                      <RuleInput kind="port" placeholder="默认端口" value={s.server_port}
+                      <RuleInput label="DNS 服务端口" kind="port" placeholder="默认端口" value={s.server_port}
                         onCommit={value => setDnsField(['servers', i, 'server_port'], value)} />
                     )}
                   </div>
@@ -304,14 +304,14 @@ export const DnsServersCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
                 <div className="grid-2">
                   <div className="field">
                     <label>转发通道 (detour)</label>
-                    <select className="select mono" value={s?.detour || ''} onChange={(e) => setDnsField(['servers', i, 'detour'], e.target.value || undefined)}>
+                    <select aria-label="DNS 下载出站" className="select mono" value={s?.detour || ''} onChange={(e) => setDnsField(['servers', i, 'detour'], e.target.value || undefined)}>
                       <option value="">默认直连</option>
                       {analysis.outboundTags.map((t) => <option key={t} value={t}>{t}</option>)}
                     </select>
                   </div>
                   <div className="field">
                     <label>前置域名解析器 (domain_resolver)</label>
-                    <select
+                    <select aria-label="DNS 地址解析器"
                       className="select mono"
                       value={resSrv}
                       onChange={(e) => {

@@ -1,6 +1,7 @@
 import { normalizeUtf8Lf, parseJsonc } from '../core/jsonc';
 
 export function isConfigPath(rel: string): boolean {
+  if (/[\\:\x00-\x1f]/.test(rel)) return false;
   const parts = rel.split('/');
   if (parts.length > 1 && (parts.length !== 2 || !['configs', 'confdir'].includes(parts[0]))) return false;
   const name = parts[parts.length - 1].toLowerCase();

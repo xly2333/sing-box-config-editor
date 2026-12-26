@@ -1,8 +1,8 @@
-import { isTag, isGroup, providerConflict } from './providerPaths';
+import { isTag, isGroup, providerConflict, providerEntries, removeProviderEntry, uniqueTag } from './providerPaths';
 import { RuleInput } from './rulesInputs';
 import { Plus } from 'lucide-react';
 import React from 'react';
-import { isGroupUsingProvider, removeProviderFromConfig, setProviderGroupBinding } from '../core/configOps';
+import { isGroupUsingProvider, setProviderGroupBinding } from '../core/configOps';
 import { patchJsonc } from '../core/jsonc';
 import type { ConfigAnalysis, ParsedProviderFile, PlatformBridge } from '../core/types';
 import { useDialog } from './DialogProvider';
@@ -57,19 +57,20 @@ export const ProvidersSourceCard: React.FC<Props> = ({
   onNotify
 }) => {
   const { confirm } = useDialog();
-  const pKey = analysis.providerFieldKey;
-  const providers: any[] = Array.isArray(analysis.parsed?.[pKey]) ? analysis.parsed[pKey] : [];
+  const entries = providerEntries(analysis);
+  const fields = [...new Set(entries.map(e => e.key))].join(' / ') || analysis.providerFieldKey;
+  const providers: any[] = entries.map(entry => entry.provider);
   const outbounds: any[] = Array.isArray(analysis.parsed?.outbounds) ? analysis.parsed.outbounds : [];
   const groupOutbounds = outbounds.filter(isGroup);
 
-  const updateProviderField = (idx: number, field: string, value: any) =>
-    onUpdateConfig(patchJsonc(rawConfig, [pKey, idx, field], value));
+  const updateProviderField = (entry: typeof entries[number], field: string, value: any) =>
+    onUpdateConfig(patchJsonc(rawConfig, [entry.key, entry.index, field], value));
 
-  const toggleProviderHealthCheck = (idx: number, p: any, enabled: boolean) => {
+  const toggleProviderHealthCheck = (entry: typeof entries[number], p: any, enabled: boolean) => {
     if (p?.health_check && typeof p.health_check === 'object') {
-      onUpdateConfig(patchJsonc(rawConfig, [pKey, idx, 'health_check', 'enabled'], enabled));
+      onUpdateConfig(patchJsonc(rawConfig, [entry.key, entry.index, 'health_check', 'enabled'], enabled));
     } else if (enabled) {
-      onUpdateConfig(patchJsonc(rawConfig, [pKey, idx, 'health_check'], {
+      onUpdateConfig(patchJsonc(rawConfig, [entry.key, entry.index, 'health_check'], {
         enabled: true,
         url: 'https://www.gstatic.com/generate_204',
         interval: '1h0m0s',
@@ -79,7 +80,7 @@ export const ProvidersSourceCard: React.FC<Props> = ({
     onNotify(enabled ? `已开启「${p.tag}」后台定时测速` : `已关闭「${p.tag}」后台定时测速（节省后台探测流量）`);
   };
 
-  const handleRemoveProvider = async (idx: number, tag: string) => {
+  const handleRemoveProvider = async (entry: typeof entries[number], tag: string) => {
     const ok = await confirm({
       title: '移除订阅源',
       message: `确定从配置中移除订阅「${tag}」？\n将同时清理所有策略组中的引用。`,
@@ -87,7 +88,7 @@ export const ProvidersSourceCard: React.FC<Props> = ({
       confirmLabel: '确认移除'
     });
     if (!ok) return;
-    const next = removeProviderFromConfig(rawConfig, idx, tag);
+    const next = removeProviderEntry(rawConfig, entry);
     if (next === rawConfig) return onNotify('未删除，无法安全清理策略组引用，请先检查成员配置', false);
     onUpdateConfig(next);
     onNotify(`已移除订阅「${tag}」`);
@@ -97,13 +98,13 @@ export const ProvidersSourceCard: React.FC<Props> = ({
     <div className="card">
       <div className="card-header">
         <h2 className="card-title">
-          外部订阅源（{pKey}）
+          外部订阅源（{fields}）
           <span className="badge badge-muted">{providers.length} 个</span>
         </h2>
         <div className="row">
           {bridge?.fetchSubscription && (
             <>
-              <select
+              <select aria-label="订阅下载代理"
                 className="select mono w-auto input-compact"
                 value={subProxyMode}
                 onChange={(e) => onChangeSubProxyMode(e.target.value)}
@@ -114,7 +115,7 @@ export const ProvidersSourceCard: React.FC<Props> = ({
                 <option value="custom">自定义代理 URL…</option>
               </select>
               {subProxyMode === 'custom' && (
-                <input
+                <input aria-label="自定义订阅代理地址"
                   className="input mono w-auto input-compact"
                   placeholder="http://127.0.0.1:7080"
                   value={customSubProxy}
@@ -132,27 +133,30 @@ export const ProvidersSourceCard: React.FC<Props> = ({
           当前尚无 providers 外部订阅源；点右上角「添加订阅」可选择添加 Provider（xireiki 扩展）或直接拉取转内联节点（官方通用），并自由勾选要挂载的策略组。
         </div>
       ) : (
-        providers.map((p, idx) => {
+        entries.map((entry) => {
+          const p = entry.provider;
+          const idx = entry.index;
           if (!isTag(p?.tag) || typeof p.type !== 'string') {
-            return <div key={idx} role="alert">订阅源 #{idx + 1} 结构无效，请在源码中修复。</div>;
+            return <div key={`${entry.key}-${entry.index}`} role="alert">订阅源 #{idx + 1} 结构无效，请在源码中修复。</div>;
           }
+          const duplicate = !uniqueTag(providers, p.tag);
           const conflict = providerConflict(analysis, configFiles ?? [], p.tag, p.path, p);
           const parsed = providerFiles[p.tag], meta = parsed?.meta;
           const used = (meta?.upload || 0) + (meta?.download || 0);
           const pct = meta?.total ? Math.min(100, Math.round((used / meta.total) * 100)) : 0;
           const hcEnabled = Boolean(p.health_check?.enabled);
           return (
-            <div key={`${p.tag || idx}-${idx}`} className="sub-card">
+            <fieldset disabled={duplicate} key={`${entry.key}-${entry.index}-${p.tag || idx}`} className="sub-card">
               <div className="row-between">
                 <div className="row">
                   <strong>{p.tag}</strong>
                   <span className={`badge ${p.type === 'remote' ? 'badge-sky' : 'badge-emerald'}`}>{p.type}</span>
                   <span className="badge badge-muted">{parsed?.nodes?.length ?? 0} 节点</span>
                   <label className="check-pill" title="关闭后不再后台定时对整包节点发起测速请求，大幅节省流量">
-                    <input
+                    <input aria-label={p.tag + ' 后台测速'}
                       type="checkbox"
                       checked={hcEnabled}
-                      onChange={(e) => toggleProviderHealthCheck(idx, p, e.target.checked)}
+                      onChange={(e) => toggleProviderHealthCheck(entry, p, e.target.checked)}
                     />
                     后台定时测速 (health_check)
                   </label>
@@ -164,7 +168,7 @@ export const ProvidersSourceCard: React.FC<Props> = ({
                       {fetchingTag === p.tag ? '拉取中…' : '立即更新'}
                     </button>
                   )}
-                  <button className="btn btn-xs btn-rose" onClick={() => void handleRemoveProvider(idx, p.tag)}>删除</button>
+                  <button className="btn btn-xs btn-rose" onClick={() => void handleRemoveProvider(entry, p.tag)}>删除</button>
                 </div>
               </div>
 
@@ -185,22 +189,22 @@ export const ProvidersSourceCard: React.FC<Props> = ({
                 <div className="grid-2">
                   <div className="field">
                     <label>订阅 URL</label>
-                    <input className="input mono" value={p.url || ''} onChange={(e) => updateProviderField(idx, 'url', e.target.value)} />
+                    <input aria-label="订阅 URL" className="input mono" value={p.url || ''} onChange={(e) => updateProviderField(entry, 'url', e.target.value)} />
                   </div>
                   <div className="grid-2">
                     <div className="field">
                       <label>更新间隔</label>
-                      <RuleInput kind="duration" value={p.update_interval} onCommit={v => updateProviderField(idx, 'update_interval', v)} />
+                      <RuleInput label="订阅更新间隔" kind="duration" value={p.update_interval} onCommit={v => updateProviderField(entry, 'update_interval', v)} />
                     </div>
                     <div className="field">
                       <label>http_client / download_detour</label>
                       {analysis.httpClientTags.length > 0 ? (
-                        <select className="select" value={p.http_client || ''} onChange={(e) => updateProviderField(idx, 'http_client', e.target.value || undefined)}>
+                        <select aria-label="订阅下载通道" className="select" value={p.http_client || ''} onChange={(e) => updateProviderField(entry, 'http_client', e.target.value || undefined)}>
                           <option value="">默认</option>
                           {analysis.httpClientTags.map((hc) => <option key={hc} value={hc}>{hc}</option>)}
                         </select>
                       ) : (
-                        <input className="input mono" placeholder="download_detour" value={p.download_detour || ''} onChange={(e) => updateProviderField(idx, 'download_detour', e.target.value || undefined)} />
+                        <input aria-label="订阅下载出站" className="input mono" placeholder="download_detour" value={p.download_detour || ''} onChange={(e) => updateProviderField(entry, 'download_detour', e.target.value || undefined)} />
                       )}
                     </div>
                   </div>
@@ -211,12 +215,13 @@ export const ProvidersSourceCard: React.FC<Props> = ({
                 <div className="field">
                   <label>引用此订阅「{p.tag}」的策略组（勾选挂载 / 取消即解绑，支持自动拆分 use_all_providers）</label>
                   <div className="chip-list">
-                    {groupOutbounds.map((o) => {
+                    {groupOutbounds.map((o, i) => {
                       const bound = isGroupUsingProvider(o, String(p.tag));
                       return (
-                        <label key={o.tag} className="check-pill">
-                          <input
+                        <label key={i} className="check-pill">
+                          <input aria-label={p.tag + ' 挂载到 ' + o.tag}
                             type="checkbox"
+                            disabled={!uniqueTag(outbounds, o.tag)}
                             checked={bound}
                             onChange={(e) => {
                               const next = setProviderGroupBinding(rawConfig, p.tag, o.tag, e.target.checked);
@@ -237,7 +242,7 @@ export const ProvidersSourceCard: React.FC<Props> = ({
                   </div>
                 </div>
               )}
-            </div>
+            </fieldset>
           );
         })
       )}

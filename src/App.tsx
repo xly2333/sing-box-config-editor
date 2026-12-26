@@ -13,6 +13,33 @@ const CodeTab = lazy(() => import('./components/CodeTab').then((m) => ({ default
 
 const ACCENTS: AccentId[] = ['default', 'blue', 'sage', 'amber'];
 
+class CodeChunkBoundary extends React.Component<{ children: React.ReactNode; fallback: React.ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() { return this.state.failed ? this.props.fallback : this.props.children; }
+}
+
+const CodeChunkFallback: React.FC<{ file: string; text: string; onUpdate: (text: string) => void; onNotify: (msg: string, ok?: boolean) => void }> =
+  ({ file, text, onUpdate, onNotify }) => {
+    const copy = async () => {
+      try { await navigator.clipboard.writeText(text); onNotify('草稿已复制'); }
+      catch { onNotify('复制失败，请在文本框中手动复制', false); }
+    };
+    const exportText = () => {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([text], { type: 'application/json;charset=utf-8' }));
+      a.download = file.split(/[/\\]/).pop() || 'config.json';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    };
+    return <div className="card" role="alert">
+      <h2 className="card-title">源码编辑器加载失败</h2>
+      <p className="muted">仍可在下方编辑、复制或导出当前草稿。</p>
+      <textarea aria-label="配置源码草稿" className="textarea mono" rows={18} spellCheck={false} value={text} onChange={e => onUpdate(e.target.value)} />
+      <div className="row"><button className="btn" onClick={() => void copy()}>复制草稿</button><button className="btn" onClick={exportText}>导出草稿</button></div>
+    </div>;
+  };
+
 const safeGetStorage = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 const safeSetStorage = (key: string, val: string) => { try { localStorage.setItem(key, val); } catch { /* ignore */ } };
 
@@ -162,15 +189,17 @@ export const App: React.FC = () => {
                     onRefreshEnv={refreshEnvStatus} onUpdateConfig={updateConfig} onNotify={notify} />
                 )}
                 {tab === 'code' && (
-                  <CodeTab
-                    activeConfigFile={activeConfigFile} savedConfig={savedConfig} rawConfig={rawConfig} analysis={analysis}
-                    checkResult={checkResult} checking={checking} backups={backups}
-                    onUpdateConfig={updateConfig}
-                    onResetDraft={workspace.handleResetDraft} isMainBackup={workspace.isMainBackup}
-                    onRunCheck={handleRunCheck} onImportFile={handleUniversalImport}
-                    onLoadBackups={workspace.loadBackups}
-                    onRestoreBackup={handleRestoreBackup} onNotify={notify}
-                  />
+                  <CodeChunkBoundary fallback={<CodeChunkFallback file={activeConfigFile} text={rawConfig} onUpdate={updateConfig} onNotify={notify} />}>
+                    <CodeTab
+                      activeConfigFile={activeConfigFile} savedConfig={savedConfig} rawConfig={rawConfig} analysis={analysis}
+                      checkResult={checkResult} checking={checking} backups={backups}
+                      onUpdateConfig={updateConfig}
+                      onResetDraft={workspace.handleResetDraft} isMainBackup={workspace.isMainBackup}
+                      onRunCheck={handleRunCheck} onImportFile={handleUniversalImport}
+                      onLoadBackups={workspace.loadBackups}
+                      onRestoreBackup={handleRestoreBackup} onNotify={notify}
+                    />
+                  </CodeChunkBoundary>
                 )}
               </Suspense>
             </ViewBoundary>

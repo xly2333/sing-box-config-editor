@@ -121,7 +121,7 @@ export const RouteRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
         </h2>
         <div className="row">
           {rules.length > 8 && (
-            <input
+            <input aria-label="筛选路由规则"
               className="input mono"
               style={{ width: 175, padding: '4px 9px' }}
               placeholder="筛选路由规则…"
@@ -141,13 +141,13 @@ export const RouteRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
         <div className="grid-3">
           <div className="field">
             <label>匹配字段</label>
-            <select className="select" value={mKey} onChange={(e) => setMKey(e.target.value)}>
+            <select aria-label="路由匹配字段" className="select" value={mKey} onChange={(e) => setMKey(e.target.value)}>
               {KEYS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
             </select>
           </div>
           <div className="field">
             <label>目标出站 / 动作</label>
-            <select className="select" value={effectiveTarget} onChange={(e) => setTarget(e.target.value)}>
+            <select aria-label="目标出站" className="select" value={effectiveTarget} onChange={(e) => setTarget(e.target.value)}>
               {targets.map((t) => <option key={t} value={t}>→ {t}</option>)}
               <option value="__reject__">action: reject（标准拒绝）</option>
               <option value="__drop__">action: reject + drop（静默丢包）</option>
@@ -157,12 +157,12 @@ export const RouteRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
           <div className="field">
             <label>传输层 & 插入位置</label>
             <div className="row">
-              <select className="select" style={{ flex: 1 }} value={netFilter} onChange={(e) => setNetFilter(e.target.value as any)}>
+              <select aria-label="网络类型" className="select" style={{ flex: 1 }} value={netFilter} onChange={(e) => setNetFilter(e.target.value as any)}>
                 <option value="">TCP+UDP</option>
                 <option value="tcp">仅 TCP</option>
                 <option value="udp">仅 UDP</option>
               </select>
-              <select className="select" style={{ flex: 1 }} value={atTop ? 'top' : 'end'} onChange={(e) => setAtTop(e.target.value === 'top')}>
+              <select aria-label="路由规则插入位置" className="select" style={{ flex: 1 }} value={atTop ? 'top' : 'end'} onChange={(e) => setAtTop(e.target.value === 'top')}>
                 <option value="top">靠前插入</option>
                 <option value="end">末尾追加</option>
               </select>
@@ -190,7 +190,7 @@ export const RouteRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateC
         )}
 
         <div className="row">
-          <input
+          <input aria-label="路由匹配值"
             className="input mono"
             style={{ flex: 1 }}
             placeholder={mKey === 'port' ? '如: 41641, 3478' : mKey === 'package_name' ? '如: com.miHoYo.Yuanshen' : '逗号分隔（如 openai.com, claude.ai）'}

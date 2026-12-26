@@ -144,14 +144,14 @@ export const JsonTreeCard: React.FC<Props> = ({ rawConfig, parsed, onUpdateConfi
           <div className="row">
             {typeof val === 'boolean' ? (
               <label className="toggle">
-                <input type="checkbox" checked={val} onChange={(e) => onUpdateConfig(patchJsonc(rawConfig, path, e.target.checked))} />
+                <input aria-label={path.join('.') || '字段值'} type="checkbox" checked={val} onChange={(e) => onUpdateConfig(patchJsonc(rawConfig, path, e.target.checked))} />
                 <span className="toggle-slider" />
               </label>
             ) : typeof val === 'number' ? (
               <CheckedInput kind="number" label={label} value={val}
                 onCommit={n => onUpdateConfig(patchJsonc(rawConfig, path, n))} />
             ) : (
-              <input
+              <input aria-label={path.join('.') || '字段值'}
                 className="input mono"
                 style={{ maxWidth: 340, padding: '4px 8px' }}
                 value={val === null ? '' : String(val)}
@@ -201,7 +201,7 @@ export const JsonTreeCard: React.FC<Props> = ({ rawConfig, parsed, onUpdateConfi
           <div className="stat-box" style={{ marginTop: 6 }}>
             <div className="row">
               {!isArr && (
-                <input
+                <input aria-label="新增字段名"
                   className="input mono"
                   style={{ width: 165, padding: '4px 8px' }}
                   placeholder="键名 (如 flush_interval)"
@@ -209,7 +209,7 @@ export const JsonTreeCard: React.FC<Props> = ({ rawConfig, parsed, onUpdateConfi
                   onChange={(e) => setNewKey(e.target.value)}
                 />
               )}
-              <select
+              <select aria-label="新增字段类型"
                 className="select mono"
                 style={{ width: 125, padding: '4px 8px' }}
                 value={newKind}
@@ -228,12 +228,12 @@ export const JsonTreeCard: React.FC<Props> = ({ rawConfig, parsed, onUpdateConfi
                 <option value="json">自定义 JSON</option>
               </select>
               {newKind === 'boolean' ? (
-                <select className="select mono" style={{ width: 96, padding: '4px 8px' }} value={newValStr} onChange={(e) => setNewValStr(e.target.value)}>
+                <select aria-label="新增布尔值" className="select mono" style={{ width: 96, padding: '4px 8px' }} value={newValStr} onChange={(e) => setNewValStr(e.target.value)}>
                   <option value="true">true</option>
                   <option value="false">false</option>
                 </select>
               ) : newKind !== 'object' && newKind !== 'array' ? (
-                <input
+                <input aria-label="新增字段值"
                   className="input mono"
                   style={{ flex: '1 1 140px', minWidth: 0, padding: '4px 8px' }}
                   placeholder={newKind === 'json' ? '如 {"enabled":true}' : '输入值'}
@@ -276,7 +276,7 @@ export const JsonTreeCard: React.FC<Props> = ({ rawConfig, parsed, onUpdateConfi
     <div className="card">
       <div className="card-header">
         <h2 className="card-title">JSONC 全字段树</h2>
-        <input
+        <input aria-label="筛选 JSONC 字段"
           className="input mono"
           style={{ width: 'min(320px, 100%)', padding: '5px 10px' }}
           placeholder="搜索键名或值（如 ech / multiplex / certificate）…"

@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { screen, view, dirty, switchFile } from './w2aAuditFixture.mjs';
 
@@ -232,7 +233,12 @@ test('C-P1-06 dirty activation asks before discarding the draft', async t => {
 test('D-P0-05 skipped activation needs a second confirmation before retry', async t => {
   const p = await screen(t);
   await p.locator('.sub-card button').first().click();
-  await p.locator('.modal-box .btn-primary').click();
+  assert.equal(await danger(p).count(), 1);
+  assert.doesNotMatch(await p.locator('.modal-box').innerText(), /未保存草稿/);
+  await danger(p).focus();
+  await p.keyboard.press('Enter');
+  assert.equal(await p.evaluate(() => calls.length), 0);
+  await danger(p).click();
   await tick(p);
   assert.equal(await danger(p).count(), 1);
   assert.equal(await p.evaluate(() => calls.length), 1);
@@ -320,4 +326,71 @@ test('C-P1-09 save-as check belongs to the new file and revision', async t => {
   await p.locator('.modal-box .btn-primary').click();
   await tick(p);
   assert.deepEqual(await p.evaluate(() => [AppHeader.activeConfigFile, CodeTab.checkResult?.skipped, AppHeader.isDirty]), ['new.json', true, false]);
+});
+
+test('AS4-P2-04 latest log request wins, failed switch keeps filename and content paired', async t => {
+  const p = await screen(t);
+  await p.evaluate(() => {
+    gate('slow');
+    OverviewTab.bridge.readLogs = async (file = 'first') => {
+      await pause(file);
+      if (file === 'bad') throw new Error('unavailable');
+      return { file, content: 'content ' + file, available: ['first', 'slow', 'new', 'bad'] };
+    };
+  });
+  await p.getByText('加载日志', { exact: true }).click();
+  const selector = p.getByLabel('日志文件');
+  await selector.selectOption('slow');
+  await entered(p, 'slow');
+  await selector.selectOption('new');
+  await p.getByText('content new').waitFor();
+  await release(p, 'slow');
+  await selector.selectOption('bad');
+  await p.getByText(/读取日志失败.*unavailable/).waitFor();
+  assert.equal(await selector.inputValue(), 'new');
+  assert.equal(await p.locator('.terminal').innerText(), 'content new');
+});
+
+test('AS4-P2-06 rejected CodeTab chunk keeps an editable, copyable, exportable draft', async t => {
+  const p = await screen(t);
+  await p.evaluate(() => {
+    window.rejectCode = true;
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copied = text; } } });
+    HTMLAnchorElement.prototype.click = function () { window.nameOfFile = this.download; };
+    URL.createObjectURL = blob => { window.exported = blob.text(); return 'blob:fixture'; };
+    navigate('code');
+  });
+  const area = p.getByLabel('配置源码草稿');
+  assert.equal(await area.inputValue(), '{"log":{}}');
+  await area.fill('{"dns":{}}');
+  await p.getByText('复制草稿', { exact: true }).click();
+  await p.getByText('导出草稿', { exact: true }).click();
+  assert.deepEqual(await p.evaluate(async () => [AppHeader.isDirty, copied, nameOfFile, await exported]),
+    [true, '{"dns":{}}', 'config.json', '{"dns":{}}']);
+});
+
+test('AS4-P2-02/05 narrow desktop keeps the badge, actions and sticky sidebar separate', async t => {
+  const p = await screen(t);
+  for (const sheet of ['styles', 'styles-ui', 'styles-widgets']) {
+    await p.addStyleTag({ content: readFileSync('src/' + sheet + '.css', 'utf8') });
+  }
+  await dirty(p);
+  await view(p, 'Overview');
+  for (const width of [880, 960, 1024]) {
+    await p.setViewportSize({ width, height: 620 });
+    for (const lang of ['zh', 'en']) {
+      await p.evaluate(lang => {
+        if (AppHeader.lang !== lang) AppHeader.onToggleLang();
+        window.scrollTo(0, 280);
+      }, lang);
+      await tick(p);
+      assert.deepEqual(await p.evaluate(() => {
+        const rect = s => document.querySelector(s).getBoundingClientRect();
+        const top = rect('.topbar'), badge = rect('.topbar-brand .badge:last-child');
+        const actions = rect('.topbar-actions'), side = rect('.sidebar');
+        return [badge.height < 30, badge.right <= actions.left, actions.right <= innerWidth,
+          side.top >= top.bottom, document.querySelectorAll('[aria-current=page]').length];
+      }), [true, true, true, true, 2], width + ' ' + lang);
+    }
+  }
 });

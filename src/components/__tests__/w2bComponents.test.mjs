@@ -306,7 +306,7 @@ test('workspace guard, 409/422 and delayed responses leave cached subscriptions 
     openWorkspace(6);
     finish({ ok: true, content: '[{"tag":"old"}]' });
   });
-  assert.deepEqual(await p.evaluate(() => calls.fetches[2]), ['目录', 5, encodeURIComponent('目录'), '/api/sub/fetch']);
+  assert.deepEqual(await p.evaluate(() => calls.fetches[2]), ['目录', 5, undefined, '/api/sub/fetch']);
   assert.equal(await p.evaluate(() => calls.received.length), 0);
   await update.click();
   await p.evaluate(() => finish({ ok: true, content: '[{"tag":"new"}]' }));
@@ -348,4 +348,32 @@ test('mixed ports, invalid marks and durations cannot reach the draft', async t 
   assert.equal(await p.evaluate(() => calls.updates.length), 0);
   assert.ok(await p.evaluate(() => validDuration('48h') && validDuration('300ms') && !validDuration('0s')
     && !validDuration('1h5') && !validRange('80:1') && validPort('65535')));
+});
+
+test('AS3A P1-02 both provider fields contribute to preview, split by key and edit independently', async t => {
+  const p = await pageFor(t);
+  await p.evaluate(() => {
+    const provider = tag => ({ tag, type: 'local', path: 'source/' + tag + '.json' });
+    const file = tag => parseProviderFile(JSON.stringify([{ type: 'socks', tag }]));
+    mount('ProvidersTab', {
+      providers: [provider('A')], outbound_providers: [provider('B')],
+      outbounds: [{ type: 'selector', tag: 'group', use_all_providers: true }]
+    }, { providerFiles: { A: file('one'), B: file('two') } });
+  });
+  await p.getByText('正则命中 2 / 2').waitFor();
+  await p.getByLabel('引用全部订阅').uncheck();
+  assert.deepEqual(await p.evaluate(() => calls.updates.at(-1).outbounds[0]), {
+    tag: 'group', type: 'selector', providers: ['A'], outbound_providers: ['B']
+  });
+  await p.getByLabel('B 后台测速').check();
+  assert.deepEqual(await p.evaluate(() => {
+    const cfg = calls.updates.at(-1);
+    return [!!cfg.providers[0].health_check, cfg.outbound_providers[0].health_check.enabled];
+  }), [false, true]);
+  await p.locator('fieldset').filter({ has: p.getByLabel('B 后台测速') }).getByText('删除').click();
+  await p.getByText('确认移除', { exact: true }).click();
+  assert.deepEqual(await p.evaluate(() => {
+    const cfg = calls.updates.at(-1);
+    return [cfg.providers[0].tag, cfg.outbound_providers, cfg.outbounds[0].providers, !!cfg.outbounds[0].outbound_providers];
+  }), ['A', [], ['A'], false]);
 });

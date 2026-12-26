@@ -164,7 +164,7 @@ export const RuleSetsManagerCard: React.FC<Props> = ({ rawConfig, analysis, onUp
         <div className="grid-3">
           <div className="field">
             <label>兜底路由出站 (route.final)</label>
-            <select className="select mono" value={route.final || ''} onChange={(e) => setRouteField(['final'], e.target.value || undefined)}>
+            <select aria-label="兜底路由出站" className="select mono" value={route.final || ''} onChange={(e) => setRouteField(['final'], e.target.value || undefined)}>
               <option value="">（默认首个出站）</option>
               {analysis.outboundTags.map((t) => <option key={t} value={t}>{t}</option>)}
             </select>
@@ -176,21 +176,21 @@ export const RuleSetsManagerCard: React.FC<Props> = ({ rawConfig, analysis, onUp
           <div className="switch-row">
             <div><strong>auto_detect_interface</strong><div className="muted">自动绑定物理出站网卡防回环</div></div>
             <label className="toggle">
-              <input type="checkbox" checked={Boolean(route.auto_detect_interface)} onChange={(e) => setRouteField(['auto_detect_interface'], e.target.checked)} />
+              <input aria-label="自动检测网络接口" type="checkbox" checked={Boolean(route.auto_detect_interface)} onChange={(e) => setRouteField(['auto_detect_interface'], e.target.checked)} />
               <span className="toggle-slider" />
             </label>
           </div>
           <div className="switch-row">
             <div><strong>override_android_vpn</strong><div className="muted">Android 覆盖系统 VPN 路由</div></div>
             <label className="toggle">
-              <input type="checkbox" checked={Boolean(route.override_android_vpn)} onChange={(e) => setRouteField(['override_android_vpn'], e.target.checked || undefined)} />
+              <input aria-label="覆盖 Android VPN" type="checkbox" checked={Boolean(route.override_android_vpn)} onChange={(e) => setRouteField(['override_android_vpn'], e.target.checked || undefined)} />
               <span className="toggle-slider" />
             </label>
           </div>
           <div className="field">
             <label>批量切换远程规则集下载通道</label>
             <div className="row">
-              <select className="select mono" style={{ flex: 1 }} value={dlChannel} onChange={(e) => setDlChannel(e.target.value)}>
+              <select aria-label="批量切换规则集下载通道" className="select mono" style={{ flex: 1 }} value={dlChannel} onChange={(e) => setDlChannel(e.target.value)}>
                 <option value="">选择 {usesHttpClients ? 'http_client' : 'download_detour'}…</option>
                 {channelOptions.map((c) => <option key={c} value={c}>{c}</option>)}
                 <option value="__clear__">（清空恢复默认）</option>
@@ -206,18 +206,18 @@ export const RuleSetsManagerCard: React.FC<Props> = ({ rawConfig, analysis, onUp
           <div className="row-between">
             <strong>添加新规则集（支持 1.14 逗号批量 tag + {'{tag}'} 模板）</strong>
             <div className="segmented">
-              <button className={rsType === 'remote' ? 'active' : ''} onClick={() => { setRsType('remote'); setRsFormat('binary'); }}>remote 远程</button>
-              <button className={rsType === 'local' ? 'active' : ''} onClick={() => { setRsType('local'); setRsFormat('source'); }}>local 本地</button>
+              <button aria-pressed={rsType === 'remote'} className={rsType === 'remote' ? 'active' : ''} onClick={() => { setRsType('remote'); setRsFormat('binary'); }}>remote 远程</button>
+              <button aria-pressed={rsType === 'local'} className={rsType === 'local' ? 'active' : ''} onClick={() => { setRsType('local'); setRsFormat('source'); }}>local 本地</button>
             </div>
           </div>
           <div className="grid-3">
             <div className="field">
               <label>Tag（多个用逗号分隔）</label>
-              <input className="input mono" placeholder="如 geosite-google 或 cn, cnip" value={rsTagInput} onChange={(e) => setRsTagInput(e.target.value)} />
+              <input aria-label="新规则集标签" className="input mono" placeholder="如 geosite-google 或 cn, cnip" value={rsTagInput} onChange={(e) => setRsTagInput(e.target.value)} />
             </div>
             <div className="field">
               <label>格式 (format)</label>
-              <select className="select mono" value={rsFormat} onChange={(e) => setRsFormat(e.target.value as any)}>
+              <select aria-label="新规则集格式" className="select mono" value={rsFormat} onChange={(e) => setRsFormat(e.target.value as any)}>
                 <option value="binary">binary (.srs)</option>
                 <option value="source">source (.json)</option>
               </select>
@@ -225,12 +225,12 @@ export const RuleSetsManagerCard: React.FC<Props> = ({ rawConfig, analysis, onUp
             {rsType === 'remote' && (
               <div className="field">
                 <label>更新间隔 (update_interval)</label>
-                <input className="input mono" value={rsInterval} onChange={(e) => setRsInterval(e.target.value)} />
+                <input aria-label="新规则集更新间隔" className="input mono" value={rsInterval} onChange={(e) => setRsInterval(e.target.value)} />
               </div>
             )}
           </div>
           <div className="row">
-            <input
+            <input aria-label="规则集 URL 或文件路径"
               className="input mono"
               style={{ flex: 1 }}
               placeholder={rsType === 'remote' ? 'https://.../geosite-google.srs（支持 {tag} 占位符）' : './source/custom.json'}
@@ -296,13 +296,13 @@ export const RuleSetsManagerCard: React.FC<Props> = ({ rawConfig, analysis, onUp
 
               {rs?.type === 'remote' ? (
                 <>
-                  <input
+                  <input aria-label="规则集 URL"
                     className="input mono"
                     value={rs.url || ''}
                     onChange={(e) => setRouteField(['rule_set', idx, 'url'], e.target.value)}
                   />
                   <div className="grid-2">
-                    <select
+                    <select aria-label="规则集下载通道"
                       className="select mono"
                       value={rs[chField] || ''}
                       onChange={(e) => setRouteField(['rule_set', idx, chField], e.target.value || undefined)}
@@ -310,18 +310,18 @@ export const RuleSetsManagerCard: React.FC<Props> = ({ rawConfig, analysis, onUp
                       <option value="">{chField}: 默认</option>
                       {channelOptions.map((c) => <option key={c} value={c}>{chField}: {c}</option>)}
                     </select>
-                    <RuleInput kind="duration" placeholder="更新间隔 (如 48h)" value={rs.update_interval}
+                    <RuleInput label="规则集更新间隔" kind="duration" placeholder="更新间隔 (如 48h)" value={rs.update_interval}
                       onCommit={v => setRouteField(['rule_set', idx, 'update_interval'], v)} />
                   </div>
                 </>
               ) : rs?.type === 'local' ? (
                 <div className="grid-2">
-                  <input
+                  <input aria-label="本地规则集路径"
                     className="input mono"
                     value={rs.path || ''}
                     onChange={(e) => setRouteField(['rule_set', idx, 'path'], e.target.value)}
                   />
-                  <select
+                  <select aria-label="本地规则集格式"
                     className="select mono"
                     value={rs.format || ''}
                     onChange={(e) => setRouteField(['rule_set', idx, 'format'], e.target.value)}

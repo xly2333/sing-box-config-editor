@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useDialog } from '../components/DialogProvider';
-import { importExternalFile } from '../core/workspaceLoader';
+import { importExternalFile, readCompanionFiles } from '../core/workspaceLoader';
+import { configPaths, requirePrimary } from '../adapters/workspaceConfig';
+import { bundleProviderMeta } from '../core/providerLint';
 import { normalizeUtf8Lf } from '../core/jsonc';
 import type { BackupEntry, Box4ConfigInfo, LintFixAction, PlatformBridge } from '../core/types';
 
@@ -25,7 +27,9 @@ interface Props {
   current: () => boolean;
   notify: (message: string, ok?: boolean) => void;
   commitDraft: (text: string, box4?: Box4ConfigInfo | null, files?: Record<string, string>) => void;
-  commitBundle: (bundle: Bundle) => void;
+  commitBundle: (bundle: Bundle & {
+    primary: string; names: string[]; meta: ReturnType<typeof bundleProviderMeta>;
+  }) => void;
   updateConfig: (text: string) => void;
   setImportedBox4: (info: Box4ConfigInfo) => void;
   refreshEnvStatus: () => Promise<void>;
@@ -112,12 +116,32 @@ export function useWorkspaceOps({
     if (id !== draftOp.current || !canApply()) return;
     if (!success) return notify(message || '导入失败，原工作区已保留', false);
     try {
-      if (bundle) commitBundle(bundle);
-      else if (typeof next === 'string') commitDraft(normalizeUtf8Lf(next), box4, overrides);
+      if (bundle) {
+        const { files, primary } = bundle;
+        if (!primary || typeof files[primary] !== 'string') throw new Error('ZIP 缺少主配置');
+        const names = configPaths(Object.keys(files));
+        const primaryText = normalizeUtf8Lf(files[primary]);
+        requirePrimary(primaryText, primary);
+        // Only the new archive can supply companions. Never consult the old workspace.
+        const isolated = { ...staging, readFile: async () => {
+          throw Object.assign(new Error('ZIP 未包含此文件'), { status: 404 });
+        } };
+        const result = await readCompanionFiles(isolated, primaryText, bundle.box4, files);
+        for (const rule of Object.values(result.localRuleSetMeta ?? {})) {
+          if (rule.status === 'parse_error' || rule.status === 'read_error') throw new Error('规则集解析失败：' + rule.relPath);
+        }
+        for (const file of Object.values(result.providerFiles)) {
+          if (file.parseError || (file.loadError && !file.notFound)) throw new Error('订阅文件解析失败：' + file.relPath);
+        }
+        // This also parses source files not referenced by the selected main config.
+        const meta = bundleProviderMeta(files);
+        if (id !== draftOp.current || !canApply()) return;
+        commitBundle({ ...bundle, primary, names, meta });
+      } else if (typeof next === 'string') commitDraft(normalizeUtf8Lf(next), box4, overrides);
       else throw new Error('没有可读取的主配置');
       notify(message);
     } catch (e: any) {
-      notify('导入失败，原工作区已保留：' + e.message, false);
+      if (id === draftOp.current && current()) notify('导入失败，原工作区已保留：' + e.message, false);
     }
   }
 

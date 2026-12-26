@@ -70,12 +70,12 @@ export const AddGroupModal: React.FC<GroupProps> = ({
         <div className="grid-2">
           <div className="field">
             <label>策略组名称 (tag)</label>
-            <input className="input" placeholder="如 Japan / IPv6-Auto" value={tag} onChange={(e) => setTag(e.target.value)} />
+            <input aria-label="策略组名称" className="input" placeholder="如 Japan / IPv6-Auto" value={tag} onChange={(e) => setTag(e.target.value)} />
             {isDupTag && <span style={{ color: 'var(--rose)' }}>已存在同名出站或策略组</span>}
           </div>
           <div className="field">
             <label>类型</label>
-            <select className="select" value={type} onChange={(e) => setType(e.target.value as 'selector' | 'urltest')}>
+            <select aria-label="策略组类型" className="select" value={type} onChange={(e) => setType(e.target.value as 'selector' | 'urltest')}>
               <option value="urltest">urltest（自动测速）</option>
               <option value="selector">selector（手动切换）</option>
             </select>
@@ -88,8 +88,8 @@ export const AddGroupModal: React.FC<GroupProps> = ({
               <div className="row">{providerTags.map((p) => <label key={p} className="check-pill"><input type="checkbox" checked={pickedProvs.includes(p)} onChange={() => toggleProv(p)} />{p}</label>)}</div>
             )}
             <div className="grid-2">
-              <div className="field"><label>包含正则 (include)</label><input className="input mono" placeholder="(?i)日本|JP|Tokyo" value={include} onChange={(e) => setInclude(e.target.value)} /></div>
-              <div className="field"><label>排除正则 (exclude)</label><input className="input mono" value={exclude} onChange={(e) => setExclude(e.target.value)} /></div>
+              <div className="field"><label>包含正则 (include)</label><input aria-label="包含正则" className="input mono" placeholder="(?i)日本|JP|Tokyo" value={include} onChange={(e) => setInclude(e.target.value)} /></div>
+              <div className="field"><label>排除正则 (exclude)</label><input aria-label="排除正则" className="input mono" value={exclude} onChange={(e) => setExclude(e.target.value)} /></div>
             </div>
           </>
         )}

@@ -6,6 +6,8 @@ export function useConfigHistory(opts: {
   saving: boolean;
   loading: boolean;
   onSaveShortcut: () => void;
+  onUndo?: () => void;
+  onRedo?: () => void;
 }) {
   const [history, setHistory] = useState({
     savedConfig: '', raw: '', undo: [] as string[], redo: [] as string[], revision: 0
@@ -85,8 +87,8 @@ export function useConfigHistory(opts: {
   const actionsRef = useRef({ save: () => {}, undo: () => {}, redo: () => {} });
   actionsRef.current = {
     save: () => { if (isDirty && !opts.saving && !opts.loading) opts.onSaveShortcut(); },
-    undo: handleUndo,
-    redo: handleRedo
+    undo: opts.onUndo ?? handleUndo,
+    redo: opts.onRedo ?? handleRedo
   };
 
   useEffect(() => {

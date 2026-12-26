@@ -117,13 +117,13 @@ export const AddProviderModal: React.FC<Props> = ({
         </div>
 
         <div className="segmented">
-          <button className={mode === 'remote' ? 'active' : ''} onClick={() => setMode('remote')}>
+          <button aria-pressed={mode === 'remote'} className={mode === 'remote' ? 'active' : ''} onClick={() => setMode('remote')}>
             远程 Provider（xireiki 推荐）
           </button>
-          <button className={mode === 'remote-inline' ? 'active' : ''} onClick={() => setMode('remote-inline')}>
+          <button aria-pressed={mode === 'remote-inline'} className={mode === 'remote-inline' ? 'active' : ''} onClick={() => setMode('remote-inline')}>
             远程拉取转内联节点（官方通用）
           </button>
-          <button className={mode === 'local' ? 'active' : ''} onClick={() => setMode('local')}>
+          <button aria-pressed={mode === 'local'} className={mode === 'local' ? 'active' : ''} onClick={() => setMode('local')}>
             本地 Provider 文件
           </button>
         </div>
@@ -132,22 +132,22 @@ export const AddProviderModal: React.FC<Props> = ({
           <div className="grid-2">
             <div className="field">
               <label>订阅标识 (tag)</label>
-              <input className="input mono" placeholder="如 AirportB" value={tag} onChange={(e) => setTag(e.target.value)} />
+              <input aria-label="订阅标识" className="input mono" placeholder="如 AirportB" value={tag} onChange={(e) => setTag(e.target.value)} />
             </div>
             <div className="field">
               <label>本地缓存路径</label>
-              <input className="input mono" readOnly value={`./source/${cleanTag || 'name'}.json`} />
+              <input aria-label="本地缓存路径" className="input mono" readOnly value={`./source/${cleanTag || 'name'}.json`} />
             </div>
           </div>
         ) : (
           <div className="grid-2">
             <div className="field">
               <label>节点名称前缀（可选，便于区分不同机场）</label>
-              <input className="input mono" placeholder="如 [备用] " value={tagPrefix} onChange={(e) => setTagPrefix(e.target.value)} />
+              <input aria-label="节点名称前缀" className="input mono" placeholder="如 [备用] " value={tagPrefix} onChange={(e) => setTagPrefix(e.target.value)} />
             </div>
             <div className="field">
               <label>目标写入模式</label>
-              <input className="input" readOnly value="拉取转换后直写 outbounds[] 内联节点" />
+              <input aria-label="目标写入模式" className="input" readOnly value="拉取转换后直写 outbounds[] 内联节点" />
             </div>
           </div>
         )}
@@ -155,7 +155,7 @@ export const AddProviderModal: React.FC<Props> = ({
         {needUrl && (
           <div className="field">
             <label>订阅 URL（自动兼容 sing-box JSON / Clash·Mihomo YAML / Xray / Base64 / 分享链接）</label>
-            <input className="input mono" placeholder="https://..." value={url} onChange={(e) => setUrl(e.target.value)} />
+            <input aria-label="订阅 URL" className="input mono" placeholder="https://..." value={url} onChange={(e) => setUrl(e.target.value)} />
           </div>
         )}
 
@@ -164,17 +164,17 @@ export const AddProviderModal: React.FC<Props> = ({
             <div className="grid-2">
               <div className="field">
                 <label>自动更新间隔 (update_interval)</label>
-                <input className="input mono" value={interval} onChange={(e) => setInterval(e.target.value)} />
+                <input aria-label="自动更新间隔" className="input mono" value={interval} onChange={(e) => setInterval(e.target.value)} />
               </div>
               <div className="field">
                 <label>{httpClients.length > 0 ? '下载通道 (http_client)' : '下载出站 (download_detour)'}</label>
                 {httpClients.length > 0 ? (
-                  <select className="select" value={hc} onChange={(e) => setHc(e.target.value)}>
+                  <select aria-label="下载通道" className="select" value={hc} onChange={(e) => setHc(e.target.value)}>
                     <option value="">默认</option>
                     {httpClients.map((h) => <option key={h} value={h}>{h}</option>)}
                   </select>
                 ) : (
-                  <select className="select mono" value={dlDetour} onChange={(e) => setDlDetour(e.target.value)}>
+                  <select aria-label="下载出站" className="select mono" value={dlDetour} onChange={(e) => setDlDetour(e.target.value)}>
                     <option value="">默认直连</option>
                     {outboundTags.map((o) => <option key={o} value={o}>{o}</option>)}
                   </select>

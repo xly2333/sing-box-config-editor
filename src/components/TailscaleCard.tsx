@@ -85,12 +85,12 @@ export const TailscaleCard: React.FC<Props> = ({ bridge, workDir, activeBox4, ra
         </div>
       )}
       <div className="grid-2">
-        <div className="field"><label>端点 Tag</label><input className="input mono" value={form.tag} onChange={e => setChanges({ ...changes, tag: e.target.value })} /></div>
-        <div className="field"><label>主机名 (hostname)</label><input className="input mono" value={form.hostname} onChange={e => setChanges({ ...changes, hostname: e.target.value })} /></div>
-        <div className="field"><label>状态目录 (state_directory)</label><input className="input mono" value={form.state_directory} onChange={e => setChanges({ ...changes, state_directory: e.target.value })} /></div>
-        <div className="field"><label>Taildrop 目录（留空关闭）</label><input className="input mono" value={form.taildrop_directory} onChange={e => setChanges({ ...changes, taildrop_directory: e.target.value })} /></div>
-        <div className="field"><label>追加 MagicDNS 后缀（逗号分隔）</label><input className="input mono" value={domain} onChange={(e) => setDomain(e.target.value)} /></div>
-        <div className="field"><label>Auth Key（已登录可留空）</label><input className="input mono" type="password" value={form.auth_key} onChange={e => setChanges({ ...changes, auth_key: e.target.value })} /></div>
+        <div className="field"><label>端点 Tag</label><input aria-label="Tailscale 标签" className="input mono" value={form.tag} onChange={e => setChanges({ ...changes, tag: e.target.value })} /></div>
+        <div className="field"><label>主机名 (hostname)</label><input aria-label="Tailscale 主机名" className="input mono" value={form.hostname} onChange={e => setChanges({ ...changes, hostname: e.target.value })} /></div>
+        <div className="field"><label>状态目录 (state_directory)</label><input aria-label="状态目录" className="input mono" value={form.state_directory} onChange={e => setChanges({ ...changes, state_directory: e.target.value })} /></div>
+        <div className="field"><label>Taildrop 目录（留空关闭）</label><input aria-label="Taildrop 目录" className="input mono" value={form.taildrop_directory} onChange={e => setChanges({ ...changes, taildrop_directory: e.target.value })} /></div>
+        <div className="field"><label>追加 MagicDNS 后缀（逗号分隔）</label><input aria-label="MagicDNS 域名" className="input mono" value={domain} onChange={(e) => setDomain(e.target.value)} /></div>
+        <div className="field"><label>Auth Key（已登录可留空）</label><input aria-label="Tailscale 授权密钥" className="input mono" type="password" value={form.auth_key} onChange={e => setChanges({ ...changes, auth_key: e.target.value })} /></div>
       </div>
       {domains.length > 0 && <div className="muted">已配置的 DNS 和路由后缀：{domains.join('、')}</div>}
       <div className="grid-2">
@@ -101,7 +101,7 @@ export const TailscaleCard: React.FC<Props> = ({ bridge, workDir, activeBox4, ra
       {ebpf && (
         <div className="sub-card">
           <div className="row-between"><strong>ebpf-in 绕过排除网段 (bypass_exclude)</strong><span className="badge badge-sky">Android</span></div>
-          <div className="row"><input className="input mono" style={{ flex: 1 }} value={excl} onChange={(e) => setExcl(e.target.value)} /><button className="btn btn-sm" onClick={applyEbpf}>更新</button></div>
+          <div className="row"><input aria-label="绕过网段" className="input mono" style={{ flex: 1 }} value={excl} onChange={(e) => setExcl(e.target.value)} /><button className="btn btn-sm" onClick={applyEbpf}>更新</button></div>
         </div>
       )}
     </div>

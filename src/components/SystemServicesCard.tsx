@@ -103,7 +103,7 @@ export const SystemServicesCard: React.FC<Props> = ({ rawConfig, analysis, onUpd
               <div className="muted">xireiki 统一测速延迟算法</div>
             </div>
             <label className="toggle">
-              <input type="checkbox" checked={Boolean(cfg.experimental?.urltest_unified_delay)} onChange={(e) => setPath(['experimental', 'urltest_unified_delay'], e.target.checked)} />
+              <input aria-label="统一测速延迟" type="checkbox" checked={Boolean(cfg.experimental?.urltest_unified_delay)} onChange={(e) => setPath(['experimental', 'urltest_unified_delay'], e.target.checked)} />
               <span className="toggle-slider" />
             </label>
           </div>
@@ -113,7 +113,7 @@ export const SystemServicesCard: React.FC<Props> = ({ rawConfig, analysis, onUpd
               <div className="muted">命中过期记录立即返回并后台刷新</div>
             </div>
             <label className="toggle">
-              <input type="checkbox" checked={Boolean(cfg.dns?.optimistic?.enabled)} onChange={(e) => setPath(['dns', 'optimistic', 'enabled'], e.target.checked)} />
+              <input aria-label="DNS 乐观缓存" type="checkbox" checked={Boolean(cfg.dns?.optimistic?.enabled)} onChange={(e) => setPath(['dns', 'optimistic', 'enabled'], e.target.checked)} />
               <span className="toggle-slider" />
             </label>
           </div>
@@ -123,7 +123,7 @@ export const SystemServicesCard: React.FC<Props> = ({ rawConfig, analysis, onUpd
               <div className="muted">启用 cache.db 记忆策略组选择与缓存</div>
             </div>
             <label className="toggle">
-              <input type="checkbox" checked={Boolean(cfg.experimental?.cache_file?.enabled)} onChange={(e) => setPath(['experimental', 'cache_file', 'enabled'], e.target.checked)} />
+              <input aria-label="启用缓存文件" type="checkbox" checked={Boolean(cfg.experimental?.cache_file?.enabled)} onChange={(e) => setPath(['experimental', 'cache_file', 'enabled'], e.target.checked)} />
               <span className="toggle-slider" />
             </label>
           </div>
@@ -150,13 +150,13 @@ export const SystemServicesCard: React.FC<Props> = ({ rawConfig, analysis, onUpd
           <div className="grid-3">
             <div className="field">
               <label>日志级别 (log.level)</label>
-              <select className="select" value={fieldText(cfg.log?.level) || 'error'} onChange={(e) => setPath(['log', 'level'], e.target.value)}>
+              <select aria-label="日志级别" className="select" value={fieldText(cfg.log?.level) || 'error'} onChange={(e) => setPath(['log', 'level'], e.target.value)}>
                 {['trace', 'debug', 'info', 'warn', 'error', 'fatal'].map((l) => <option key={l} value={l}>{l}</option>)}
               </select>
             </div>
             <div className="field">
               <label>输出日志文件 (log.output，留空输出到终端)</label>
-              <input className="input mono" placeholder="sing-box.log" value={fieldText(cfg.log?.output)} onChange={(e) => setPath(['log', 'output'], e.target.value.trim() || undefined)} />
+              <input aria-label="日志输出路径" className="input mono" placeholder="sing-box.log" value={fieldText(cfg.log?.output)} onChange={(e) => setPath(['log', 'output'], e.target.value.trim() || undefined)} />
             </div>
             <div className="field">
               <label>内存上限 (debug.memory_limit) & DNS 缓存容量</label>
@@ -201,32 +201,32 @@ export const SystemServicesCard: React.FC<Props> = ({ rawConfig, analysis, onUpd
             </div>
             <div className="field">
               <label>Clash API 密钥 (secret，本机回环可留空)</label>
-              <input type="password" className="input mono" placeholder="留空免密" value={fieldText(cfg.experimental?.clash_api?.secret)} onChange={(e) => setPath(['experimental', 'clash_api', 'secret'], e.target.value)} />
+              <input aria-label="Clash API 密码" type="password" className="input mono" placeholder="留空免密" value={fieldText(cfg.experimental?.clash_api?.secret)} onChange={(e) => setPath(['experimental', 'clash_api', 'secret'], e.target.value)} />
             </div>
             <div className="field">
               <label>默认模式 (default_mode)</label>
-              <select className="select" value={fieldText(cfg.experimental?.clash_api?.default_mode) || 'Rule'} onChange={(e) => setPath(['experimental', 'clash_api', 'default_mode'], e.target.value)}>
+              <select aria-label="Clash 默认模式" className="select" value={fieldText(cfg.experimental?.clash_api?.default_mode) || 'Rule'} onChange={(e) => setPath(['experimental', 'clash_api', 'default_mode'], e.target.value)}>
                 {toStringArray(analysis.clashModes).map((m) => <option key={m} value={m}>{m}</option>)}
               </select>
             </div>
             <div className="field">
               <label>面板目录 (external_ui)</label>
-              <input className="input mono" placeholder="zashboard" value={fieldText(cfg.experimental?.clash_api?.external_ui)} onChange={(e) => setPath(['experimental', 'clash_api', 'external_ui'], e.target.value || undefined)} />
+              <input aria-label="外部界面目录" className="input mono" placeholder="zashboard" value={fieldText(cfg.experimental?.clash_api?.external_ui)} onChange={(e) => setPath(['experimental', 'clash_api', 'external_ui'], e.target.value || undefined)} />
             </div>
             <div className="field">
               <label>面板下载 URL (external_ui_download_url)</label>
-              <input className="input mono" placeholder="https://..." value={fieldText(cfg.experimental?.clash_api?.external_ui_download_url)} onChange={(e) => setPath(['experimental', 'clash_api', 'external_ui_download_url'], e.target.value || undefined)} />
+              <input aria-label="外部界面下载地址" className="input mono" placeholder="https://..." value={fieldText(cfg.experimental?.clash_api?.external_ui_download_url)} onChange={(e) => setPath(['experimental', 'clash_api', 'external_ui_download_url'], e.target.value || undefined)} />
             </div>
             <div className="field">
               <label>缓存文件路径 (cache_file.path)</label>
-              <input className="input mono" placeholder="cache.db" value={fieldText(cfg.experimental?.cache_file?.path)} onChange={(e) => setPath(['experimental', 'cache_file', 'path'], e.target.value || undefined)} />
+              <input aria-label="缓存文件路径" className="input mono" placeholder="cache.db" value={fieldText(cfg.experimental?.cache_file?.path)} onChange={(e) => setPath(['experimental', 'cache_file', 'path'], e.target.value || undefined)} />
             </div>
           </div>
           {nativeApiIdx !== -1 && (
             <div className="grid-3">
               <div className="field">
                 <label>原生 API 监听地址 (services.listen)</label>
-                <input className="input mono" placeholder="127.0.0.1" value={fieldText(services[nativeApiIdx]?.listen)} onChange={(e) => setPath(['services', nativeApiIdx, 'listen'], e.target.value)} />
+                <input aria-label="原生 API 监听地址" className="input mono" placeholder="127.0.0.1" value={fieldText(services[nativeApiIdx]?.listen)} onChange={(e) => setPath(['services', nativeApiIdx, 'listen'], e.target.value)} />
               </div>
               <div className="field">
                 <label>原生 API 端口 (listen_port)</label>
@@ -235,7 +235,7 @@ export const SystemServicesCard: React.FC<Props> = ({ rawConfig, analysis, onUpd
               </div>
               <div className="field">
                 <label>原生 API 密钥 (secret)</label>
-                <input type="password" className="input mono" placeholder="留空免密" value={fieldText(services[nativeApiIdx]?.secret)} onChange={(e) => setPath(['services', nativeApiIdx, 'secret'], e.target.value)} />
+                <input aria-label="原生 API 密码" type="password" className="input mono" placeholder="留空免密" value={fieldText(services[nativeApiIdx]?.secret)} onChange={(e) => setPath(['services', nativeApiIdx, 'secret'], e.target.value)} />
               </div>
             </div>
           )}
@@ -255,7 +255,7 @@ export const SystemServicesCard: React.FC<Props> = ({ rawConfig, analysis, onUpd
           <div className="grid-3">
             <div className="field">
               <label>NTP 服务器 (ntp.server)</label>
-              <input className="input mono" placeholder="ntp.aliyun.com" value={fieldText(cfg.ntp.server)} onChange={(e) => setPath(['ntp', 'server'], e.target.value)} />
+              <input aria-label="NTP 服务器" className="input mono" placeholder="ntp.aliyun.com" value={fieldText(cfg.ntp.server)} onChange={(e) => setPath(['ntp', 'server'], e.target.value)} />
             </div>
             <div className="field">
               <label>同步间隔 (ntp.interval) & 端口</label>
@@ -268,7 +268,7 @@ export const SystemServicesCard: React.FC<Props> = ({ rawConfig, analysis, onUpd
             </div>
             <div className="field">
               <label>出站通道 (ntp.detour)</label>
-              <select className="select mono" value={fieldText(cfg.ntp.detour) || 'direct'} onChange={(e) => setPath(['ntp', 'detour'], e.target.value || undefined)}>
+              <select aria-label="NTP 出站" className="select mono" value={fieldText(cfg.ntp.detour) || 'direct'} onChange={(e) => setPath(['ntp', 'detour'], e.target.value || undefined)}>
                 {tags.map((t) => <option key={t} value={t}>{t}</option>)}
               </select>
             </div>
@@ -279,8 +279,8 @@ export const SystemServicesCard: React.FC<Props> = ({ rawConfig, analysis, onUpd
           <div className="row-between">
             <strong>HTTP 下载客户端池（http_clients，用于订阅与规则集更新）</strong>
             <div className="row">
-              <input className="input mono" style={{ width: 135, padding: '4px 8px' }} placeholder="新 tag (如 proxy)" value={newHcTag} onChange={(e) => setNewHcTag(e.target.value)} />
-              <select className="select mono" style={{ width: 140, padding: '4px 8px' }} value={effectiveHcDetour} onChange={(e) => setNewHcDetour(e.target.value)}>
+              <input aria-label="新 HTTP 客户端标签" className="input mono" style={{ width: 135, padding: '4px 8px' }} placeholder="新 tag (如 proxy)" value={newHcTag} onChange={(e) => setNewHcTag(e.target.value)} />
+              <select aria-label="新 HTTP 客户端出站" className="select mono" style={{ width: 140, padding: '4px 8px' }} value={effectiveHcDetour} onChange={(e) => setNewHcDetour(e.target.value)}>
                 {tags.map((t) => <option key={t} value={t}>→ {t}</option>)}
               </select>
               <button className="btn btn-xs" disabled={badSections.includes('http_clients')} onClick={handleAddHttpClient}><Plus className="ico-sm" strokeWidth={1.75} />新增客户端</button>
@@ -308,10 +308,10 @@ export const SystemServicesCard: React.FC<Props> = ({ rawConfig, analysis, onUpd
                     </button>
                   </div>
                   <div className="grid-2">
-                    <select className="select mono" value={fieldText(hc?.detour) || 'direct'} onChange={(e) => setPath(['http_clients', idx, 'detour'], e.target.value)}>
+                    <select aria-label="HTTP 客户端出站" className="select mono" value={fieldText(hc?.detour) || 'direct'} onChange={(e) => setPath(['http_clients', idx, 'detour'], e.target.value)}>
                       {tags.map((t) => <option key={t} value={t}>detour → {t}</option>)}
                     </select>
-                    <select className="select mono" value={fieldText(hc?.version) || 2} onChange={(e) => setPath(['http_clients', idx, 'version'], Number(e.target.value))}>
+                    <select aria-label="HTTP 版本" className="select mono" value={fieldText(hc?.version) || 2} onChange={(e) => setPath(['http_clients', idx, 'version'], Number(e.target.value))}>
                       <option value={1}>HTTP/1.1</option>
                       <option value={2}>HTTP/2</option>
                     </select>

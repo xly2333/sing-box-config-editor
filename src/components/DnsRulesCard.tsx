@@ -145,7 +145,7 @@ export const DnsRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateCon
         </h2>
         <div className="row">
           {dnsRules.length > 8 && (
-            <input
+            <input aria-label="筛选 DNS 规则"
               className="input mono"
               style={{ width: 175, padding: '4px 9px' }}
               placeholder="筛选 DNS 规则…"
@@ -165,13 +165,13 @@ export const DnsRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateCon
         <div className="grid-3">
           <div className="field">
             <label>匹配字段</label>
-            <select className="select" value={mKey} onChange={(e) => setMKey(e.target.value)}>
+            <select aria-label="DNS 匹配字段" className="select" value={mKey} onChange={(e) => setMKey(e.target.value)}>
               {DNS_MATCH_KEYS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
             </select>
           </div>
           <div className="field">
             <label>目标 DNS / 动作</label>
-            <select className="select" value={effectiveTarget} onChange={(e) => setTarget(e.target.value)}>
+            <select aria-label="目标 DNS 服务器" className="select" value={effectiveTarget} onChange={(e) => setTarget(e.target.value)}>
               {serverTags.map((t) => <option key={t} value={t}>server → {t}</option>)}
               <option value="__noerror__">predefined → NOERROR（空响应/禁 AAAA）</option>
               <option value="__reject__">action → reject（拦截拒绝）</option>
@@ -179,7 +179,7 @@ export const DnsRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateCon
           </div>
           <div className="field">
             <label>插入位置</label>
-            <select className="select" value={posMode} onChange={(e) => setPosMode(e.target.value as any)}>
+            <select aria-label="DNS 规则插入位置" className="select" value={posMode} onChange={(e) => setPosMode(e.target.value as any)}>
               <option value="before-cn">cn 国内规则之前（防跨国折返）</option>
               <option value="top">靠前（顶部拦截规则后）</option>
               <option value="before-final">末尾（兜底规则前）</option>
@@ -203,7 +203,7 @@ export const DnsRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateCon
         )}
 
         <div className="row">
-          <input
+          <input aria-label="DNS 匹配值"
             className="input mono"
             style={{ flex: 1 }}
             placeholder={mKey === 'query_type' ? '如: AAAA 或 HTTPS, SVCB' : mKey === 'rule_set' ? '如: proxy, gfw, domain-ai' : '逗号或空格分隔（如 googleapis.cn, xn--ngstr-lra8j.com）'}
@@ -250,14 +250,14 @@ export const DnsRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateCon
         {hostsIdx !== -1 && (
           <>
             <div className="row">
-              <input
+              <input aria-label="Hosts 域名"
                 className="input mono"
                 style={{ flex: 1, minWidth: 160 }}
                 placeholder="域名（如 dns.alidns.com / ntp1.aliyun.com）"
                 value={hostDom}
                 onChange={(e) => setHostDom(e.target.value)}
               />
-              <input
+              <input aria-label="Hosts IP 地址"
                 className="input mono"
                 style={{ flex: 1, minWidth: 160 }}
                 placeholder="IP 列表（如 223.5.5.5, 223.6.6.6）"

@@ -17,15 +17,16 @@ interface Props {
 const INBOUND_TYPES = ['tun', 'ebpf', 'tproxy', 'redirect', 'mixed', 'socks', 'http', 'direct'];
 
 const CsvInput: React.FC<{
+  label: string;
   value: string;
   placeholder?: string;
   className?: string;
   onCommit: (raw: string) => void;
-}> = ({ value, placeholder, className = 'input mono', onCommit }) => {
+}> = ({ label, value, placeholder, className = 'input mono', onCommit }) => {
   const [draft, setDraft] = useState(value);
   useEffect(() => { setDraft(value); }, [value]);
   return (
-    <input
+    <input aria-label={label}
       className={className}
       placeholder={placeholder}
       value={draft}
@@ -106,7 +107,7 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
           <span className="badge badge-muted">{inbounds.length} 个入站</span>
         </h2>
         <div className="row">
-          <select className="select mono" style={{ width: 118, padding: '4px 8px' }} value={newType} onChange={(e) => setNewType(e.target.value)}>
+          <select aria-label="新增入站类型" className="select mono" style={{ width: 118, padding: '4px 8px' }} value={newType} onChange={(e) => setNewType(e.target.value)}>
             {INBOUND_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
           </select>
           <button className="btn btn-sm" onClick={handleAddInbound}><Plus className="ico-sm" strokeWidth={1.75} />新增入站</button>
@@ -153,7 +154,7 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
                   <div className="grid-3">
                     <div className="field">
                       <label>网卡名 (interface_name)</label>
-                      <input className="input mono" placeholder="留空自动 / tun0" value={fieldText(inb.interface_name)} onChange={(e) => setInb(idx, ['interface_name'], e.target.value.trim() || undefined)} />
+                      <input aria-label="网卡名" className="input mono" placeholder="留空自动 / tun0" value={fieldText(inb.interface_name)} onChange={(e) => setInb(idx, ['interface_name'], e.target.value.trim() || undefined)} />
                     </div>
                     <div className="field">
                       <label>MTU</label>
@@ -162,7 +163,7 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
                     </div>
                     <div className="field">
                       <label>协议栈 (stack，1.14+ 建议留空默认)</label>
-                      <select className="select mono" value={fieldText(inb.stack)} onChange={(e) => setInb(idx, ['stack'], e.target.value || undefined)}>
+                      <select aria-label="协议栈" className="select mono" value={fieldText(inb.stack)} onChange={(e) => setInb(idx, ['stack'], e.target.value || undefined)}>
                         <option value="">默认内置栈（推荐）</option>
                         <option value="system">system</option>
                         <option value="gvisor">gvisor</option>
@@ -173,11 +174,11 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
                   <div className="grid-2">
                     <div className="field">
                       <label>TUN 虚拟网段 (address，逗号分隔 v4/v6 CIDR)</label>
-                      <CsvInput value={addrs} onCommit={(raw) => setInb(idx, ['address'], parseCsvList(raw))} />
+                      <CsvInput label="TUN 虚拟网段" value={addrs} onCommit={(raw) => setInb(idx, ['address'], parseCsvList(raw))} />
                     </div>
                     <div className="field">
                       <label>排除绕过网段 (route_exclude_address，保护局域网/Tailscale)</label>
-                      <CsvInput
+                      <CsvInput label="TUN 排除绕过网段"
                         placeholder="192.168.0.0/16, 100.64.0.0/10"
                         value={exclAddrs}
                         onCommit={(raw) => {
@@ -225,7 +226,7 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
                     </label>
                     <div className="field">
                       <label>DNS 接管模式 (local.dns_mode)</label>
-                      <select className="select mono" value={fieldText(inb.local?.dns_mode)} onChange={(e) => setInb(idx, ['local', 'dns_mode'], e.target.value || undefined)}>
+                      <select aria-label="DNS 接管模式" className="select mono" value={fieldText(inb.local?.dns_mode)} onChange={(e) => setInb(idx, ['local', 'dns_mode'], e.target.value || undefined)}>
                         <option value="">hijack（默认优先劫持 53 端口）</option>
                         <option value="respect_policy">respect_policy（先走旁路策略）</option>
                         <option value="off">off（不劫持 53 端口）</option>
@@ -236,7 +237,7 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
                     <div className="field">
                       <label>内核级直通规则集 (local.bypass_rule_set)</label>
                       <div className="row">
-                        <CsvInput
+                        <CsvInput label="内核级直通规则集"
                           className="input mono flex-1"
                           placeholder="如 cnip"
                           value={ebpfBypassRs}
@@ -254,7 +255,7 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
                     </div>
                     <div className="field">
                       <label>排除绕过网段 (local.bypass_exclude)</label>
-                      <CsvInput
+                      <CsvInput label="内核排除绕过网段"
                         placeholder="100.64.0.0/10, fd7a:115c:a1e0::/48"
                         value={ebpfExcl}
                         onCommit={(raw) => {
@@ -267,7 +268,7 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
                   <div className="grid-2">
                     <div className="field">
                       <label>cgroup_path（留空自动探测根 cgroupv2）</label>
-                      <input className="input mono" placeholder="默认自动探测" value={fieldText(inb.local?.cgroup_path)} onChange={(e) => setInb(idx, ['local', 'cgroup_path'], e.target.value.trim() || undefined)} />
+                      <input aria-label="cgroup 路径" className="input mono" placeholder="默认自动探测" value={fieldText(inb.local?.cgroup_path)} onChange={(e) => setInb(idx, ['local', 'cgroup_path'], e.target.value.trim() || undefined)} />
                     </div>
                     <div className="field">
                       <label>绕过端口 (local.bypass_port，逗号分隔)</label>
@@ -283,7 +284,7 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
                   <div className="grid-3">
                     <div className="field">
                       <label>监听地址 (listen)</label>
-                      <input className="input mono" placeholder="127.0.0.1" value={fieldText(inb.listen)} onChange={(e) => setInb(idx, ['listen'], e.target.value)} />
+                      <input aria-label="监听地址" className="input mono" placeholder="127.0.0.1" value={fieldText(inb.listen)} onChange={(e) => setInb(idx, ['listen'], e.target.value)} />
                     </div>
                     <div className="field">
                       <label>监听端口 (listen_port)</label>
@@ -292,7 +293,7 @@ export const InboundsManagerCard: React.FC<Props> = ({ rawConfig, activeBox4, an
                     </div>
                     <div className="field">
                       <label>传输层 (network)</label>
-                      <select className="select mono" value={fieldText(inb.network)} onChange={(e) => setInb(idx, ['network'], e.target.value || undefined)}>
+                      <select aria-label="传输层协议" className="select mono" value={fieldText(inb.network)} onChange={(e) => setInb(idx, ['network'], e.target.value || undefined)}>
                         <option value="">TCP + UDP（默认）</option>
                         <option value="tcp">仅 TCP</option>
                         <option value="udp">仅 UDP</option>
