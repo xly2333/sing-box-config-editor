@@ -4,30 +4,42 @@
 > **文档**：[`HANDOFF.md`](./HANDOFF.md) · [`DESIGN.md`](./DESIGN.md) · [`README.md`](./README.md) · [`README_EN.md`](./README_EN.md)。
 
 ## 必跑验证命令
+
+全新检出先用 `npm ci` 安装依赖，再执行下列命令。**先 `npm run build`，再跑 `go test`**。`embed_dist.go` 通过 `//go:embed all:dist` 嵌入前端，缺少 `dist/` 会导致编译失败（D-P2-01）。
+
 ```powershell
 npm run typecheck
-go test -v ./cmd/sb-edit
+npm run build
+go test -count=1 -v ./cmd/sb-edit
 npm run verify
-npm run build; npm run build:go; npm run verify:browser
+npm run build:go
+npm run verify:browser
 npm run verify:perf
 ```
 
+验收发行包时，在类型检查后运行 `npm run package`，它已包含前端及 Go 构建，可省去上面的两次单独构建。Windows 使用 `npm.cmd`，浏览器与性能测试需要 Edge 和最新的 `dist-go/sing-box-edit.exe`。
+
 ## 项目防重犯规则表
 
-| 规则 | 由什么拦住 |
+| 规则 | 验证入口 |
 |---|---|
-| 提交时遇到 `pre-commit` 钩子报单文件超 20 KB（约 5,000 token），把文件按职责拆开，绝不绕过钩子 | `.git/hooks/pre-commit`（单文件 ≤ 20,480 B 强门禁） |
-| 动手写新函数、工具脚本或重复规则前，先搜仓库里有没有现成的（如 `package.json` 版本、`scripts/zip-utils.mjs`、`DEFAULT_EXCLUDE`、`CGNAT8_RE`、`DNS_STRATEGIES`） | 代码审查 + 单一事实源 |
-| 交差前跑通类型、Go 单测、核心逻辑与真浏览器全流程并肉眼核对截图 | `npm run typecheck` + `go test ./cmd/sb-edit` + `npm run verify` + `npm run verify:browser` |
-| 刷新状态或保存 `tproxy.conf` 不得静默清空未保存 `config.json` 草稿 | `scripts/verify-browser.mjs`（脏草稿存活断言） |
-| 桌面端顶栏单行不遮挡侧边栏、模态框实色不透字、文字 ≥ 12px 且无溢出重叠、无渐变/毛玻璃 | `scripts/verify-browser-fixtures.mjs`（布局量测 + 自测 3 类故障 + `/de-slop` 断言） |
-| 颜色只给主操作与状态：普通动作按钮用中性 `.btn`，单页彩色动作按钮 ≤ 3（`.btn-amber` 已删） | `scripts/verify-browser-fixtures.mjs`（`deslop-tinted-buttons` 断言） |
-| 每屏只留一个页面级 `.btn-primary`（顶栏保存与弹窗确认除外）；「新增/添加」类按钮用中性 `.btn`；选中态用 `.segmented .active` | `scripts/verify-browser-deslop.mjs`（`deslop-primary-crowd`，含自测） |
-| 按钮里不用 `+` / `✓` / `▸` 文字符号冒充图标，改用 Lucide `Plus` / `Check` / `ChevronRight` | `scripts/verify-browser-deslop.mjs`（`deslop-glyph-icon`，含自测） |
-| 体检条目按 错误 → 警告 → 提示 排序，超 5 条折叠 | `scripts/verify-browser-deslop.mjs`（`issue-order`）+ `verify-browser.mjs`（折叠/展开断言） |
-| 有文字的按钮任何宽度都要显示文字，不准缩成纯图标（用户看图标认不出功能） | `scripts/verify-browser-fixtures.mjs`（`button-label-hidden` 断言） |
-| 体检条目在 390px 下图标不独占一行、「一键修复」不换到标题下方 | `scripts/verify-browser-fixtures.mjs`（`issue-icon-orphan` / `issue-button-wrapped` 断言） |
-| 首屏预算：移动端（4×CPU + Fast 3G）LCP ≤ 2.5s。首屏不引入转换器/预设等重模块（用动态 `import()`）、不加串行 API（`index.html` 已提前发出 env + config 请求）、不恢复 `core-engine` 手动分包 | `npm run verify:perf` + `go test`（`TestServeStaticGzipsTextAssets`） |
-| 撤销/重做使用原子单状态对象，禁止在 `setState` 更新器内嵌套调其他 `setState` | `scripts/verify-browser.mjs`（单步 Undo/Redo 回归断言） |
-| 落盘统一无 BOM UTF-8 + 纯 LF，且 `source_*.bak` 载入主配置前须经弹窗确认 | `scripts/verify.mjs` + `cmd/sb-edit/sbedit_test.go` + `scripts/verify-browser.mjs` |
-| 禁止原生 `window.confirm/prompt`（Android WebView 会静默吞弹窗），危险确认窗禁止回车误触 | `scripts/verify-browser.mjs`（零原生弹窗 + 危险弹窗回车拦截断言） |
+| 受控源码、脚本和文档使用无 BOM UTF-8、纯 LF。单文件 ≤ 20,480 B，超限按职责拆分，禁止绕过钩子 | `.git/hooks/pre-commit` 与字节扫描 |
+| 新增逻辑前先查现有实现，复用 `package.json` 版本、`scripts/zip-utils.mjs`、`DEFAULT_EXCLUDE`、`CGNAT8_RE`、`DNS_STRATEGIES` | 代码审查 |
+| 交付前完成类型、Go、核心、浏览器与性能验证，核对截图。并发任务各设 `VERIFY_SCREENSHOT_DIR` | 上述命令与 `scripts/verify-browser.mjs` |
+| Windows 的 Go Shell 测试自动识别 Git Bash 并探测 `mkdir` 等工具。默认不设 `SBEDIT_TEST_SH`，检查日志无跳过 | `audit_bundle_regression_test.go`、`audit_shell_test.go` |
+| `npm run verify` 统一运行 265+ 项单测与集成测试，并对 Go、Node、TypeScript 做三端订阅差分（Clash、SS、Xray、SIP008）。外部实机样本单列 `SKIP` | `scripts/verify.mjs`、`verify-sub.mjs`、`verify-editor.mjs` |
+| 写入携带发起时的 `expectedWorkDir`。跨工作区冲突返回 409，拒绝迟到响应。伴生文件读取或解析失败时禁止覆写 | `audit_io_test.go`、`server/test/http.test.mjs`、`w2aWorkspace.test.mjs`、`w2bFaults.test.mjs` |
+| 严格备份，覆盖前独占创建，失败即中止。核对本次新增备份及原始字节。载入 `source_*.bak` 前必须确认 | `audit_io_test.go`、`verify-browser-safety.mjs`、`verify-browser-flows.mjs` |
+| 激活方案遇跳过预检（409、`skipped`、`needsConfirm`）需二次确认，才可带 `forceSkipCheck: true` 重试。工作目录冲突不可强制重试 | `verify-browser-regression.mjs`、`verify-browser-safety.mjs` |
+| 刷新状态、保存 `tproxy.conf`、取消切换目录均保留未保存草稿。撤销与重做共用原子状态，更新器内禁止嵌套 `setState` | `verify-browser-flows.mjs`、`verify-browser-safety.mjs` |
+| 禁用原生 `window.confirm/prompt`。焦点在弹窗内循环，危险确认即使已聚焦也要拦截 Enter | `w2aInteractions.test.mjs`、`w2bComponents.test.mjs`、`verify-browser-safety.mjs` |
+| 桌面顶栏单行且不遮挡侧栏，弹窗实色，文字 ≥ 12px，无重叠、溢出、渐变或毛玻璃 | `verify-browser-fixtures.mjs` 布局故障自测 3/3、`w2cContrast.test.mjs` |
+| WCAG AA 对比度 ≥ 4.5:1。4 种强调色 × 深浅主题均检查主按钮、卡片正文及源码行号，键盘焦点轮廓可见 | `w2cContrast.test.mjs`、`verify-browser-deslop.mjs` 的 `deslop-contrast` |
+| 每屏最多一个页面级 `.btn-primary`，顶栏保存与弹窗确认除外。新增用中性 `.btn`，选中用 `.segmented .active`，彩色动作按钮 ≤ 3 | `deslop-primary-crowd`、`deslop-tinted-buttons` |
+| 按钮用 Lucide `Plus`、`Check`、`ChevronRight`，禁用文字符号冒充图标。任何宽度保留按钮文字 | `verify-browser-deslop.mjs` 的 `deslop-glyph-icon`、`button-label-hidden` |
+| 体检按错误 → 警告 → 提示排序，超 5 条折叠。390px 下图标贴首行，「一键修复」不换行 | `issue-order`、`issue-icon-orphan`、`issue-button-wrapped` 与折叠实测 |
+| `npm run verify:browser` 先跑 10 项回归，再跑 16 个真实场景。`/de-slop` 注入多主按钮、字符图标、体检乱序及低对比度 | `verify-browser-regression.mjs`、`verify-browser.mjs`、`verify-browser-deslop.mjs` 自测 4/4 |
+| 动态端口启动，操作前核对 `adapter/backend/workDir/version`。初始化或关闭失败也须回收沙盒并等待子进程退出，零进程泄漏 | `verify-browser-sandbox.mjs`、`verify-browser-regression.mjs` |
+| 每轮须有 LCP 条目，LCP、FCP 与内容时间均有限且 > 0。默认三轮中位数，桌面 ≤ 1,200 ms，移动端（4× CPU、Fast 3G）≤ 2,500 ms，预算适用于 LCP 与内容时间 | `npm run verify:perf`、`verify-perf-guards.mjs` |
+| 首屏并发预取环境和配置，转换器与预设动态导入，不加串行 API，不恢复 `core-engine` 手动分包 | `verify:perf`、`TestServeStaticGzipsTextAssets` |
+| 发行前核对 Go 输入及产物摘要、KSU 版本与版本码、五个发行包的 SHA-256，便携包排除 `server/test/` | `build-go.mjs`、`build-ksu.mjs`、`build-release.mjs`、`SHA256SUMS.txt` |

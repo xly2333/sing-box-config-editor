@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-var appVersion = "v1.7.5"
+var appVersion = "v1.8.0"
 
 type appState struct {
 	mu              sync.RWMutex
