@@ -133,8 +133,7 @@ export function useWorkspaceOps({
         for (const file of Object.values(result.providerFiles)) {
           if (file.parseError || (file.loadError && !file.notFound)) throw new Error('订阅文件解析失败：' + file.relPath);
         }
-        // This also parses source files not referenced by the selected main config.
-        const meta = bundleProviderMeta(files);
+        const meta = bundleProviderMeta(files, { validateSources: true });
         if (id !== draftOp.current || !canApply()) return;
         commitBundle({ ...bundle, primary, names, meta });
       } else if (typeof next === 'string') commitDraft(normalizeUtf8Lf(next), box4, overrides);

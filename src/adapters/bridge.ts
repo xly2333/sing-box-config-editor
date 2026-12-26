@@ -1,5 +1,4 @@
 import type { EnvInfo, PlatformBridge } from '../core/types';
-import { KsuBridge } from './ksuBridge';
 import { HttpBridge, primedOrNull } from './httpBridge';
 import { OfflineBridge } from './offlineBridge';
 
@@ -12,6 +11,7 @@ const readJsonOrNull = (url: string, init?: RequestInit) =>
 
 export async function createPlatformBridge(): Promise<PlatformBridge> {
   if (typeof window !== 'undefined' && typeof window.ksu?.exec === 'function') {
+    const { KsuBridge } = await import('./ksuBridge');
     return new KsuBridge();
   }
 

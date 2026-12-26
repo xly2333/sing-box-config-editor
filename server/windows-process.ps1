@@ -1,7 +1,7 @@
 # Collect the whole inventory before requesting a process handle or stopping it.
 $exe = $env:SB_EDIT_EXE
-$dir = $env:SB_EDIT_DIR.TrimEnd('\')
-$target = $env:SB_EDIT_CONFIG
+$dir = [IO.Path]::GetFullPath($env:SB_EDIT_DIR).TrimEnd('\')
+$target = if ($env:SB_EDIT_CONFIG) { [IO.Path]::GetFullPath($env:SB_EDIT_CONFIG) } else { '' }
 $stop = $env:SB_EDIT_STOP -eq '1'
 $comparison = [System.StringComparison]::OrdinalIgnoreCase
 $name = [IO.Path]::GetFileName($exe)

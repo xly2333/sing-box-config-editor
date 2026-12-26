@@ -117,7 +117,21 @@ func samePath(x, y string) bool {
 	}
 	x, e1 := filepath.Abs(x)
 	y, e2 := filepath.Abs(y)
-	return e1 == nil && e2 == nil && (x == y || runtime.GOOS == "windows" && strings.EqualFold(x, y))
+	if e1 != nil || e2 != nil {
+		return false
+	}
+	if x == y || runtime.GOOS == "windows" && strings.EqualFold(x, y) {
+		return true
+	}
+	// Windows can hand out an 8.3 short path for a temp directory while
+	// EvalSymlinks returns its long spelling. Compare those spellings after
+	// the lexical check so Go 1.27 does not reject an otherwise valid workspace.
+	if runtime.GOOS == "windows" {
+		cx, ex := filepath.EvalSymlinks(x)
+		cy, ey := filepath.EvalSymlinks(y)
+		return ex == nil && ey == nil && strings.EqualFold(cx, cy)
+	}
+	return false
 }
 
 func (a *appState) dispatchAPI(w http.ResponseWriter, r *http.Request, expected *string) {

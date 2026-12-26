@@ -194,8 +194,8 @@ test('B1 malformed provider, rule and deep unreferenced source keep offline file
     w.rawConfig, w.savedConfig, w.undoCount, w.redoCount, w.workspaceEpoch, w.configFiles
   ]);
   const original = await snapshot();
-  async function importZip(config, source) {
-    const bytes = zip(['config.json', JSON.stringify(config)], ['source/p.json', source]);
+  async function importZip(config, source, path = 'source/p.json') {
+    const bytes = zip(['config.json', JSON.stringify(config)], [path, source]);
     await p.evaluate(data => {
       window.done = w.handleUniversalImport(new File([Uint8Array.from(data)], 'sample.zip'));
     }, [...new Uint8Array(bytes)]);
@@ -204,13 +204,15 @@ test('B1 malformed provider, rule and deep unreferenced source keep offline file
     await p.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   }
   const local = { type: 'local', tag: 'P', path: 'source/p.json' };
-  for (const [config, source] of [
+  for (const [config, source, path] of [
     [{ providers: [local] }, '{'],
     [{ route: { rule_set: [{ ...local, format: 'source' }] } }, '{}'],
+    [{ outbounds: [] }, '{', 'source/direct.json'],
+    [{ outbounds: [] }, '{', 'source/lists/unused.json'],
     [{ outbounds: [] }, '['.repeat(30000) + ']'.repeat(30000)]
   ]) {
-    await importZip(config, source);
-    assert.equal(await p.evaluate(() => w.toast?.ok), false);
+    await importZip(config, source, path);
+    assert.equal(await p.evaluate(() => w.toast?.ok), false, path);
     assert.deepEqual(await snapshot(), original);
   }
   await importZip({ providers: [local] }, '[]');
