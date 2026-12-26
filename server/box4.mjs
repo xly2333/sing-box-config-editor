@@ -58,6 +58,10 @@ export function resolveBoxRoot(workDir, explicitBoxRoot) {
   return explicitBoxRoot ? path.resolve(explicitBoxRoot) : isWindows() ? '' : path.dirname(workDir);
 }
 
+export function appProxyMode(kv) {
+  return (kv.proxy_mode || kv.APP_PROXY_MODE || 'blacklist').trim().toLowerCase();
+}
+
 export function locateBox4Cgnat(root) {
   if (!root) return null;
   const files = [], origins = new Map(), kv = Object.create(null);
@@ -93,15 +97,11 @@ export function detectBox4Info(workDir, explicitBoxRoot) {
   const tp = Number(m.tproxy_port || m.PROXY_TCP_PORT) || null;
   const rp = Number(m.redir_port || m.REDIR_PORT) || null;
   const iv6 = flagValue(m.PROXY_IPV6);
-  let proxyMode = (m.proxy_mode || '').toLowerCase();
-  if (!proxyMode) {
-    proxyMode = (flagValue(m.APP_PROXY_ENABLE) ? (m.APP_PROXY_MODE || 'blacklist') : 'blacklist').toLowerCase();
-  }
   return {
     variant,
     configFile: cfgFile,
     binName: m.bin_name || m.BIN_NAME || 'sing-box',
-    proxyMode,
+    proxyMode: appProxyMode(m),
     proxyMethod: method,
     rawProxyModeNum: Number.isFinite(rawMode) ? rawMode : null,
     tproxyPort: tp,

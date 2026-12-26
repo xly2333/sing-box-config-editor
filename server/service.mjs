@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { httpError, isWindows, normalizeLF, pathKey, readText, resolveSafeFilePath } from './fs-utils.mjs';
+import { decodeText, httpError, isWindows, normalizeLF, pathKey, readBytes, resolveSafeFilePath } from './fs-utils.mjs';
 import { windowsProcess, recoverDns } from './windows-service.mjs';
 import { detectBox4Info, resolveBoxRoot } from './box4.mjs';
 
@@ -35,7 +35,10 @@ export async function runSingBoxCheck(workDir, explicitBoxRoot, content) {
   try {
     const fd = fs.openSync(tmpPath, 'wx', 0o600);
     created = true;
-    try { fs.writeFileSync(fd, normalizeLF(content), 'utf8'); } finally { fs.closeSync(fd); }
+    try {
+      // Disk pre-checks must give the core exactly the bytes it will start with.
+      fs.writeFileSync(fd, Buffer.isBuffer(content) ? content : normalizeLF(content));
+    } finally { fs.closeSync(fd); }
     const { stdout, stderr } = await execFileAsync(bin, ['check', '-D', workDir, '-c', tmpPath, '--disable-color'], {
       cwd: workDir, timeout: 15000, windowsHide: true
     });
@@ -69,7 +72,7 @@ export function spawnDetached(command, argv, cwd) {
   });
 }
 
-export async function isSingBoxRunning(workDir, bin) {
+export async function isSingBoxRunning(workDir, bin, target) {
   // 旧版调用方只传 binName。仅探测默认工作区中的同名内核，避免误认其他实例。
   if (arguments.length < 2) {
     const name = workDir || 'sing-box';
@@ -80,7 +83,7 @@ export async function isSingBoxRunning(workDir, bin) {
   }
   if (!bin) return false;
   try {
-    if (isWindows()) return await windowsProcess(workDir, bin, false);
+    if (isWindows()) return await windowsProcess(workDir, bin, false, target);
     const executable = fs.realpathSync(bin);
     for (const pid of fs.readdirSync('/proc')) {
       if (!/^\d+$/.test(pid)) continue;
@@ -115,11 +118,25 @@ function proxyScripts(root) {
 export async function stopProxy(root, required = false) {
   const scripts = proxyScripts(root);
   if (!scripts.length && required) throw httpError(409, '未找到清链脚本，未切换 Core 模式');
-  const errors = [];
+  const errors = [], stopped = [];
+  const restore = async () => {
+    const failures = [];
+    for (const script of stopped) {
+      try { await runScript(script.path, script.start); } catch (err) { failures.push(err.message); }
+    }
+    if (failures.length) throw httpError(502, failures.join('\n'));
+  };
   for (const script of scripts) {
-    try { await runScript(script.path, script.stop); } catch (err) { errors.push(err.message); }
+    try {
+      await runScript(script.path, script.stop);
+      stopped.push(script);
+    } catch (err) { errors.push(err.message); }
   }
-  if (errors.length) throw httpError(502, errors.join('\n'));
+  if (errors.length) {
+    if (required) await restore();
+    throw httpError(502, errors.join('\n'));
+  }
+  return restore;
 }
 
 async function boxAction(workDir, root, action) {
@@ -144,19 +161,26 @@ async function boxAction(workDir, root, action) {
 
 async function windowsAction(workDir, bin, action, target) {
   if (action !== 'start') {
-    const errors = [];
+    let running;
     try {
       if (!bin) throw new Error();
-      await windowsProcess(workDir, bin, true);
-    } catch { errors.push('停止失败或无法确认进程归属，未按名称终止进程'); }
-    if (action === 'recover') {
-      try { await recoverDns(workDir); } catch { errors.push('当前工作区 NRPT 清理或 DNS 刷新失败'); }
+      await windowsProcess(workDir, bin, true, target);
+      if (action !== 'restart') running = await windowsProcess(workDir, bin, false);
+    } catch {
+      return { ok: false, message: '停止失败或无法确认进程归属，未清理 DNS' };
     }
-    if (errors.length) return { ok: false, message: errors.join('\n') };
-    if (action !== 'restart') return {
-      ok: true, running: false,
-      message: action === 'recover' ? '已处理本工作区进程并刷新 DNS，保留归属不明的 NRPT 规则' : '当前工作区内核已停止'
-    };
+    if (running) {
+      return { ok: action === 'stop', running, message: '当前工作区仍有内核运行，已保留 DNS 设置' };
+    }
+    if (action !== 'restart') {
+      const legacyConfig = action === 'recover' ? path.relative(workDir, target) : null;
+      try { await recoverDns(workDir, legacyConfig); }
+      catch { return { ok: false, running: false, message: '当前工作区 NRPT 清理或 DNS 刷新失败' }; }
+      return {
+        ok: true, running: false,
+        message: action === 'recover' ? '已处理本工作区进程并刷新 DNS，保留归属不明的 NRPT 规则' : '当前工作区内核已停止'
+      };
+    }
   }
   const script = resolveSafeFilePath(workDir, 'sing-box.start.vbs');
   if (fs.existsSync(script) && pathKey(target) === pathKey(path.join(workDir, 'config.json'))) {
@@ -172,22 +196,24 @@ export async function controlService(workDir, explicitBoxRoot, rawAction, config
   if (!['status', 'start', 'stop', 'restart', 'recover'].includes(action)) return { ok: false, message: '未知服务动作' };
   try {
     const bin = findSingBoxBin(workDir, explicitBoxRoot);
+    const rel = configFile.trim() || 'config.json';
+    const target = resolveSafeFilePath(workDir, rel);
     if (action === 'status') {
-      const running = await isSingBoxRunning(workDir, bin);
+      const running = await isSingBoxRunning(workDir, bin, target);
       return { ok: true, running, message: running ? '当前工作区内核运行中' : '未检测到当前工作区内核' };
     }
-    let target;
     if (action === 'start' || action === 'restart') {
-      target = resolveSafeFilePath(workDir, configFile);
       if (!isWindows() && target !== path.join(workDir, 'config.json')) {
         return { ok: false, message: 'box.service 仅支持 config.json，请先激活所选配置' };
       }
-      const content = readText(target);
-      if (!content.trim()) return { ok: false, message: '目标配置为空' };
+      const bytes = readBytes(target);
+      if (!decodeText(bytes).trim()) return { ok: false, message: '目标配置为空' };
       if (!bin) return { ok: false, message: '未找到可预检的内核，已中止启动' };
-      const chk = await runSingBoxCheck(workDir, explicitBoxRoot, content);
+      const chk = await runSingBoxCheck(workDir, explicitBoxRoot, bytes);
       if (!chk.ok) return { ok: false, message: 'sing-box check 未通过，已中止启动', check: chk };
-      if (readText(target) !== content) return { ok: false, message: '目标配置已变化，已中止启动' };
+      if (!readBytes(resolveSafeFilePath(workDir, rel)).equals(bytes)) {
+        return { ok: false, message: '目标配置已变化，已中止启动' };
+      }
     }
     if (isWindows()) return await windowsAction(workDir, bin, action, target);
     return await boxAction(workDir, resolveBoxRoot(workDir, explicitBoxRoot), action);
