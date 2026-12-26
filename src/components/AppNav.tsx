@@ -29,6 +29,7 @@ export const AppNav: React.FC<Props> = ({ tab, lang, errCount, variant, onSelect
     <button
       key={id}
       className={`nav-btn ${tab === id ? 'active' : ''}`}
+      aria-current={tab === id ? 'page' : undefined}
       onClick={() => onSelect(id)}
     >
       <Icon className="ico" strokeWidth={1.75} />

@@ -56,7 +56,9 @@ before(async () => {
       for (const method of ['readFile', 'readBackup', 'listBackups']) {
         source[method] = (...args) => b[method](...args);
       }
-      const createBridge = async () => source;
+      const backend = window.backend = window.mode === 'offline' ? new OfflineBridge()
+        : window.mode === 'http' ? new HttpBridge() : source;
+      const createBridge = async () => backend;
       function Probe() {
         const w = window.w = useWorkspaceController(() => {}, createBridge);
         window.dialog = useDialog();
@@ -82,7 +84,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-export async function mount(t, editor = false) {
+export async function mount(t, editor = false, mode = '', setup) {
   const page = await browser.newPage();
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
@@ -93,9 +95,10 @@ export async function mount(t, editor = false) {
     assert.deepEqual(errors, []);
   });
   await page.setContent('<div id="root"></div>');
-  await page.evaluate(flag => { window.editor = flag; }, editor);
+  await page.evaluate(([editor, mode]) => { Object.assign(window, { editor, mode }); }, [editor, mode]);
+  if (setup) await page.evaluate(setup);
   await page.addScriptTag({ content: script });
-  if (!editor) await page.waitForFunction(() => window.w?.rawConfig && !w.loading && !w.companionsLoading);
+  if (!editor) await page.waitForFunction(() => window.w && !w.loading && ((mode === 'http' && w.failure) || (w.rawConfig && !w.companionsLoading)));
   else await page.waitForSelector('textarea');
   return page;
 }

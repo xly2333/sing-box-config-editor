@@ -1,32 +1,20 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPlatformBridge } from '../adapters/bridge';
-import { configPaths, isConfigPath } from '../adapters/workspaceConfig';
+import { isWorkspaceConflict } from '../adapters/httpBridge';
+import { isConfigPath } from '../adapters/workspaceConfig';
 import { useDialog } from '../components/DialogProvider';
 import { analyzeConfig } from '../core/analyzer';
 import { bundleProviderMeta, updateProviderMeta } from '../core/providerLint';
 import type { ProviderFileMeta } from '../core/types';
 import { normalizeUtf8Lf } from '../core/jsonc';
-import { checkedRead, sameDirectory, WorkspaceMismatch } from '../core/workspaceRead';
+import { sameDirectory, WorkspaceMismatch } from '../core/workspaceRead';
 import type { Box4ConfigInfo, CheckResult, EnvInfo, PlatformBridge } from '../core/types';
 import { useConfigHistory } from './useConfigHistory';
-import { changeDirectory, workspaceBridge } from './useWorkspaceBridge';
+import { changeDirectory, discover, readSnapshot, workspaceBridge } from './useWorkspaceBridge';
 import { useWorkspaceCompanions } from './useWorkspaceCompanions';
 import { useWorkspaceOps } from './useWorkspaceOps';
 
 type Identity = { dir: string; file: string; revision: number };
-
-function fileNames(value: unknown): string[] {
-  return Array.isArray(value) ? [...new Set(value.filter((s): s is string => typeof s === 'string' && !!s.trim()))] : [];
-}
-
-async function discover(b: PlatformBridge) {
-  const env = await b.getEnv();
-  if (typeof env.workDir !== 'string' || !env.workDir.trim()) throw new Error('未识别工作目录');
-  const names = fileNames(env.configFiles);
-  const list = names.length ? names : fileNames(await b.listConfigFiles?.());
-  const files = list.length ? list : ['config.json'];
-  return { info: { ...env, configFiles: files }, files };
-}
 
 export function useWorkspaceController(showCode: () => void, createBridge = createPlatformBridge, lang: 'zh' | 'en' = 'zh') {
   const { confirm, prompt } = useDialog();
@@ -51,7 +39,10 @@ export function useWorkspaceController(showCode: () => void, createBridge = crea
   const checkId = useRef(0);
   const sourceRef = useRef(source);
   const expectedWorkDir = env?.workDir ?? '';
-  const history = useConfigHistory({ loading, saving, onSaveShortcut: () => void handleSaveConfig() });
+  const history = useConfigHistory({
+    loading, saving, onSaveShortcut: () => void handleSaveConfig(),
+    onUndo: guardedUndo, onRedo: guardedRedo
+  });
   const { rawConfig, savedConfig, isDirty, revision, resetHistory } = history;
   const identity: Identity = { dir: expectedWorkDir, file: activeConfigFile, revision };
   const latest = useRef(identity);
@@ -111,18 +102,22 @@ export function useWorkspaceController(showCode: () => void, createBridge = crea
     };
   }
 
-  // Keep the tab bridge stable during ordinary typing. Draft callbacks below
-  // also check revision, including remote-inline imports from an unmounted tab.
+  function lockWorkspace(message: string) {
+    if (!sameFile()) return;
+    advance();
+    setFailure(message);
+  }
   const bridge = useMemo(() => source && workspaceBridge(source, expectedWorkDir, activeConfigFile,
-    () => sameFile() && writable(), beginReadRetry),
+    () => sameFile() && writable(), beginReadRetry, lockWorkspace),
     [source, expectedWorkDir, activeConfigFile, workspaceEpoch, failure]);
 
   function updateConfig(next: Parameters<typeof history.updateConfig>[0]) {
-    if (!current() || busyLockRef.current === 'load' || busyLockRef.current === 'profile') return;
-    const text = typeof next === 'function' ? next(rawConfig) : next;
-    if (text === rawConfig) return;
+    if (!sameFile() || latest.current.revision !== revision ||
+      busyLockRef.current === 'load' || busyLockRef.current === 'profile') return;
+    if (typeof next !== 'function' && (queued.current !== committed || next === rawConfig)) return;
+    // Let the history updater compose functional edits against the queued state.
     setCommitted(++queued.current);
-    history.updateConfig(text);
+    history.updateConfig(next);
   }
 
   function reset(text: string, file: string, info: EnvInfo, files: string[]) {
@@ -163,7 +158,7 @@ export function useWorkspaceController(showCode: () => void, createBridge = crea
         const chosen = target || (files.includes(desired) ? desired : files[0]);
         try {
           const read = chosen === desired ? early : b.readFile(chosen);
-          const { content } = await checkedRead(read, info.workDir, mixed);
+          const { content } = await readSnapshot(b, read, info.workDir, mixed);
           if (!current(epoch)) return;
           if (typeof content !== 'string') throw new Error('文件内容无效');
           reset(content, chosen, info, files);
@@ -188,7 +183,7 @@ export function useWorkspaceController(showCode: () => void, createBridge = crea
         }
       }
       if (!current(epoch)) return;
-      if (!env || mixed || e instanceof WorkspaceMismatch) setFailure(message);
+      if (!env || mixed || e instanceof WorkspaceMismatch || isWorkspaceConflict(e)) setFailure(message);
       notify(message, false);
     } finally {
       if (workspaceEpochRef.current === epoch) {
@@ -231,6 +226,8 @@ export function useWorkspaceController(showCode: () => void, createBridge = crea
 
   async function switchTo(file?: string, directory?: string) {
     if (!source || !current() || busyLockRef.current || file === activeConfigFile) return;
+    if (failure && (file || directory)) return notify('请先重新加载工作区', false);
+    if (file !== undefined && !isConfigPath(file)) return notify('配置文件名无效', false);
     if (isDirty && !await confirm({
       title: '放弃未保存草稿', danger: true, confirmLabel: '确认切换',
       message: '切换至 ' + (directory ?? file ?? '后端当前工作区') + ' 将丢弃 ' + activeConfigFile + ' 的未保存草稿。确定切换？'
@@ -240,7 +237,7 @@ export function useWorkspaceController(showCode: () => void, createBridge = crea
 
   const companions = useWorkspaceCompanions({ bridge, workspaceEpoch, revision, loading: loading || !!failure,
     analysis, rawConfig, overrides, configFiles, current, notify,
-    onMismatch: message => { advance(); setFailure(message); },
+    onMismatch: lockWorkspace,
     onProviders: files => setCompanionFiles(previous => updateProviderMeta(previous, files)) });
 
   async function refreshEnvStatus() {
@@ -267,21 +264,20 @@ export function useWorkspaceController(showCode: () => void, createBridge = crea
     source, bridge, workspaceEpoch, loading: loading || !!failure, savedConfig, activeConfigFile, rawConfig, activeBox4,
     virtual: !env?.box4, canApply, current, notify, updateConfig, setImportedBox4, refreshEnvStatus, lang,
     commitDraft(text, box4, files) {
+      const meta = bundleProviderMeta(files);
       advance();
       setImportedBox4(box4 ?? null);
       setOverrides(files);
-      setCompanionFiles(bundleProviderMeta(files));
+      setCompanionFiles(meta);
       history.updateConfig(text);
     },
-    commitBundle({ files, box4, primary }) {
-      if (!source?.importWorkspaceBundle || !env || !primary || typeof files[primary] !== 'string') {
-        throw new Error('离线工作区缺少主配置，已保留原工作区');
-      }
+    commitBundle({ files, box4, primary, names, meta }) {
+      if (!source?.importWorkspaceBundle || !env) throw new Error('离线工作区尚未就绪');
+      const info = { ...env, configFiles: names, box4: box4 ?? null };
       source.importWorkspaceBundle(files, box4, primary);
-      const names = configPaths(Object.keys(files));
       advance();
-      reset(files[primary], primary, { ...env, configFiles: names, box4: box4 ?? null }, names);
-      setCompanionFiles(bundleProviderMeta(files));
+      reset(files[primary], primary, info, names);
+      setCompanionFiles(meta);
     }
   });
 
@@ -325,7 +321,7 @@ export function useWorkspaceController(showCode: () => void, createBridge = crea
     setSaving(true);
     const epoch = workspaceEpoch;
     try {
-      const writer = workspaceBridge(source, expectedWorkDir, activeConfigFile, current);
+      const writer = workspaceBridge(source, expectedWorkDir, activeConfigFile, current, beginReadRetry, lockWorkspace);
       const r = await writer.writeFile(target, rawConfig, { backup: true, checkBeforeWrite: true });
       if (!sameFile(epoch)) return;
       if (!r.ok) {
@@ -361,11 +357,11 @@ export function useWorkspaceController(showCode: () => void, createBridge = crea
     busyLockRef.current = 'profile';
     setSaving(true);
     try {
-      const writer = workspaceBridge(source, expectedWorkDir, activeConfigFile, current);
+      const writer = workspaceBridge(source, expectedWorkDir, activeConfigFile, current, beginReadRetry, lockWorkspace);
       const activate = writer.activateProfile!;
       let result = await activate(name, activeConfigFile, { expectedWorkDir });
       if (!current()) return;
-      if (result.needsConfirm || result.skipped || result.check?.skipped) {
+      if (!result.ok && (result.needsConfirm || result.skipped || result.check?.skipped)) {
         if (!await confirm({
           title: '无法执行内核预检', danger: true, confirmLabel: '跳过预检并激活',
           message: '当前内核不可用，无法执行 sing-box check。配置可能无法启动。确定跳过预检并覆盖 ' + activeConfigFile + '？'
@@ -373,7 +369,7 @@ export function useWorkspaceController(showCode: () => void, createBridge = crea
         result = await activate(name, activeConfigFile, { forceSkipCheck: true, expectedWorkDir });
       }
       if (!current()) return;
-      if (!result.ok || result.needsConfirm || typeof result.content !== 'string') return notify(result.error || '激活失败', false);
+      if (!result.ok || typeof result.content !== 'string') return notify(result.error || '激活失败', false);
       advance();
       reset(result.content, activeConfigFile, env, configFiles);
       notify('已将方案「' + name + '」应用到 ' + activeConfigFile);
@@ -385,13 +381,24 @@ export function useWorkspaceController(showCode: () => void, createBridge = crea
     }
   }
 
+  function guardedUndo() {
+    if (!current() || busyLockRef.current || history.undoCount === 0) return;
+    setCommitted(++queued.current);
+    history.handleUndo();
+  }
+  function guardedRedo() {
+    if (!current() || busyLockRef.current || history.redoCount === 0) return;
+    setCommitted(++queued.current);
+    history.handleRedo();
+  }
+
   const validCheck = check?.epoch === workspaceEpoch && check.revision === revision ? check : undefined;
   return {
     ...companions, ...ops, workspaceEpoch, expectedWorkDir, env, bridge, configFiles, activeConfigFile,
     rawConfig, savedConfig, activeBox4, analysis, revision, isDirty, toast, loading, saving: saving || retrying, failure,
     checking: !!validCheck && !validCheck.result, checkResult: validCheck?.result ?? null,
     undoCount: history.undoCount, redoCount: history.redoCount, updateConfig,
-    handleUndo: history.handleUndo, handleRedo: history.handleRedo,
+    handleUndo: guardedUndo, handleRedo: guardedRedo,
     notify: (msg: string, ok?: boolean) => { if (sameFile() && latest.current.revision === revision) notify(msg, ok); },
     refreshEnvStatus, handleRunCheck, handleSaveConfig, handleActivateProfile,
     handleSaveAsNewConfig: () => handleSaveConfig(true),

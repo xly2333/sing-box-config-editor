@@ -257,9 +257,10 @@ check('P1-18 fallback', async p => {
 });
 check('P1-19 keep group selected by tag', async p => {
   await p.evaluate(([n, g]) => show('nodes', { outbounds: [n, g, { ...g, tag: 'H' }] }), [node, group]);
-  await p.locator('button[aria-pressed]').first().click();
+  const groups = p.getByRole('group', { name: '策略组', exact: true });
+  await groups.getByRole('button').last().click();
   await p.evaluate(g => show('nodes', { outbounds: [g, { ...g, tag: 'H' }] }), group);
-  return (await p.locator('button[aria-pressed=true]').innerText()).includes('G');
+  return (await groups.locator('button[aria-pressed=true]').innerText()).includes('H');
 });
 check('P1-19 deliberate empty selection', async p => {
   await p.evaluate(([n, g]) => show('nodes', { outbounds: [n, g] }), [node, group]);
@@ -337,4 +338,40 @@ check('W1-C diagnostic trace', async p => {
   await p.evaluate(() => show('rules', { route: { rules: [{ type: 'logical', rules: {} }, { x: 'unsupported' }] } }));
   const text = await p.locator('main').innerText();
   return text.includes('结构错误') && text.includes('无法确定');
+});
+
+check('AS4-P1-05 a pending local node save freezes edits and all dismissal paths', async p => {
+  await p.evaluate(n => show('edit', {}, {
+    node: n, saving: true, onClose: () => s.messages.push('closed')
+  }), node);
+  const modal = p.getByRole('dialog');
+  if (await modal.locator('input:enabled, button:enabled').count()) return false;
+  await p.keyboard.press('Escape');
+  await p.locator('.modal-mask').dispatchEvent('click');
+  return p.evaluate(() => !s.messages.length && !s.saves.length);
+});
+
+check('AS4-P2-03 inline editor cannot overwrite a replacement at the same index', async p => {
+  await p.evaluate(n => show('nodes', { outbounds: [n] }), node);
+  await btn(p, '编辑').click();
+  await p.getByRole('dialog').getByLabel('服务器').fill('edited.invalid');
+  await p.evaluate(n => show('nodes', { outbounds: [{ ...n, tag: 'replacement' }] }), node);
+  await btn(p, '保存节点').click();
+  return p.evaluate(() => !s.updates.length && !!document.querySelector('[role=dialog]'));
+});
+
+check('AS4-P2-03 duplicate group and inline tags select the correct index and cannot mutate by tag', async p => {
+  await p.evaluate(([n, g]) => show('nodes', {
+    outbounds: [n, { ...g, include: 'first' }, { ...n, server: 'second.invalid' }, { ...g, include: 'second' }]
+  }), [node, group]);
+  const groups = p.getByRole('group', { name: '策略组', exact: true });
+  await groups.getByRole('button').last().click();
+  const include = p.getByRole('textbox', { name: '包含正则' });
+  if (await include.inputValue() !== 'second' || !await include.isDisabled()) return false;
+  await btn(p, '编辑').last().click();
+  if (await p.getByRole('dialog').getByLabel('服务器').inputValue() !== 'second.invalid') return false;
+  await btn(p, '保存节点').click();
+  await p.keyboard.press('Escape');
+  await btn(p, '删除').last().click();
+  return p.evaluate(() => !s.updates.length && !document.querySelector('[role=dialog]'));
 });

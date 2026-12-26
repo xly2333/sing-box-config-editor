@@ -98,7 +98,7 @@ export const AppHeader: React.FC<Props> = ({
           <Upload className="ico-sm" strokeWidth={1.75} />
           {lang === 'en' ? 'Import' : '导入'}
         </button>
-        <input
+        <input aria-label="导入配置文件"
           ref={topImportRef}
           type="file"
           accept=".json,.jsonc,.yaml,.yml,.txt,.conf,.zip"

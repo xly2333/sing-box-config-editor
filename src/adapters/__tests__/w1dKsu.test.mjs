@@ -1,4 +1,8 @@
 import test from 'node:test';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { fixture, kernel, replaceGlobal } from './w1dFixture.mjs';
 
@@ -217,3 +221,63 @@ test('B-P1-38 concurrent settings and range edits share a transaction queue', as
   const text = files['tproxy.conf'];
   assert(text.includes('PROXY_MODE=2') && text.includes('BLOCK_QUIC=0') && text.includes('100.128.0.0/9'));
 });
+
+// Execute the generated shell, including its real status propagation, against
+// disposable scripts. No Android service or host networking is involved.
+const shell = process.platform === 'win32'
+  ? resolve(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), '../../../bin/bash.exe')
+  : '/bin/sh';
+const here = dirname(fileURLToPath(import.meta.url));
+for (const [action, failures, expected, bin = '/bin/true', legacy = false] of [
+  ['stop', { 'tproxy stop': 3 }, ['tproxy stop', 'service stop']],
+  ['stop', { 'service stop': 5 }, ['tproxy stop', 'service stop']],
+  ['stop', { 'iptables disable': 4 }, ['iptables disable', 'service stop'], '/bin/true', true],
+  ['recover', { 'tproxy stop': 3 }, ['tproxy stop', 'iptables disable', 'service stop']],
+  ['recover', { 'iptables disable': 4 }, ['tproxy stop', 'iptables disable', 'service stop']],
+  ['recover', { 'service stop': 5 }, ['tproxy stop', 'iptables disable', 'service stop']],
+  ['recover', { 'tproxy stop': 3, 'iptables disable': 4, 'service stop': 5 }, ['tproxy stop', 'iptables disable', 'service stop']],
+  ['restart', { 'tproxy stop': 3 }, ['tproxy stop']],
+  ['restart', { 'service stop': 5 }, ['tproxy stop', 'service stop']],
+  ['restart', { 'iptables disable': 4 }, ['iptables disable'], '/bin/true', true],
+  ['start', { 'service start': 6 }, ['service start']],
+  ['start', { 'tproxy start': 7 }, ['service start', 'tproxy start']],
+  ['start', {}, [], './missing'],
+  ['restart', {}, [], './not-executable'],
+  ['recover', {}, ['tproxy stop', 'iptables disable', 'service stop']],
+  ['start', {}, ['service start', 'tproxy start']],
+  ['restart', {}, [], '/bin/false']
+]) {
+  test(`A7 ${action}: ${Object.keys(failures).join(', ') || bin}`, async t => {
+    const dir = mkdtempSync(join(here, 'ksu-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(join(dir, 'scripts'));
+    writeFileSync(join(dir, 'not-executable'), 'plain text\n', { mode: 0o600 });
+    for (const name of ['service', 'tproxy', 'iptables']) {
+      if (legacy && name === 'tproxy') continue;
+      const op = name === 'iptables' ? 'disable' : 'stop';
+      const rc = failures[name + ' ' + op] ?? 0;
+      const startRc = failures[name + ' start'] ?? 0;
+      writeFileSync(join(dir, 'scripts', 'box.' + name),
+        `echo "called ${name} $1"\nif [ "$1" = "${op}" ]; then exit ${rc}; fi\nexit ${startRc}\n`);
+    }
+    let result;
+    kernel(t, cmd => {
+      result = spawnSync(shell, ['-s'], { input: cmd, encoding: 'utf8', cwd: dir, windowsHide: true });
+      if (result.error) throw result.error;
+      return [result.status, result.stdout, result.stderr];
+    });
+    const outcome = await m.ksuControlService({
+      binPath: bin, boxRoot: '.', workDir: '.',
+      safeJoin(name) {
+        assert.ok(action === 'start' || action === 'restart', 'cleanup must not resolve the configuration');
+        return name;
+      }
+    }, action);
+    const rc = bin === '/bin/false' ? 1 : bin !== '/bin/true' ? 127 : Object.values(failures)[0] ?? 0;
+    assert.equal(result.status, rc, outcome.message);
+    assert.equal(outcome.ok, rc === 0);
+    assert.deepEqual([...result.stdout.matchAll(/^called (.+)$/gm)].map(match => match[1]), expected);
+    for (const [step, code] of Object.entries(failures)) assert.ok(outcome.message.includes(`${step} failed (rc=${code})`));
+    if (rc === 127) assert.match(outcome.message, /内核不存在或不可执行/);
+  });
+}

@@ -19,7 +19,7 @@ export function RouteDefaults({ route, servers, setRouteField }: {
       <div className="field">
         <label>默认域名解析器 (default_domain_resolver)</label>
         <div className="row">
-          <select
+          <select aria-label="默认域名解析器"
             className="select mono"
             style={{ flex: 1 }}
             value={defResSrv}
@@ -34,7 +34,7 @@ export function RouteDefaults({ route, servers, setRouteField }: {
             {servers.map((t) => <option key={t} value={t}>{t}</option>)}
           </select>
           {defResSrv && (
-            <select
+            <select aria-label="默认域名解析策略"
               className="select mono"
               style={{ width: 118 }}
               value={defResStrat}
@@ -52,9 +52,9 @@ export function RouteDefaults({ route, servers, setRouteField }: {
       <div className="field">
         <label>双栈回退延迟 (default_fallback_delay) & 标记</label>
         <div className="row">
-          <RuleInput kind="duration" placeholder="如 300ms" style={{ flex: 1 }} value={route.default_fallback_delay}
+          <RuleInput label="双栈回退延迟" kind="duration" placeholder="如 300ms" style={{ flex: 1 }} value={route.default_fallback_delay}
             onCommit={v => setRouteField(['default_fallback_delay'], v)} />
-          <RuleInput kind="mark" placeholder="mark" style={{ width: 92 }} title="route.default_mark"
+          <RuleInput label="默认路由标记" kind="mark" placeholder="mark" style={{ width: 92 }} title="route.default_mark"
             value={route.default_mark} onCommit={v => setRouteField(['default_mark'], v)} />
         </div>
       </div>

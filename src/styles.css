@@ -363,8 +363,9 @@ body {
 }
 
 @media (min-width: 880px) {
-  .topbar { flex-wrap: nowrap; min-block-size: var(--topbar-h); }
+  .topbar { flex-wrap: nowrap; block-size: var(--topbar-h); padding-block: 0; }
   .topbar-brand { flex-wrap: nowrap; }
+  .topbar-brand .badge { white-space: nowrap; flex-shrink: 0; }
   .topbar-actions { flex-wrap: nowrap; flex-shrink: 0; }
   .bottom-nav { display: none; }
   .sidebar {
@@ -393,6 +394,28 @@ body {
   }
   .sidebar .nav-badge { margin-left: auto; }
   .main-content { padding: 16px 22px 32px; gap: 12px; }
+}
+
+@media (min-width: 880px) and (max-width: 1024px) {
+  .sidebar { width: 176px; padding-inline: 8px; }
+  .sidebar .nav-btn { padding-inline: 8px; font-size: var(--fs-sm); }
+  .main-content { padding-inline: 12px; }
+  .topbar { padding-inline: 12px; gap: 8px; }
+  .topbar-version { display: none; }
+  .topbar-actions { gap: 3px; }
+  .topbar-actions .btn { padding-inline: 6px; gap: 4px; }
+  .topbar-actions .topbar-select { max-width: 120px; min-width: 0; }
+}
+
+fieldset.sub-card, .node-edit-fields { min-inline-size: 0; margin: 0; }
+.node-edit-fields { padding: 0; border: 0; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 @media (forced-colors: active) {

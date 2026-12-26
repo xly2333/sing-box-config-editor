@@ -77,34 +77,41 @@ export const ProfilesCard: React.FC<Props> = ({ bridge, workDir, activeConfigFil
     await load();
   });
 
-  const activate = (name: string) => run(async () => {
+  const activate = async (name: string) => {
+    if (busy || lock.current) return;
     const ok = await confirm({
-      title: '切换配置方案', danger: isDirty, confirmLabel: '切换生效',
+      title: '切换配置方案', danger: true, confirmLabel: '切换生效',
       message: (isDirty ? '当前未保存草稿将被丢弃。\n' : '') +
         '将方案「' + name + '」写入 ' + activeConfigFile + '？切换前会尝试执行 sing-box check 并备份当前配置。'
     });
-    if (ok) await onActivateProfile(name);
-  });
+    if (ok) await run(() => onActivateProfile(name));
+  };
 
-  const rename = (from: string) => run(async () => {
-    if (!bridge.renameProfile) return;
+  const rename = async (from: string) => {
+    const renameProfile = bridge.renameProfile;
+    if (busy || lock.current || !renameProfile) return;
     const to = (await prompt({ title: '重命名方案「' + from + '」', defaultValue: from }))?.trim();
-    if (!to || to === from || !await available(to)) return;
-    const result = await bridge.renameProfile(from, to);
-    if (!result.ok) throw new Error('无法重命名方案');
-    onNotify('已重命名为「' + result.name + '」');
-    await load();
-  });
+    if (!to || to === from) return;
+    await run(async () => {
+      if (!await available(to)) return;
+      const result = await renameProfile.call(bridge, from, to);
+      if (!result.ok) throw new Error('无法重命名方案');
+      onNotify('已重命名为「' + result.name + '」');
+      await load();
+    });
+  };
 
-  const remove = (name: string) => run(async () => {
-    if (!bridge.deleteProfile || !await confirm({
+  const remove = async (name: string) => {
+    if (busy || lock.current || !bridge.deleteProfile || !await confirm({
       title: '删除配置方案', message: '确定永久删除配置方案「' + name + '」？',
       danger: true, confirmLabel: '确认删除'
     })) return;
-    if (!(await bridge.deleteProfile(name)).ok) throw new Error('无法删除方案');
-    onNotify('已删除方案「' + name + '」');
-    await load();
-  });
+    await run(async () => {
+      if (!(await bridge.deleteProfile!(name)).ok) throw new Error('无法删除方案');
+      onNotify('已删除方案「' + name + '」');
+      await load();
+    });
+  };
 
   return (
     <div className="card">
@@ -120,7 +127,7 @@ export const ProfilesCard: React.FC<Props> = ({ bridge, workDir, activeConfigFil
         </button>
       </div>
       <div className="row">
-        <input className="input flex-1" disabled={busy} placeholder="方案名（如：日常 / 备用机场 / 游戏直连）" value={newName} onChange={(e) => setNewName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void save(); }} />
+        <input aria-label="方案名" className="input flex-1" disabled={busy} placeholder="方案名（如：日常 / 备用机场 / 游戏直连）" value={newName} onChange={(e) => setNewName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void save(); }} />
         <button className="btn btn-sm" disabled={busy || !newName.trim()} onClick={() => void save()}>
           <Save className="ico-sm" strokeWidth={1.75} />
           另存当前为方案

@@ -53,6 +53,11 @@ export function useWorkspaceCompanions({
 }: Props) {
   const [cache, setCache] = useState<Cache>();
   const [retry, setRetry] = useState(0);
+  const generation = useRef(0);
+  function reloadCompanions() {
+    generation.current++;
+    setRetry(n => n + 1);
+  }
   const latest = useRef<Cache | undefined>(undefined);
   const queues = useRef(new Map<string, Promise<boolean>>());
   const rules = analysis.expandedRuleSets;
@@ -79,20 +84,21 @@ export function useWorkspaceCompanions({
     latest.current = undefined;
     setCache(undefined);
     if (!bridge || loading || !analysis.parsed) return;
-    let alive = true;
+    const id = ++generation.current;
+    const active = () => generation.current === id && current();
     const pendingWrites = [...queues.current.values()];
     void (async () => {
       if (pendingWrites.length) await Promise.allSettled(pendingWrites);
-      if (!alive || !current()) return;
+      if (!active()) return;
       const result = await readCompanionFiles(bridge, rawConfig, null, overrides);
-      if (alive && current()) publish({ ...result, key, localRuleSetMeta: result.localRuleSetMeta ?? Object.create(null) });
+      if (active()) publish({ ...result, key, localRuleSetMeta: result.localRuleSetMeta ?? Object.create(null) });
     })().catch(e => {
-      if (!alive || !current()) return;
+      if (!active()) return;
       if (e instanceof WorkspaceMismatch) return onMismatch(e.message);
       publish({ key, localRuleSets: {}, localRuleSetMeta: {}, providerFiles: {} });
       notify('伴生文件读取失败，已暂停写入：' + e.message, false);
     });
-    return () => { alive = false; };
+    return () => { generation.current++; };
   }, [key, ready, loading, revision, bridge]);
 
   function reject(message: string) {
@@ -120,7 +126,7 @@ export function useWorkspaceCompanions({
       const text = content();
       const result = await bridge.writeFile(rel, text, { backup: true, checkBeforeWrite: false });
       if (!current() || latest.current?.key !== key) {
-        if (result.ok && latest.current === base) setRetry(n => n + 1);
+        if (result.ok && latest.current === base) reloadCompanions();
         return false;
       }
       if (!result.ok) return reject(result.error || '保存伴生文件失败');
@@ -187,5 +193,5 @@ export function useWorkspaceCompanions({
   }
 
   return { localRuleSets, localRuleSetMeta, providerFiles, companionsLoading, handleSaveLocalRuleSet,
-    handleSaveLocalProvider, saveProviderByPath, handleProviderFetched, reloadCompanions: () => setRetry(n => n + 1) };
+    handleSaveLocalProvider, saveProviderByPath, handleProviderFetched, reloadCompanions };
 }

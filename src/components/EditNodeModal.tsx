@@ -62,9 +62,11 @@ export const EditNodeModal: React.FC<NodeProps> = ({ node, onClose, onSave, rese
 
   const trType = String(node.transport?.type || '');
 
-  const dialog = useModalFocus('编辑节点', onClose);
+  const close = () => { if (!saving) onClose(); };
+  const dialog = useModalFocus('编辑节点', close);
 
   const save = () => {
+    if (saving) return;
     if (!tag.trim()) return setError('请输入节点名');
     if (reservedTags.includes(tag.trim())) return setError('名称与现有出站、端点或节点重复，请换一个名称');
     if (!validPort(port.trim())) return setError('端口须为 1–65535 的整数');
@@ -146,51 +148,52 @@ export const EditNodeModal: React.FC<NodeProps> = ({ node, onClose, onSave, rese
   };
 
   return (
-    <div className="modal-mask" onClick={onClose}>
+    <div className="modal-mask" onClick={close}>
       <div {...dialog} className="modal-box" onClick={(e) => e.stopPropagation()}>
-        <div className="row-between"><h3 className="card-title">编辑节点 ({typ})</h3><button className="btn btn-xs" aria-label="关闭" onClick={onClose}><X className="ico-sm" strokeWidth={1.75} /></button></div>
+        <div className="row-between"><h3 className="card-title">编辑节点 ({typ})</h3><button className="btn btn-xs" aria-label="关闭" disabled={saving} onClick={close}><X className="ico-sm" strokeWidth={1.75} /></button></div>
+        <fieldset disabled={saving} className="node-edit-fields">
         <div className="grid-2">
-          <div className="field"><label>节点名 (tag)</label><input className="input" value={tag} onChange={(e) => setTag(e.target.value)} /></div>
-          <div className="field"><label>服务器 (server)</label><input className="input mono" value={server} onChange={(e) => setServer(e.target.value)} /></div>
-          <div className="field"><label>端口 (server_port)</label><input inputMode="numeric" className="input mono" value={port} onChange={(e) => setPort(e.target.value)} /></div>
+          <div className="field"><label>节点名 (tag)</label><input aria-label="节点名" className="input" value={tag} onChange={(e) => setTag(e.target.value)} /></div>
+          <div className="field"><label>服务器 (server)</label><input aria-label="服务器" className="input mono" value={server} onChange={(e) => setServer(e.target.value)} /></div>
+          <div className="field"><label>端口 (server_port)</label><input aria-label="端口" inputMode="numeric" className="input mono" value={port} onChange={(e) => setPort(e.target.value)} /></div>
           {isWg ? (
             <>
-              <div className="field"><label>本地隧道地址 (local_address)</label><input className="input mono" value={wgAddr} onChange={(e) => setWgAddr(e.target.value)} /></div>
-              <div className="field"><label>私钥 (private_key)</label><input className="input mono" value={wgPriv} onChange={(e) => setWgPriv(e.target.value)} /></div>
-              <div className="field"><label>对端公钥 (peer_public_key)</label><input className="input mono" value={wgPub} onChange={(e) => setWgPub(e.target.value)} /></div>
+              <div className="field"><label>本地隧道地址 (local_address)</label><input aria-label="本地隧道地址" className="input mono" value={wgAddr} onChange={(e) => setWgAddr(e.target.value)} /></div>
+              <div className="field"><label>私钥 (private_key)</label><input aria-label="私钥" className="input mono" value={wgPriv} onChange={(e) => setWgPriv(e.target.value)} /></div>
+              <div className="field"><label>对端公钥 (peer_public_key)</label><input aria-label="对端公钥" className="input mono" value={wgPub} onChange={(e) => setWgPub(e.target.value)} /></div>
             </>
           ) : isSocks || isSsh ? (
             <>
-              <div className="field"><label>{isSsh ? '用户名 (user)' : '用户名 (username，可选)'}</label><input className="input mono" value={username} onChange={(e) => setUsername(e.target.value)} /></div>
-              <div className="field"><label>密码 (password，可选)</label><input className="input mono" value={password} onChange={(e) => setPassword(e.target.value)} /></div>
+              <div className="field"><label>{isSsh ? '用户名 (user)' : '用户名 (username，可选)'}</label><input aria-label="用户名" className="input mono" value={username} onChange={(e) => setUsername(e.target.value)} /></div>
+              <div className="field"><label>密码 (password，可选)</label><input aria-label="密码" className="input mono" value={password} onChange={(e) => setPassword(e.target.value)} /></div>
             </>
           ) : (
             <>
               {usesUuid && (
-                <div className="field"><label>UUID</label><input className="input mono" value={uuid} onChange={(e) => setUuid(e.target.value)} /></div>
+                <div className="field"><label>UUID</label><input aria-label="UUID" className="input mono" value={uuid} onChange={(e) => setUuid(e.target.value)} /></div>
               )}
               {(!usesUuid || isTuic) && (
-                <div className="field"><label>{isHy1 ? '认证口令 (auth_str)' : '密码 (password)'}</label><input className="input mono" value={password} onChange={(e) => setPassword(e.target.value)} /></div>
+                <div className="field"><label>{isHy1 ? '认证口令 (auth_str)' : '密码 (password)'}</label><input aria-label={isHy1 ? '认证口令' : '密码'} className="input mono" value={password} onChange={(e) => setPassword(e.target.value)} /></div>
               )}
               {isSS && (
-                <div className="field"><label>加密方式 (method)</label><input className="input mono" value={method} onChange={(e) => setMethod(e.target.value)} /></div>
+                <div className="field"><label>加密方式 (method)</label><input aria-label="加密方式" className="input mono" value={method} onChange={(e) => setMethod(e.target.value)} /></div>
               )}
               {isVless && (
-                <div className="field"><label>Flow（如 xtls-rprx-vision）</label><input className="input mono" value={flow} placeholder="留空不启用" onChange={(e) => setFlow(e.target.value)} /></div>
+                <div className="field"><label>Flow（如 xtls-rprx-vision）</label><input aria-label="Flow" className="input mono" value={flow} placeholder="留空不启用" onChange={(e) => setFlow(e.target.value)} /></div>
               )}
               {isTuic && (
-                <div className="field"><label>拥塞控制 (congestion_control)</label><input className="input mono" value={congestion} placeholder="bbr / cubic" onChange={(e) => setCongestion(e.target.value)} /></div>
+                <div className="field"><label>拥塞控制 (congestion_control)</label><input aria-label="拥塞控制" className="input mono" value={congestion} placeholder="bbr / cubic" onChange={(e) => setCongestion(e.target.value)} /></div>
               )}
               {(isHy2 || isHy1) && (
                 <>
-                  {isHy2 && <div className="field"><label>端口跳跃 (server_ports)</label><input className="input mono" placeholder="如 20000:30000" value={mports} onChange={(e) => setMports(e.target.value)} /></div>}
-                  <div className="field"><label>{isHy2 ? 'Salamander 混淆密码' : '混淆参数 (obfs)'}</label><input className="input mono" placeholder="留空不启用" value={obfsPw} onChange={(e) => setObfsPw(e.target.value)} /></div>
-                  <div className="field"><label>上行带宽 Mbps (可选)</label><input inputMode="numeric" className="input mono" value={upMbps} onChange={(e) => setUpMbps(e.target.value)} /></div>
-                  <div className="field"><label>下行带宽 Mbps (可选)</label><input inputMode="numeric" className="input mono" value={downMbps} onChange={(e) => setDownMbps(e.target.value)} /></div>
+                  {isHy2 && <div className="field"><label>端口跳跃 (server_ports)</label><input aria-label="端口跳跃" className="input mono" placeholder="如 20000:30000" value={mports} onChange={(e) => setMports(e.target.value)} /></div>}
+                  <div className="field"><label>{isHy2 ? 'Salamander 混淆密码' : '混淆参数 (obfs)'}</label><input aria-label={isHy2 ? 'Salamander 混淆密码' : '混淆参数'} className="input mono" placeholder="留空不启用" value={obfsPw} onChange={(e) => setObfsPw(e.target.value)} /></div>
+                  <div className="field"><label>上行带宽 Mbps (可选)</label><input aria-label="上行带宽 Mbps" inputMode="numeric" className="input mono" value={upMbps} onChange={(e) => setUpMbps(e.target.value)} /></div>
+                  <div className="field"><label>下行带宽 Mbps (可选)</label><input aria-label="下行带宽 Mbps" inputMode="numeric" className="input mono" value={downMbps} onChange={(e) => setDownMbps(e.target.value)} /></div>
                 </>
               )}
               {['grpc', 'ws', 'http', 'httpupgrade'].includes(trType) && (
-                <div className="field"><label>{trType === 'grpc' ? 'gRPC ServiceName' : `${trType.toUpperCase()} Path`}</label><input className="input mono" value={wsPath} onChange={(e) => setWsPath(e.target.value)} /></div>
+                <div className="field"><label>{trType === 'grpc' ? 'gRPC ServiceName' : `${trType.toUpperCase()} Path`}</label><input aria-label={trType === 'grpc' ? 'gRPC ServiceName' : trType.toUpperCase() + ' Path'} className="input mono" value={wsPath} onChange={(e) => setWsPath(e.target.value)} /></div>
               )}
               {supportsTls && (
                 <>
@@ -203,10 +206,10 @@ export const EditNodeModal: React.FC<NodeProps> = ({ node, onClose, onSave, rese
                   </div>
                   {(tlsEnabled) && (
                     <>
-                      <div className="field"><label>TLS SNI</label><input className="input mono" value={sni} onChange={(e) => setSni(e.target.value)} /></div>
-                      <div className="field"><label>uTLS 指纹 (fingerprint)</label><input className="input mono" placeholder="chrome / firefox / safari" value={utlsFp} onChange={(e) => setUtlsFp(e.target.value)} /></div>
-                      <div className="field"><label>Reality Public Key</label><input className="input mono" placeholder="留空不启用 Reality" value={realityPub} onChange={(e) => setRealityPub(e.target.value)} /></div>
-                      <div className="field"><label>Reality Short ID</label><input className="input mono" placeholder="如 01ab" value={realitySid} onChange={(e) => setRealitySid(e.target.value)} /></div>
+                      <div className="field"><label>TLS SNI</label><input aria-label="TLS SNI" className="input mono" value={sni} onChange={(e) => setSni(e.target.value)} /></div>
+                      <div className="field"><label>uTLS 指纹 (fingerprint)</label><input aria-label="uTLS 指纹" className="input mono" placeholder="chrome / firefox / safari" value={utlsFp} onChange={(e) => setUtlsFp(e.target.value)} /></div>
+                      <div className="field"><label>Reality Public Key</label><input aria-label="Reality Public Key" className="input mono" placeholder="留空不启用 Reality" value={realityPub} onChange={(e) => setRealityPub(e.target.value)} /></div>
+                      <div className="field"><label>Reality Short ID</label><input aria-label="Reality Short ID" className="input mono" placeholder="如 01ab" value={realitySid} onChange={(e) => setRealitySid(e.target.value)} /></div>
                       <div className="field"><label>证书校验</label><label className="check-pill"><input type="checkbox" checked={insec} onChange={(e) => setInsec(e.target.checked)} />跳过证书校验 (insecure)</label></div>
                     </>
                   )}
@@ -215,9 +218,10 @@ export const EditNodeModal: React.FC<NodeProps> = ({ node, onClose, onSave, rese
             </>
           )}
         </div>
+        </fieldset>
         {error && <div className="muted" role="alert">{error}</div>}
         <div className="row" style={{ justifyContent: 'flex-end' }}>
-          <button className="btn btn-sm" onClick={onClose}>取消</button>
+          <button className="btn btn-sm" disabled={saving} onClick={close}>取消</button>
           <button className="btn btn-primary btn-sm" disabled={saving} onClick={save}>保存节点</button>
         </div>
       </div>

@@ -75,7 +75,7 @@ export const NodeToolkitBar: React.FC<Props> = ({
       <div className="row-between">
         <div className="row">
           <span className="muted">{title}：</span>
-          <select
+          <select aria-label="节点模板"
             className="select mono w-auto input-compact"
             value={tplId}
             onChange={(e) => setTplId(e.target.value as ProtocolTemplateId)}
@@ -136,8 +136,8 @@ export const NodeToolkitBar: React.FC<Props> = ({
           <div className="field">
             <label>正则重命名节点 (Find → Replace)</label>
             <div className="row">
-              <input className="input mono" style={{ flex: 1, padding: '4px 8px' }} placeholder="匹配正则 (如 (?i)专线)" value={rxFrom} onChange={(e) => setRxFrom(e.target.value)} />
-              <input className="input mono" style={{ width: 95, padding: '4px 8px' }} placeholder="替换为" value={rxTo} onChange={(e) => setRxTo(e.target.value)} />
+              <input aria-label="节点名称匹配正则" className="input mono" style={{ flex: 1, padding: '4px 8px' }} placeholder="匹配正则 (如 (?i)专线)" value={rxFrom} onChange={(e) => setRxFrom(e.target.value)} />
+              <input aria-label="替换为" className="input mono" style={{ width: 95, padding: '4px 8px' }} placeholder="替换为" value={rxTo} onChange={(e) => setRxTo(e.target.value)} />
               <button type="button" className="btn btn-xs" disabled={disabled || !rxFrom.trim()} onClick={() => runOp({ kind: 'regex-rename', pattern: rxFrom.trim(), replacement: rxTo }, '正则重命名')}>
                 执行
               </button>
@@ -147,7 +147,7 @@ export const NodeToolkitBar: React.FC<Props> = ({
           <div className="field">
             <label>正则批量剔除无用节点</label>
             <div className="row">
-              <input className="input mono" style={{ flex: 1, padding: '4px 8px' }} value={delRx} onChange={(e) => setDelRx(e.target.value)} />
+              <input aria-label="删除节点匹配正则" className="input mono" style={{ flex: 1, padding: '4px 8px' }} value={delRx} onChange={(e) => setDelRx(e.target.value)} />
               <button type="button" className="btn btn-xs btn-rose" disabled={disabled || !delRx.trim()} onClick={() => runOp({ kind: 'regex-delete', pattern: delRx.trim() }, '正则剔除节点')}>
                 剔除
               </button>
@@ -157,7 +157,7 @@ export const NodeToolkitBar: React.FC<Props> = ({
           <div className="field">
             <label>批量链式代理前置 (detour)</label>
             <div className="row">
-              <select className="select mono" style={{ flex: 1, padding: '4px 8px' }} value={detourTag} onChange={(e) => setDetourTag(e.target.value)}>
+              <select aria-label="节点前置出站" className="select mono" style={{ flex: 1, padding: '4px 8px' }} value={detourTag} onChange={(e) => setDetourTag(e.target.value)}>
                 <option value="">（清空 detour 直连拨号）</option>
                 {detourCandidates.map((c) => <option key={c} value={c}>{c}</option>)}
               </select>
@@ -175,7 +175,7 @@ export const NodeToolkitBar: React.FC<Props> = ({
             <label>导出的分享链接 / Base64 订阅文本</label>
             <button type="button" className="btn btn-xs" onClick={() => setExportPreview(null)}>关闭预览</button>
           </div>
-          <textarea className="textarea mono" style={{ minHeight: 82 }} readOnly value={exportPreview} onFocus={(e) => e.currentTarget.select()} />
+          <textarea aria-label="节点导出预览" className="textarea mono" style={{ minHeight: 82 }} readOnly value={exportPreview} onFocus={(e) => e.currentTarget.select()} />
         </div>
       )}
     </div>

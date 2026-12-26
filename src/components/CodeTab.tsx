@@ -4,7 +4,7 @@ import {
   RefreshCw, RotateCcw, ShieldCheck, Upload
 } from 'lucide-react';
 import { normalizeUtf8Lf } from '../core/jsonc';
-import { indentSelection, parseLine } from './codeEditorOps';
+import { editorKeyAction, indentSelection, parseLine } from './codeEditorOps';
 import { computeLineDiff } from '../core/diff';
 import type { BackupEntry, CheckResult, ConfigAnalysis } from '../core/types';
 
@@ -54,6 +54,7 @@ export const CodeTab: React.FC<Props> = ({
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
   const gutterRef = useRef<HTMLDivElement | null>(null);
   const pendingSelection = useRef<[number, number] | null>(null);
+  const allowNativeTab = useRef(false);
 
   const text = useMemo(() => normalizeUtf8Lf(rawConfig), [rawConfig]);
   const jumpLine = parseLine(jumpLineInput);
@@ -124,7 +125,10 @@ export const CodeTab: React.FC<Props> = ({
   };
 
   const handleEditorKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key !== 'Tab') return;
+    const action = editorKeyAction(e.key, allowNativeTab.current);
+    if (action === 'release') allowNativeTab.current = true;
+    if (action === 'leave') allowNativeTab.current = false;
+    if (action !== 'indent') return;
     e.preventDefault();
     const el = e.currentTarget;
     const next = indentSelection(el.value, el.selectionStart, el.selectionEnd, e.shiftKey);
@@ -171,11 +175,11 @@ export const CodeTab: React.FC<Props> = ({
             )}
           </div>
           <div className="segmented">
-            <button className={view === 'edit' ? 'active' : ''} onClick={() => setView('edit')}>
+            <button className={view === 'edit' ? 'active' : ''} aria-pressed={view === 'edit'} onClick={() => setView('edit')}>
               <FileCode2 className="ico-sm" strokeWidth={1.75} />
               编辑源码
             </button>
-            <button className={view === 'diff' ? 'active' : ''} onClick={() => setView('diff')}>
+            <button className={view === 'diff' ? 'active' : ''} aria-pressed={view === 'diff'} onClick={() => setView('diff')}>
               <GitCompare className="ico-sm" strokeWidth={1.75} />
               变更 Diff
             </button>
@@ -200,7 +204,7 @@ export const CodeTab: React.FC<Props> = ({
               <Download className="ico-sm" strokeWidth={1.75} />
               导出 {activeConfigFile}
             </button>
-            <input
+            <input aria-label="导入配置文件"
               ref={fileInputRef}
               type="file"
               accept=".json,.jsonc,.yaml,.yml,.txt,.conf,.zip"
@@ -211,7 +215,7 @@ export const CodeTab: React.FC<Props> = ({
 
           {view === 'edit' && (
             <div className="row">
-              <input
+              <input aria-label="搜索源码关键词"
                 className="input mono"
                 style={{ width: 165, padding: '4px 9px' }}
                 placeholder="搜索源码关键词…"
@@ -232,7 +236,7 @@ export const CodeTab: React.FC<Props> = ({
                   </button>
                 </>
               )}
-              <input
+              <input aria-label="跳转行号"
                 type="text" inputMode="numeric" aria-invalid={!!jumpLineInput && !jumpLine}
                 className="input mono"
                 style={{ width: 84, padding: '4px 8px' }}
@@ -277,12 +281,15 @@ export const CodeTab: React.FC<Props> = ({
             <div ref={gutterRef} className="code-gutter" aria-hidden="true">
               {gutterText}
             </div>
-            <textarea
+            <span id="code-editor-keyboard-hint" className="sr-only">按 Escape 后，再按 Tab 或 Shift+Tab 可离开编辑器。</span>
+            <textarea aria-label="配置源码"
               ref={editorRef}
+              aria-describedby="code-editor-keyboard-hint"
               className="code-editor-area"
               spellCheck={false}
               value={text}
               onKeyDown={handleEditorKeyDown}
+              onBlur={() => { allowNativeTab.current = false; }}
               onScroll={(e) => {
                 if (gutterRef.current) gutterRef.current.scrollTop = e.currentTarget.scrollTop;
               }}

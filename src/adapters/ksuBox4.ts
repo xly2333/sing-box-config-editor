@@ -169,20 +169,51 @@ export async function ksuControlService(
   const svc = `${ctx.boxRoot}/scripts/box.service`;
   const tproxy = `${ctx.boxRoot}/scripts/box.tproxy`;
   const ipt = `${ctx.boxRoot}/scripts/box.iptables`;
-  const netScript = `if [ -f ${sq(tproxy)} ]; then NET=${sq(tproxy)}; EN=start; DIS=stop; elif [ -f ${sq(ipt)} ]; then NET=${sq(ipt)}; EN=enable; DIS=disable; else NET=""; fi`;
-  const targetCfg = ctx.safeJoin(configFile || 'config.json');
-  const precheck = `[ ! -x ${sq(ctx.binPath)} ] || ${sq(ctx.binPath)} check -D ${sq(ctx.workDir)} -c ${sq(targetCfg)} --disable-color 2>&1`;
-
-  let cmd = '';
-  if (action === 'start') {
-    cmd = `${netScript}; (${precheck}) && sh ${sq(svc)} start 2>&1 && { [ -z "$NET" ] || sh "$NET" "$EN" 2>&1; }`;
-  } else if (action === 'stop') {
-    cmd = `${netScript}; [ -n "$NET" ] && sh "$NET" "$DIS" 2>&1; sh ${sq(svc)} stop 2>&1`;
-  } else if (action === 'recover') {
-    cmd = `[ -f ${sq(tproxy)} ] && sh ${sq(tproxy)} stop 2>&1; [ -f ${sq(ipt)} ] && sh ${sq(ipt)} disable 2>&1; sh ${sq(svc)} stop 2>&1; [ $? -eq 0 ] && echo "已撤回透明代理并停止内核"`;
-  } else {
-    cmd = `${netScript}; (${precheck}) && { [ -n "$NET" ] && sh "$NET" "$DIS" 2>&1; sh ${sq(svc)} stop 2>&1; sleep 1; sh ${sq(svc)} start 2>&1 && { [ -z "$NET" ] || sh "$NET" "$EN" 2>&1; }; }`;
+  const commands = ['rc=0'];
+  const cleanup = action === 'stop' || action === 'recover';
+  // Cleanup is best-effort. Startup and restart must stop at the first failure.
+  function step(label: string, command: string, exists?: string) {
+    const lines = [
+      `${command} 2>&1`,
+      'step_rc=$?',
+      'if [ "$step_rc" -ne 0 ]; then',
+      `  echo "${label} failed (rc=$step_rc)"`,
+      cleanup ? '  if [ "$rc" -eq 0 ]; then rc=$step_rc; fi' : '  exit "$step_rc"',
+      'fi'
+    ];
+    if (exists) lines.unshift(`if [ -f ${sq(exists)} ]; then`);
+    if (exists) lines.push('fi');
+    commands.push(...lines);
   }
+  if (!cleanup) {
+    const target = ctx.safeJoin(configFile || 'config.json');
+    commands.push(`if [ ! -f ${sq(ctx.binPath)} ] || [ ! -x ${sq(ctx.binPath)} ]; then`,
+      `  echo ${sq('内核不存在或不可执行：' + ctx.binPath)}`, '  exit 127', 'fi');
+    step('kernel check', `${sq(ctx.binPath)} check -D ${sq(ctx.workDir)} -c ${sq(target)} --disable-color`);
+  }
+  function proxy(start: boolean) {
+    commands.push(`if [ -f ${sq(tproxy)} ]; then`);
+    const op = start ? 'start' : 'stop';
+    step('tproxy ' + op, `sh ${sq(tproxy)} ${op}`);
+    commands.push(`elif [ -f ${sq(ipt)} ]; then`);
+    const legacy = start ? 'enable' : 'disable';
+    step('iptables ' + legacy, `sh ${sq(ipt)} ${legacy}`);
+    commands.push('fi');
+  }
+  if (action !== 'start') {
+    if (action === 'recover') {
+      step('tproxy stop', `sh ${sq(tproxy)} stop`, tproxy);
+      step('iptables disable', `sh ${sq(ipt)} disable`, ipt);
+    } else proxy(false);
+    step('service stop', `sh ${sq(svc)} stop`);
+  }
+  if (!cleanup) {
+    if (action === 'restart') commands.push('sleep 1');
+    step('service start', `sh ${sq(svc)} start`);
+    proxy(true);
+  }
+  commands.push('exit "$rc"');
+  const cmd = commands.join('\n');
   const r = await ksuExec(cmd, {}, 45000);
   const out = [r.stdout, r.stderr].filter(Boolean).join('\n').trim();
   return { ok: r.errno === 0, message: out || (r.errno === 0 ? `box4 ${action} 完成` : `执行失败 (errno=${r.errno})`) };

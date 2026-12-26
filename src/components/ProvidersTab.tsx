@@ -4,7 +4,7 @@ import { parseProviderFile } from '../core/analyzer';
 import { addInlineNodesToConfig, addOutboundGroupToConfig, addProviderToConfig } from '../core/configOps';
 import { convertAnyInputToNodes } from '../core/subConvert';
 import { legacyWriter, type ProviderFiles } from './providerLocal';
-import { isGroup, isTag, providerConflict, relativeFile } from './providerPaths';
+import { isGroup, isTag, providerConflict, allProviders, uniqueTag, relativeFile } from './providerPaths';
 import { outboundTags } from '../core/outboundTypes';
 import type { ConfigAnalysis, ParsedProviderFile, PlatformBridge } from '../core/types';
 import { AddGroupModal } from './AddGroupModal';
@@ -48,7 +48,7 @@ const ProviderWorkspace: React.FC<Props> = (props) => {
     ? legacyWriter(bridge, props, () => latest.current?.rawConfig === rawConfig)
     : onSaveLocalProvider;
   const pKey = analysis.providerFieldKey;
-  const providers: any[] = Array.isArray(analysis.parsed?.[pKey]) ? analysis.parsed[pKey] : [];
+  const providers: any[] = allProviders(analysis);
   const outbounds: any[] = Array.isArray(analysis.parsed?.outbounds) ? analysis.parsed.outbounds : [];
 
   const [subView, setSubView] = useState<SubView>('all');
@@ -79,7 +79,7 @@ const ProviderWorkspace: React.FC<Props> = (props) => {
 
   const groupMetas: GroupOptionMeta[] = useMemo(
     () =>
-      groupOutbounds.map((o) => ({
+      groupOutbounds.filter(o => uniqueTag(outbounds, o.tag)).map((o) => ({
         tag: String(o.tag),
         type: String(o.type),
         useAllProviders: Boolean(o.use_all_providers),
@@ -123,8 +123,8 @@ const ProviderWorkspace: React.FC<Props> = (props) => {
       const view = latest.current;
       if (!view) return false;
       if (view.rawConfig === rawConfig || view.rawConfig === addedConfig) return true;
-      const list = view.analysis.parsed?.[view.analysis.providerFieldKey];
-      return Array.isArray(list) && list.some(v => v?.tag === p.tag && v.type === 'remote'
+      const list = allProviders(view.analysis);
+      return uniqueTag(list, p.tag) && list.some(v => v?.tag === p.tag && v.type === 'remote'
         && v.url === p.url && relativeFile(v.path) === savePath);
     };
     try {
@@ -158,6 +158,9 @@ const ProviderWorkspace: React.FC<Props> = (props) => {
     tagPrefix: string;
   }) => {
     if (busy.current || companionsLoading) return onNotify('正在加载，请稍后再试', false);
+    if (groupOutbounds.some(group => !uniqueTag(outbounds, group.tag))) {
+      return onNotify('策略组标签重复，请先在源码中修复', false);
+    }
     if (opts.mode !== 'remote-inline') {
       const error = validateTarget(opts.prov.tag, opts.prov.path);
       if (error) return onNotify(error, false);
@@ -215,19 +218,19 @@ const ProviderWorkspace: React.FC<Props> = (props) => {
   return (
     <>
       <div className="subnav-bar">
-        <button className={`subnav-pill ${subView === 'all' ? 'active' : ''}`} onClick={() => setSubView('all')}>
+        <button aria-pressed={subView === 'all'} className={`subnav-pill ${subView === 'all' ? 'active' : ''}`} onClick={() => setSubView('all')}>
           <LayoutGrid className="ico-sm" strokeWidth={1.75} />
           全部
         </button>
-        <button className={`subnav-pill ${subView === 'groups' ? 'active' : ''}`} onClick={() => setSubView('groups')}>
+        <button aria-pressed={subView === 'groups'} className={`subnav-pill ${subView === 'groups' ? 'active' : ''}`} onClick={() => setSubView('groups')}>
           <Layers className="ico-sm" strokeWidth={1.75} />
           策略组 ({groupOutbounds.length})
         </button>
-        <button className={`subnav-pill ${subView === 'providers' ? 'active' : ''}`} onClick={() => setSubView('providers')}>
+        <button aria-pressed={subView === 'providers'} className={`subnav-pill ${subView === 'providers' ? 'active' : ''}`} onClick={() => setSubView('providers')}>
           <CloudDownload className="ico-sm" strokeWidth={1.75} />
           订阅源 ({providers.length})
         </button>
-        <button className={`subnav-pill ${subView === 'nodes' ? 'active' : ''}`} onClick={() => setSubView('nodes')}>
+        <button aria-pressed={subView === 'nodes'} className={`subnav-pill ${subView === 'nodes' ? 'active' : ''}`} onClick={() => setSubView('nodes')}>
           <Server className="ico-sm" strokeWidth={1.75} />
           节点池 ({analysis.inlineNodes.length})
         </button>
@@ -294,7 +297,7 @@ const ProviderWorkspace: React.FC<Props> = (props) => {
       )}
       {showAddGroup && (
         <AddGroupModal
-          providerTags={providers.map(p => p?.tag).filter(isTag)}
+          providerTags={providers.map(p => p?.tag).filter(t => uniqueTag(providers, t))}
           providerFieldKey={pKey}
           candidateOutbounds={[...outboundTags(analysis.parsed)]}
           inlineNodeTags={analysis.inlineNodes.map((n) => n.tag)}

@@ -81,9 +81,11 @@ export class OfflineBridge implements PlatformBridge {
   importWorkspaceBundle(bundle: Record<string, string>, box4?: Box4ConfigInfo | null, primaryConfig?: string) {
     const files = new Map<string, string>();
     const backups: typeof this.backups = [];
+    const seen = new Set<string>();
     for (const [k, v] of Object.entries(bundle)) {
       const rel = k.replace(/\\/g, '/').replace(/^(\.\/)+/, '');
-      if (!rel || rel.startsWith('/') || rel.split('/').includes('..') || files.has(rel)) throw new Error('非法或重复的工作区路径');
+      if (!rel || rel.startsWith('/') || rel.split('/').some(p => !p || p === '.' || p === '..') || seen.has(rel)) throw new Error('非法或重复的工作区路径');
+      seen.add(rel);
       if (rel.startsWith('.editor-backups/') && rel.endsWith('.bak')) {
         backups.push({ name: rel.slice('.editor-backups/'.length), content: v, mtime: Date.now() });
       } else {
@@ -93,6 +95,7 @@ export class OfflineBridge implements PlatformBridge {
     const primary = primaryConfig ?? configPaths(files.keys())[0];
     if (!primary || !files.has(primary)) throw new Error('工作区缺少主配置');
     requirePrimary(files.get(primary)!, primary);
+    // Commit only after validating every path, backup and the selected primary.
     this.files = files;
     this.backups = backups;
     this.virtualBox4 = box4 ?? null;

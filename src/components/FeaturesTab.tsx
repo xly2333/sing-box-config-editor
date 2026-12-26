@@ -72,23 +72,23 @@ const FeatureWorkspace: React.FC<Props> = ({
   return (
     <>
       <div className="subnav-bar">
-        <button className={`subnav-pill ${subView === 'all' ? 'active' : ''}`} onClick={() => setSubView('all')}>
+        <button aria-pressed={subView === 'all'} className={`subnav-pill ${subView === 'all' ? 'active' : ''}`} onClick={() => setSubView('all')}>
           <LayoutGrid className="ico-sm" strokeWidth={1.75} />
           全部
         </button>
-        <button className={`subnav-pill ${subView === 'network' ? 'active' : ''}`} onClick={() => setSubView('network')}>
+        <button aria-pressed={subView === 'network'} className={`subnav-pill ${subView === 'network' ? 'active' : ''}`} onClick={() => setSubView('network')}>
           <Network className="ico-sm" strokeWidth={1.75} />
           IPv6 与入站 ({inbounds.length})
         </button>
-        <button className={`subnav-pill ${subView === 'mobile' ? 'active' : ''}`} onClick={() => setSubView('mobile')}>
+        <button aria-pressed={subView === 'mobile'} className={`subnav-pill ${subView === 'mobile' ? 'active' : ''}`} onClick={() => setSubView('mobile')}>
           <Smartphone className="ico-sm" strokeWidth={1.75} />
           Box4 / Tailscale / 反作弊
         </button>
-        <button className={`subnav-pill ${subView === 'system' ? 'active' : ''}`} onClick={() => setSubView('system')}>
+        <button aria-pressed={subView === 'system'} className={`subnav-pill ${subView === 'system' ? 'active' : ''}`} onClick={() => setSubView('system')}>
           <Cpu className="ico-sm" strokeWidth={1.75} />
           核心与服务
         </button>
-        <button className={`subnav-pill ${subView === 'tree' ? 'active' : ''}`} onClick={() => setSubView('tree')}>
+        <button aria-pressed={subView === 'tree'} className={`subnav-pill ${subView === 'tree' ? 'active' : ''}`} onClick={() => setSubView('tree')}>
           <Braces className="ico-sm" strokeWidth={1.75} />
           JSONC 树
         </button>
@@ -106,19 +106,19 @@ const FeatureWorkspace: React.FC<Props> = ({
             </div>
             <div className="segmented" role="group" aria-label="IPv6">
               <button
-                className={`${analysis.ipv6Mode === 'direct-only' ? 'active' : ''}`}
+                className={`${analysis.ipv6Mode === 'direct-only' ? 'active' : ''}`} aria-pressed={analysis.ipv6Mode === 'direct-only'}
                 onClick={() => { onUpdateConfig(applyIpv6Mode(rawConfig, 'direct-only')); onNotify('已切换为【仅直连双栈 · 代理禁 v6】'); }}
               >
                 仅直连双栈 · 代理禁 v6（推荐）
               </button>
               <button
-                className={`${analysis.ipv6Mode === 'disabled' ? 'active' : ''}`}
+                className={`${analysis.ipv6Mode === 'disabled' ? 'active' : ''}`} aria-pressed={analysis.ipv6Mode === 'disabled'}
                 onClick={() => { onUpdateConfig(applyIpv6Mode(rawConfig, 'disabled')); onNotify('已切换为【纯 IPv4（自动清理 FakeIP v6）】'); }}
               >
                 纯 IPv4（禁用 IPv6）
               </button>
               <button
-                className={`${analysis.ipv6Mode === 'dual-stack' ? 'active' : ''}`}
+                className={`${analysis.ipv6Mode === 'dual-stack' ? 'active' : ''}`} aria-pressed={analysis.ipv6Mode === 'dual-stack'}
                 onClick={() => { onUpdateConfig(applyIpv6Mode(rawConfig, 'dual-stack')); onNotify('已切换为【全双栈（保留精细分流）】'); }}
               >
                 全双栈（节点支持 IPv6 时用）
@@ -172,7 +172,7 @@ const FeatureWorkspace: React.FC<Props> = ({
                   <div className="muted">桌面端建议关闭防反作弊扫描；Android Root 开启可查看分应用流量</div>
                 </div>
                 <label className="toggle">
-                  <input
+                  <input aria-label="进程查找 route.find_process"
                     type="checkbox"
                     checked={Boolean(cfg.route?.find_process)}
                     onChange={(e) => setPath(['route', 'find_process'], e.target.checked)}
@@ -187,7 +187,7 @@ const FeatureWorkspace: React.FC<Props> = ({
                     <div className="muted">建议关闭，避免 WFP 防火墙与反作弊驱动对抗</div>
                   </div>
                   <label className="toggle">
-                    <input
+                    <input aria-label="严格路由 tun.strict_route"
                       type="checkbox"
                       checked={Boolean(inbounds[tunIdx]?.strict_route)}
                       onChange={(e) => setPath(['inbounds', tunIdx, 'strict_route'], e.target.checked)}
@@ -204,7 +204,7 @@ const FeatureWorkspace: React.FC<Props> = ({
                   游戏/CDN 直连域名组（同步维护 dns.rules[{gameDomainsInfo.dnsIndices.map((i) => `#${i + 1}`).join(',')}] 与 route.rules[{gameDomainsInfo.routeIndices.map((i) => `#${i + 1}`).join(',')}]）
                 </span>
                 <div className="row">
-                  <input
+                  <input aria-label="新增游戏直连域名后缀"
                     className="input mono flex-1"
                     placeholder="新增直连游戏域名后缀，例如 riotgames.com"
                     value={newGameDomain}

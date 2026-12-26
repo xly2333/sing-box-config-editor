@@ -33,6 +33,8 @@ before(async () => {
         build.onLoad({ filter: /[\\/](App|AppHeader|OverviewTab|ProfilesCard|DialogProvider|TopologyCard|CodeTab)\.tsx$/ }, ({ path: file }) => {
           const id = path.basename(file, '.tsx');
           let contents = read(file);
+          if (id === 'App') contents = contents.replace("import('./components/CodeTab')",
+            "(window.rejectCode ? Promise.reject(new Error('chunk unavailable')) : import('./components/CodeTab'))");
           if (['AppHeader', 'OverviewTab', 'CodeTab'].includes(id)) {
             contents = contents.replace('export const ' + id + ':', 'const Original:') +
               '\nexport function ' + id + '(props){ window.' + id + '=props; return <Original {...props}/> }';

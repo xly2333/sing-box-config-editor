@@ -3,7 +3,7 @@ import React, { useMemo, useState } from 'react';
 import { addInlineNodesToConfig, batchUpdateInlineNodesInConfig, removeInlineNodeFromConfig, updateInlineNodeInConfig } from '../core/configOps';
 import { convertAnyInputToNodes } from '../core/subConvert';
 import { outboundTags } from '../core/outboundTypes';
-import { isGroup, isTag } from './providerPaths';
+import { isGroup, isTag, allProviders, uniqueTag } from './providerPaths';
 import { useLocalProvider, type ProviderFiles } from './providerLocal';
 import type { ConfigAnalysis } from '../core/types';
 import { useDialog } from './DialogProvider';
@@ -22,12 +22,17 @@ interface Props extends ProviderFiles {
 export const NodesWorkspaceCard: React.FC<Props> = props => {
   const { rawConfig, analysis, fetchingInline, onOpenAddProv, onUpdateConfig, onNotify } = props;
   const { confirm } = useDialog();
-  const pKey = analysis.providerFieldKey;
-  const providers: any[] = Array.isArray(analysis.parsed?.[pKey]) ? analysis.parsed[pKey] : [];
+  const providers = allProviders(analysis);
   const outbounds: any[] = Array.isArray(analysis.parsed?.outbounds) ? analysis.parsed.outbounds : [];
-  const inlineNodes = analysis.inlineNodes;
+  const inlineNodes = useMemo(() => {
+    const byObject = new Map(analysis.inlineNodes.map(node => [node.raw, node]));
+    return outbounds.flatMap((raw, index) => {
+      const node = byObject.get(raw);
+      return node ? [{ ...node, index }] : [];
+    });
+  }, [analysis.inlineNodes, outbounds]);
   const groupOutbounds = useMemo(
-    () => outbounds.filter(isGroup),
+    () => outbounds.filter(o => isGroup(o) && uniqueTag(outbounds, o.tag)),
     [outbounds]
   );
 
@@ -52,7 +57,7 @@ export const NodesWorkspaceCard: React.FC<Props> = props => {
   const [inlineFilter, setInlineFilter] = useState('');
 
   const [editLocalIdx, setEditLocalIdx] = useState<number | null>(null);
-  const [editInlineTag, setEditInlineTag] = useState<string | null>(null);
+  const [editingInlineNode, setEditingInlineNode] = useState<(typeof inlineNodes)[number] & { snapshot: string }>();
   const [creatingInlineNode, setCreatingInlineNode] = useState<Record<string, any> | null>(null);
   const [creatingLocalNode, setCreatingLocalNode] = useState<Record<string, any> | null>(null);
 
@@ -71,11 +76,6 @@ export const NodesWorkspaceCard: React.FC<Props> = props => {
         String(n.server || '').toLowerCase().includes(kw)
     );
   }, [inlineNodes, inlineFilter]);
-
-  const editingInlineNode = useMemo(
-    () => (editInlineTag ? inlineNodes.find((n) => n.tag === editInlineTag) || null : null),
-    [editInlineTag, inlineNodes]
-  );
 
   const toggleAttachGroup = (g: string) =>
     setSelection(attachGroupTags.includes(g) ? attachGroupTags.filter(t => t !== g) : [...attachGroupTags, g]);
@@ -101,6 +101,10 @@ export const NodesWorkspaceCard: React.FC<Props> = props => {
 
   const handleReplaceAllInlineNodes = (nextProxyNodes: Record<string, any>[], renameMap?: Record<string, string>) => {
     const oldTags = inlineNodes.map((n) => n.tag);
+    if (oldTags.some(tag => !uniqueTag(outbounds, tag))) {
+      onNotify('节点标签重复，请先在源码中修复', false);
+      return false;
+    }
     const updated = batchUpdateInlineNodesInConfig(rawConfig, oldTags, nextProxyNodes, renameMap);
     if (updated === rawConfig) { onNotify('批量修改未生效，请检查组引用', false); return false; }
     onUpdateConfig(updated);
@@ -118,7 +122,8 @@ export const NodesWorkspaceCard: React.FC<Props> = props => {
     await saveLocal(localNodes.filter((_, i) => i !== idx).map((x) => x.raw));
   };
 
-  const handleDeleteInlineNode = async (tag: string) => {
+  const handleDeleteInlineNode = async (index: number, tag: string) => {
+    if (outbounds[index]?.tag !== tag || !uniqueTag(outbounds, tag)) return onNotify('节点标签重复，无法安全删除', false);
     const ok = await confirm({
       title: '删除内联节点',
       message: `确定删除内联节点「${tag}」？\n将自动清理所有策略组中的引用。`,
@@ -138,11 +143,11 @@ export const NodesWorkspaceCard: React.FC<Props> = props => {
         <div className="card-header">
           <h2 className="card-title">多格式节点批量导入</h2>
           <div className="segmented">
-            <button className={effectiveImportTarget === 'inline' ? 'active' : ''} onClick={() => setImportTarget('inline')}>
+            <button aria-pressed={effectiveImportTarget === 'inline'} className={effectiveImportTarget === 'inline' ? 'active' : ''} onClick={() => setImportTarget('inline')}>
               写入内联 outbounds
             </button>
             {localProviders.length > 0 && (
-              <button className={effectiveImportTarget === 'local-provider' ? 'active' : ''} onClick={() => setImportTarget('local-provider')}>
+              <button aria-pressed={effectiveImportTarget === 'local-provider'} className={effectiveImportTarget === 'local-provider' ? 'active' : ''} onClick={() => setImportTarget('local-provider')}>
                 写入本地 Provider ({localProvPath || '路径未配置'})
               </button>
             )}
@@ -153,7 +158,7 @@ export const NodesWorkspaceCard: React.FC<Props> = props => {
           <div role="alert" className="muted">只读 · {reason}</div>}
         <div className="field">
           <label>粘贴节点分享链接（hy2 / vless / vmess / ss / trojan / anytls / tuic / wg / socks）、Base64、Clash YAML、SIP008 或 Xray outbounds</label>
-          <textarea
+          <textarea aria-label="批量导入节点内容"
             className="textarea mono"
             placeholder="每行一条分享链接，或直接粘贴整段 Base64 / Clash proxies YAML…"
             value={shareText}
@@ -189,7 +194,7 @@ export const NodesWorkspaceCard: React.FC<Props> = props => {
             </h2>
             <div className="row">
               {inlineNodes.length > 4 && (
-                <input
+                <input aria-label="筛选内联节点"
                   className="input mono w-auto input-compact"
                   placeholder="搜索节点名 / 协议 / 服务器…"
                   value={inlineFilter}
@@ -215,16 +220,16 @@ export const NodesWorkspaceCard: React.FC<Props> = props => {
             <div className="muted">当前配置暂无内联代理节点（可通过上方粘贴导入、按协议模板新建，或从远程 URL 拉取转换）。</div>
           ) : (
             <div className="grid-2">
-              {filteredInlineNodes.slice(0, 80).map((n, idx) => (
-                <div key={`${n.tag}-${idx}`} className="sub-card">
+              {filteredInlineNodes.slice(0, 80).map((n) => (
+                <div key={`${n.tag}-${n.index}`} className="sub-card">
                   <div className="row-between">
                     <div className="row">
                       <strong>{n.tag}</strong>
                       <span className="badge badge-muted mono">{n.type}</span>
                     </div>
                     <div className="row">
-                      <button className="btn btn-xs" onClick={() => setEditInlineTag(n.tag)}>编辑</button>
-                      <button className="btn btn-xs btn-rose" onClick={() => void handleDeleteInlineNode(n.tag)}>删除</button>
+                      <button className="btn btn-xs" onClick={() => setEditingInlineNode({ ...n, snapshot: rawConfig })}>编辑</button>
+                      <button className="btn btn-xs btn-rose" onClick={() => void handleDeleteInlineNode(n.index, n.tag)}>删除</button>
                     </div>
                   </div>
                   <div className="muted mono">{n.server || '-'}{n.server_port ? `:${n.server_port}` : ''}</div>
@@ -246,8 +251,8 @@ export const NodesWorkspaceCard: React.FC<Props> = props => {
               <span className="badge badge-emerald">{localNodes.length} 个</span>
             </h2>
             {localProviders.length > 1 && (
-              <select className="select w-auto input-compact" disabled={saving} value={localProvTag} onChange={(e) => setLocalChoice(e.target.value)}>
-                {localProviders.map((lp) => <option key={lp.tag} value={lp.tag}>{lp.tag}</option>)}
+              <select aria-label="本地 Provider" className="select w-auto input-compact" disabled={saving} value={localProvTag} onChange={(e) => setLocalChoice(e.target.value)}>
+                {localProviders.map((lp, i) => <option key={i} disabled={!uniqueTag(providers, lp.tag)} value={lp.tag}>{lp.tag}</option>)}
               </select>
             )}
           </div>
@@ -302,14 +307,18 @@ export const NodesWorkspaceCard: React.FC<Props> = props => {
       {editingInlineNode && (
         <EditNodeModal
           node={editingInlineNode.raw}
-          reservedTags={taken.filter(t => t !== editInlineTag)}
-          onClose={() => setEditInlineTag(null)}
+          reservedTags={taken.filter(t => t !== editingInlineNode.tag)}
+          onClose={() => setEditingInlineNode(undefined)}
           onSave={(updated) => {
-            if (!editInlineTag) return;
-            const next = updateInlineNodeInConfig(rawConfig, editInlineTag, updated);
-            if (next === rawConfig && updated.tag !== editInlineTag) return onNotify('重命名未生效，请检查名称', false);
+            if (rawConfig !== editingInlineNode.snapshot || outbounds[editingInlineNode.index]?.tag !== editingInlineNode.tag ||
+              !uniqueTag(outbounds, editingInlineNode.tag)) {
+              return onNotify('节点标签重复或节点已变更，无法安全保存', false);
+            }
+            const oldTag = editingInlineNode.tag;
+            const next = updateInlineNodeInConfig(rawConfig, oldTag, updated);
+            if (next === rawConfig && updated.tag !== oldTag) return onNotify('重命名未生效，请检查名称', false);
             onUpdateConfig(next);
-            setEditInlineTag(null);
+            setEditingInlineNode(undefined);
             onNotify(`已更新内联节点「${updated.tag}」（记得点右上角保存）`);
           }}
         />

@@ -1,3 +1,9 @@
+export function editorKeyAction(key: string, released: boolean) {
+  if (key === 'Escape') return 'release';
+  if (key !== 'Tab') return 'ignore';
+  return released ? 'leave' : 'indent';
+}
+
 // Textarea selections use LF offsets, even for files read with CRLF.
 export function indentSelection(text: string, start: number, end: number, reverse: boolean) {
   if (!reverse && !text.slice(start, end).includes('\n')) {

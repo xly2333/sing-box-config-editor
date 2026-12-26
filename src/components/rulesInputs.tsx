@@ -35,7 +35,8 @@ const checks = {
 } as const;
 
 // Keep incomplete values local. A cleared optional field removes the JSON key.
-export function RuleInput({ kind, value, onCommit, placeholder, style, title }: {
+export function RuleInput({ label, kind, value, onCommit, placeholder, style, title }: {
+  label: string;
   kind: keyof typeof checks;
   value: unknown;
   onCommit: (value: number | string | undefined) => void;
@@ -50,7 +51,7 @@ export function RuleInput({ kind, value, onCommit, placeholder, style, title }: 
   const text = draft.trim();
   const error = !!text && !valid(text);
   return <>
-    <input className="input mono" inputMode={kind === 'duration' ? 'text' : 'numeric'}
+    <input aria-label={label} className="input mono" inputMode={kind === 'duration' ? 'text' : 'numeric'}
       aria-invalid={error} title={title} placeholder={placeholder} style={style}
       value={draft} onChange={e => setDraft(e.target.value)}
       onKeyDown={e => {
