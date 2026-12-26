@@ -9,6 +9,28 @@ const rule = (file, format = 'source') => JSON.stringify({
 });
 const waitCache = p => p.waitForFunction(() => !w.companionsLoading && !w.loading);
 
+test('dropping a provider reuses the parsed companion without I/O and clears it on workspace change', async t => {
+  const p = await mount(t);
+  await p.evaluate(() => {
+    files['source/one.json'] = '[{"tag":"one","type":"socks"}]';
+    const read = b.readFile;
+    window.reads = [];
+    b.readFile = async path => { reads.push(path); return read(path); };
+  });
+  await edit(p, '{"outbound_providers":[{"type":"local","tag":"p","path":"./source/one.json"}]}');
+  await p.waitForFunction(() => w.providerFiles.p?.nodes.length === 1);
+  const unused = () => p.evaluate(() => w.analysis.issues.some(i => i.id === 'unused-local-provider'));
+  assert.equal(await unused(), false);
+  await edit(p, '{}');
+  await waitCache(p);
+  assert.equal(await unused(), true);
+  assert.deepEqual(await p.evaluate(() => reads), ['source/one.json']);
+  await p.evaluate(() => { void w.handleSwitchWorkDir('D2'); });
+  await accept(p);
+  await p.waitForFunction(() => w.expectedWorkDir === 'D2' && !w.loading);
+  assert.equal(await unused(), false);
+});
+
 test('dirty directory switch requires consent, freezes Ctrl+S and binds the next save to its directory', async t => {
   const p = await mount(t);
   await edit(p, dirty);

@@ -1,5 +1,8 @@
 import { isRecord } from './analyzerHelpers';
-import { parseJsonc } from './jsonc';
+import { insertJsoncArrayItem, parseJsonc } from './jsonc';
+import { magicDnsPlan } from './magicDns';
+import { en } from '../i18n/en';
+import { zh } from '../i18n/zh';
 import { blockedDnsOutbounds } from './analyzerRefs';
 import {
   addEbpfCnipBypass,
@@ -21,7 +24,8 @@ import type { Box4ConfigInfo, LintIssue } from './types';
 export function runConfigQuickFix(
   raw: string,
   fix: NonNullable<LintIssue['fixable']>,
-  activeBox4: Box4ConfigInfo | null
+  activeBox4: Box4ConfigInfo | null,
+  lang: 'zh' | 'en' = 'zh'
 ): { next: string; message: string; changed: boolean } {
   const cfg = parseJsonc(raw).data;
   if (!isRecord(cfg)) return { next: raw, changed: false, message: '草稿不是有效 JSONC 配置，已保留原文' };
@@ -29,6 +33,14 @@ export function runConfigQuickFix(
   let message = '';
 
   switch (fix) {
+    case 'allow-magicdns': {
+      const plan = magicDnsPlan(cfg);
+      if (plan?.rule) {
+        next = insertJsoncArrayItem(raw, ['route', 'rules'], plan.index, plan.rule);
+        message = (lang === 'en' ? en : zh).magicFixed;
+      }
+      break;
+    }
     case 'remove-shadow-route':
       next = fixShadowedRouteFinal(raw);
       message = '已移除遮蔽 route.final 的无条件规则（请检查 Diff 后保存）';

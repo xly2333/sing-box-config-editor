@@ -1,16 +1,19 @@
 import { blockedDnsOutbounds } from './analyzerRefs';
 import {
-  isRecord, canHoistDirect, dnsProxyPlan, fakeRouteMatcher, isPureAaaaBlockRule, isPureV6Reject,
-  collectNestedRuleArray,
-  isAdsRouteRule,
+  isRecord, dnsProxyPlan, fakeRouteMatcher, isPureAaaaBlockRule, isPureV6Reject,
   isCnOrDirectRouteRule,
   isPublicListenAddr,
   isUnconditionalRule,
   toStringArray
 } from './analyzerHelpers';
-import type { Box4ConfigInfo, ConfigAnalysis, LintIssue } from './types';
+import type { AnalyzeOptions, Box4ConfigInfo, ConfigAnalysis, LintIssue } from './types';
+import { checkAds } from './adsLint';
+import { magicDnsPlan } from './magicDns';
+import { en } from '../i18n/en';
+import { zh } from '../i18n/zh';
 
 export interface LintContext {
+  lang?: AnalyzeOptions['lang'];
   cfg: Record<string, any>;
   box4?: Box4ConfigInfo | null;
   inbounds: any[];
@@ -82,35 +85,15 @@ export function runConfigLintRules(ctx: LintContext, issues: LintIssue[]): {
     });
   }
 
-  const dnsAdsIdx = dnsRules.findIndex((r: any) => collectNestedRuleArray(r, 'rule_set').some((x) => /ads|adblock|awavenue/i.test(x)));
-  const adsRejectIdx = routeRules.findIndex(isAdsRouteRule);
-  if (
-    (adsRejectIdx >= 0 && routeRules.slice(adsRejectIdx + 1).some(canHoistDirect)) ||
-    (dnsAdsIdx >= 0 && dnsRules.slice(dnsAdsIdx + 1).some(canHoistDirect))
-  ) {
-    const adsRule = adsRejectIdx !== -1 ? routeRules[adsRejectIdx] : dnsRules[dnsAdsIdx];
-    const adsTagLabel = collectNestedRuleArray(adsRule, 'rule_set').find((x) => /ads|adblock|awavenue/i.test(x)) || 'ads';
-    issues.push({
-      id: 'ads-before-direct-whitelist',
-      severity: 'warning',
-      category: 'routing',
-      title: `远程广告拦截规则 (${adsTagLabel}) 排在本地强制直连白名单 (direct) 之前`,
-      detail: `${adsTagLabel} 可能误杀微信 HTTPDNS / QQ 核心长连接等域名；将 direct 白名单前置到广告规则之前即可免误杀且随时支持热放行。`,
-      fixable: 'hoist-direct-before-ads'
-    });
-  }
-  const lateAds = routeRules.slice(0, adsRejectIdx).some(r =>
-    isCnOrDirectRouteRule(r) && !(canHoistDirect(r) && toStringArray(r.rule_set).length === 1));
-  if (adsRejectIdx >= 0 && (lateAds || (fakeIpRuleIdx >= 0 && adsRejectIdx > fakeIpRuleIdx))) {
-    issues.push({
-      id: 'ads-rule-too-late',
-      severity: 'warning',
-      category: 'routing',
-      title: `广告拦截路由规则 (#${adsRejectIdx + 1}) 位于国内/FakeIP 规则之后`,
-      detail: '使用 HTTPDNS 或嗅探的国内 App 广告会先命中 cn/cnip/198.18.0.0/15 放行，导致路由层去广告失效；建议上移至分流规则前部。',
-      fixable: 'hoist-ads-reject'
-    });
-  }
+  const text = ctx.lang === 'en' ? en : zh;
+  const magic = magicDnsPlan(cfg);
+  if (magic) issues.push({
+    id: 'magicdns-hijack', severity: 'warning', category: 'dns',
+    title: text.magicTitle,
+    detail: magic.rule ? text.magicDetail : text.magicDetail + ' ' + text.missingDirect,
+    fixable: magic.rule ? 'allow-magicdns' : undefined
+  });
+  checkAds(ctx, fakeIpRuleIdx, text, issues);
 
   const urltestMissingExclude = outbounds.filter(
     (o: any) =>

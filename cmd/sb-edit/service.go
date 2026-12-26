@@ -43,9 +43,16 @@ func (o *commandOutput) Write(b []byte) (int, error) {
 }
 
 func runCmdTimeout(timeout time.Duration, dir, name string, args ...string) (string, error) {
+	return runCmdEnv(timeout, dir, nil, name, args...)
+}
+
+func runCmdEnv(timeout time.Duration, dir string, env []string, name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
+	if env != nil {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	if dir != "" {
 		cmd.Dir = dir
 	}

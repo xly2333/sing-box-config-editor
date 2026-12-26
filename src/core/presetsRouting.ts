@@ -1,7 +1,8 @@
 import {
-  canHoistDirect, collectNestedRuleArray, dnsProxyPlan, fakeRouteMatcher,
+  adsTag, canHoistDirect, dnsProxyPlan, fakeRouteMatcher,
   isAdsRouteRule, isCnOrDirectRouteRule, isUnconditionalRule, toStringArray
 } from './analyzerHelpers';
+import { dnsRejectMatcher } from './adsLint';
 import {
   insertJsoncArrayItem, insertJsoncArrayItems, moveJsoncArrayItem, parseJsonc, patchJsonc, removeJsoncArrayItem
 } from './jsonc';
@@ -60,17 +61,17 @@ export function removeDeadRouteOptions(rawText: string): string {
 
 export function hoistDirectBeforeAds(rawText: string): string {
   const cfg = parseJsonc(rawText).data;
+  const rejects = dnsRejectMatcher(Array.isArray(cfg?.dns?.servers) ? cfg.dns.servers : []);
   let next = rawText;
   for (const section of ['dns', 'route']) {
     const rules: any[] = Array.isArray(cfg?.[section]?.rules) ? cfg[section].rules : [];
     const list = [section, 'rules'];
-    let ads = rules.findIndex(r => section === 'route' ? isAdsRouteRule(r)
-      : collectNestedRuleArray(r, 'rule_set').some(t => /ads|adblock|awavenue/i.test(t)));
+    let ads = rules.findIndex(section === 'route' ? isAdsRouteRule : r => rejects(r) && !!adsTag(r));
     if (ads < 0) continue;
     let extra = 0;
     for (let i = ads + 1; i < rules.length; i++) {
       const r = rules[i];
-      if (!canHoistDirect(r)) continue;
+      if (!canHoistDirect(r) || (section === 'dns' && rejects(r))) continue;
       const rest = toStringArray(r.rule_set).filter(t => t !== 'direct');
       if (rest.length) {
         next = patchJsonc(next, [...list, i + extra, 'rule_set'], rest);

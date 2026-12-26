@@ -10,7 +10,9 @@ import {
 } from './analyzerHelpers';
 import { runConfigLintRules } from './analyzerLint';
 import { checkConfigReferences } from './analyzerRefs';
-import type { Box4ConfigInfo, ConfigAnalysis, LintIssue, ProviderNode } from './types';
+import { checkLocalProviders } from './providerLint';
+import type { AnalyzeOptions, Box4ConfigInfo, ConfigAnalysis, LintIssue, ProviderNode } from './types';
+export type { AnalyzeOptions } from './types';
 
 export {
   compileSingBoxRegex,
@@ -29,7 +31,7 @@ function formatHostForUrl(host: string): string {
   return host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
 }
 
-export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): ConfigAnalysis {
+export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null, options: AnalyzeOptions = {}): ConfigAnalysis {
   const { data: cfg, errors: syntaxErrors } = parseJsonc<Record<string, any>>(rawText);
   const issues: LintIssue[] = [];
 
@@ -176,11 +178,12 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null): Co
     {
       cfg, box4, inbounds, outbounds, dnsServers, dnsRules, routeRules,
       allDnsConds, allRouteConds, directTags, ruleSetSet,
-      hasLegacyDns, hasLegacyInboundSniff, clashCtrl
+      hasLegacyDns, hasLegacyInboundSniff, clashCtrl, lang: options.lang
     },
     issues
   );
 
+  checkLocalProviders(cfg, expandedRuleSets, options, issues);
   const seen = new Set<string>();
   const dedupIssues = issues.filter((it) => {
     if (seen.has(it.id)) return false;

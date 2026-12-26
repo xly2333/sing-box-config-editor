@@ -35,7 +35,7 @@ export function fileHash(file) {
 // Include embedded assets. Timestamps alone cannot detect a replaced binary
 // or a source edit made after the manifest was written.
 export function goInputHash() {
-  const files = ['embed_dist.go', 'go.mod', 'package.json'];
+  const files = ['embed_dist.go', 'go.mod', 'package.json', 'server/recover-nrpt.ps1'];
   if (fs.existsSync(path.join(ROOT, 'go.sum'))) files.push('go.sum');
   function visit(dir) {
     for (const e of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   atomicWrite, backupDir, backupExisting, cleanProfileName, httpError, isWindows,
-  parseConfig, prepareWrite, profilesDir, pruneBackups, readTailLines, readText,
+  parseConfig, prepareWrite, profilesDir, pruneBackups, readConfigFile, readTailLines,
   resolveSafeFilePath, writeWithBackup
 } from './fs-utils.mjs';
 import {
@@ -55,8 +55,12 @@ export async function handleProfilesRoute(req, res, pathname, workDir, boxRoot, 
   if (pathname.endsWith('/activate')) {
     const rel = String(body.targetConfig || 'config.json').trim() || 'config.json';
     const target = resolveSafeFilePath(workDir, rel);
-    const content = readText(fp);
-    parseConfig(content);
+    let content;
+    try { content = readConfigFile(fp).content; }
+    catch (err) {
+      if (err.statusCode !== 422) throw err;
+      return sendJson(res, 422, { ok: false, rel, error: err.message });
+    }
     const check = await runSingBoxCheck(workDir, boxRoot, content);
     if (check.skipped && body.forceSkipCheck !== true) {
       return sendJson(res, 409, {

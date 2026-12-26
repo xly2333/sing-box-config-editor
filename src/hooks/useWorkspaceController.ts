@@ -3,6 +3,8 @@ import { createPlatformBridge } from '../adapters/bridge';
 import { configPaths, isConfigPath } from '../adapters/workspaceConfig';
 import { useDialog } from '../components/DialogProvider';
 import { analyzeConfig } from '../core/analyzer';
+import { bundleProviderMeta, updateProviderMeta } from '../core/providerLint';
+import type { ProviderFileMeta } from '../core/types';
 import { normalizeUtf8Lf } from '../core/jsonc';
 import type { Box4ConfigInfo, CheckResult, EnvInfo, PlatformBridge } from '../core/types';
 import { useConfigHistory } from './useConfigHistory';
@@ -19,7 +21,7 @@ async function discover(b: PlatformBridge) {
   return { info, files: files?.length ? files : ['config.json'] };
 }
 
-export function useWorkspaceController(showCode: () => void, createBridge = createPlatformBridge) {
+export function useWorkspaceController(showCode: () => void, createBridge = createPlatformBridge, lang: 'zh' | 'en' = 'zh') {
   const { confirm, prompt } = useDialog();
   const [source, setSource] = useState<PlatformBridge | null>(null);
   const [env, setEnv] = useState<EnvInfo | null>(null);
@@ -27,6 +29,7 @@ export function useWorkspaceController(showCode: () => void, createBridge = crea
   const [configFiles, setFiles] = useState(['config.json']);
   const [importedBox4, setImportedBox4] = useState<Box4ConfigInfo | null>(null);
   const [overrides, setOverrides] = useState<Record<string, string>>();
+  const [companionFiles, setCompanionFiles] = useState<ProviderFileMeta[]>([]);
   const [toast, setToast] = useState<{ msg: string; ok: boolean } | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -50,14 +53,14 @@ export function useWorkspaceController(showCode: () => void, createBridge = crea
   useLayoutEffect(() => { latest.current = identity; });
   const activeBox4 = env?.box4 ?? importedBox4;
   const analysis = useMemo(() => {
-    try { return analyzeConfig(rawConfig, activeBox4); }
+    try { return analyzeConfig(rawConfig, activeBox4, { lang, companionFiles }); }
     catch {
       const fallback = analyzeConfig('null');
       fallback.issues[0].title = '无法分析配置结构，请在源码页修复';
       fallback.issues[0].detail = '部分字段格式异常，已保留原文并暂停写入。';
       return fallback;
     }
-  }, [rawConfig, activeBox4]);
+  }, [rawConfig, activeBox4, lang, companionFiles]);
 
   const notify = useCallback((msg: string, ok = true) => {
     setToast({ msg, ok });
@@ -71,6 +74,7 @@ export function useWorkspaceController(showCode: () => void, createBridge = crea
 
   function advance() {
     const epoch = ++workspaceEpochRef.current;
+    setCompanionFiles([]);
     setEpoch(epoch);
     setCheck(undefined);
     return epoch;
@@ -200,7 +204,8 @@ export function useWorkspaceController(showCode: () => void, createBridge = crea
   }
 
   const companions = useWorkspaceCompanions({ bridge, workspaceEpoch, revision, loading: loading || !!failure,
-    analysis, rawConfig, overrides, configFiles, current, notify });
+    analysis, rawConfig, overrides, configFiles, current, notify,
+    onProviders: files => setCompanionFiles(previous => updateProviderMeta(previous, files)) });
 
   async function refreshEnvStatus() {
     if (!source || !canApply()) return;
@@ -224,11 +229,12 @@ export function useWorkspaceController(showCode: () => void, createBridge = crea
 
   const ops = useWorkspaceOps({
     source, bridge, workspaceEpoch, loading: loading || !!failure, savedConfig, activeConfigFile, rawConfig, activeBox4,
-    virtual: !env?.box4, canApply, current, notify, updateConfig, setImportedBox4, refreshEnvStatus,
+    virtual: !env?.box4, canApply, current, notify, updateConfig, setImportedBox4, refreshEnvStatus, lang,
     commitDraft(text, box4, files) {
       advance();
       setImportedBox4(box4 ?? null);
       setOverrides(files);
+      setCompanionFiles(bundleProviderMeta(files));
       history.updateConfig(text);
     },
     commitBundle({ files, box4, primary }) {
@@ -239,6 +245,7 @@ export function useWorkspaceController(showCode: () => void, createBridge = crea
       const names = configPaths(Object.keys(files));
       advance();
       reset(files[primary], primary, { ...env, configFiles: names, box4: box4 ?? null }, names);
+      setCompanionFiles(bundleProviderMeta(files));
     }
   });
 

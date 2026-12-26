@@ -105,9 +105,21 @@ test('D-P0-05 profile JSONC validation at save and activation', async t => {
   const save = content => api('profiles/save', { name: 'test', content });
   for (const v of [undefined, '{}/*', '{"a":1,,}', '[]', 'null', '{,}', '']) assert.equal((await save(v)).status, 400);
   assert.equal((await save('/*ok*/{"a":",]",}')).status, 200);
-  put('sing-box/.editor-profiles/test.json', '[]');
-  assert.equal((await api('profiles/activate', { name: 'test', forceSkipCheck: true })).status, 400);
-  assert.equal(read(cfg), '{}');
+  const invalidUtf8 = Buffer.concat([Buffer.from('{"a":"'), Buffer.from([0xff]), Buffer.from('"}')]);
+  for (const broken of ['[]', '{"a":1,,}', '{}/*', invalidUtf8]) {
+    put('sing-box/.editor-profiles/test.json', broken);
+    for (const targetConfig of [undefined, 'alternate.json']) {
+      const r = await api('profiles/activate', { name: 'test', targetConfig, forceSkipCheck: true });
+      assert.deepEqual([r.status, r.ok, r.rel], [422, false, targetConfig ?? 'config.json']);
+      assert.ok(r.error);
+      assert.equal(read(cfg), '{}');
+      assert.throws(() => read('sing-box/alternate.json'), { code: 'ENOENT' });
+    }
+  }
+  const valid = '/* valid replacement character \uFFFD */{"value":1,}';
+  put('sing-box/.editor-profiles/test.json', valid);
+  assert.equal((await api('profiles/activate', { name: 'test', forceSkipCheck: true })).status, 200);
+  assert.equal(read(cfg), valid);
 });
 
 test('D-P0-05 skipped check needs explicit boolean true', async t => {

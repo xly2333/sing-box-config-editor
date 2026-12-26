@@ -160,6 +160,7 @@ export interface PlatformBridge {
 export type LintSeverity = 'error' | 'warning' | 'info';
 
 export type LintFixAction =
+  | 'allow-magicdns'
   | 'remove-shadow-route'
   | 'enable-anticheat'
   | 'sync-box4-inbound'
@@ -227,6 +228,16 @@ export interface ParsedProviderFile {
   meta: SubscriptionMeta | null;
   nodes: ProviderNode[];
   parseError?: string;
+}
+
+export interface ProviderFileMeta {
+  relPath: string;
+  hasProxyNodes: boolean;
+}
+
+export interface AnalyzeOptions {
+  lang?: 'zh' | 'en';
+  companionFiles?: readonly (ProviderFileMeta | ParsedProviderFile)[];
 }
 
 export interface TraceStep {

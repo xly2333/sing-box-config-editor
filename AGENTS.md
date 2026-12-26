@@ -27,7 +27,9 @@ npm run verify:perf
 | 新增逻辑前先查现有实现，复用 `package.json` 版本、`scripts/zip-utils.mjs`、`DEFAULT_EXCLUDE`、`CGNAT8_RE`、`DNS_STRATEGIES` | 代码审查 |
 | 交付前完成类型、Go、核心、浏览器与性能验证，核对截图。并发任务各设 `VERIFY_SCREENSHOT_DIR` | 上述命令与 `scripts/verify-browser.mjs` |
 | Windows 的 Go Shell 测试自动识别 Git Bash 并探测 `mkdir` 等工具。默认不设 `SBEDIT_TEST_SH`，检查日志无跳过 | `audit_bundle_regression_test.go`、`audit_shell_test.go` |
-| `npm run verify` 统一运行 265+ 项单测与集成测试，并对 Go、Node、TypeScript 做三端订阅差分（Clash、SS、Xray、SIP008）。外部实机样本单列 `SKIP` | `scripts/verify.mjs`、`verify-sub.mjs`、`verify-editor.mjs` |
+| `npm run verify` 统一运行 273 项正式测试，并对 Go、Node、TypeScript 做三端订阅差分（Clash、SS、Xray、SIP008）。外部实机样本单列 `SKIP` | `scripts/verify.mjs`、`verify-sub.mjs`、`verify-editor.mjs` |
+| Windows 恢复仅删除工作区精确标记，以及根域且全部 DNS 属于当前 TUN 的旧标记。受保护 DNS 始终排除在旧标记迁移之外 | `nrpt_windows_test.go`、`server/test/service.test.mjs`、`server/recover-nrpt.ps1` |
+| MagicDNS 修复复用检测条件和实际直连标签，广告放行检查覆盖 DNS 与路由，未引用 Provider 只使用已解析的伴生信息 | `src/core/__tests__/environment.test.mjs`、`w2aWorkspace.test.mjs` |
 | 写入携带发起时的 `expectedWorkDir`。跨工作区冲突返回 409，拒绝迟到响应。伴生文件读取或解析失败时禁止覆写 | `audit_io_test.go`、`server/test/http.test.mjs`、`w2aWorkspace.test.mjs`、`w2bFaults.test.mjs` |
 | 严格备份，覆盖前独占创建，失败即中止。核对本次新增备份及原始字节。载入 `source_*.bak` 前必须确认 | `audit_io_test.go`、`verify-browser-safety.mjs`、`verify-browser-flows.mjs` |
 | 激活方案遇跳过预检（409、`skipped`、`needsConfirm`）需二次确认，才可带 `forceSkipCheck: true` 重试。工作目录冲突不可强制重试 | `verify-browser-regression.mjs`、`verify-browser-safety.mjs` |

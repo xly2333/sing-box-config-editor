@@ -1,5 +1,9 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { isIP } from 'node:net';
+import fs from 'node:fs';
+import path from 'node:path';
+import { readConfigFile, resolveSafeFilePath } from './fs-utils.mjs';
 
 const run = promisify(execFile);
 
@@ -51,12 +55,33 @@ Write-Output $found
   return result === 'True';
 }
 
+export function tunPrefixes(workDir) {
+  const prefixes = [];
+  try {
+    const { inbounds } = readConfigFile(resolveSafeFilePath(workDir, 'config.json')).config;
+    if (!Array.isArray(inbounds)) return '';
+    for (const inbound of inbounds) {
+      if (inbound?.type !== 'tun') continue;
+      for (const key of ['address', 'inet4_address', 'inet6_address']) {
+        const field = inbound[key];
+        for (const value of Array.isArray(field) ? field : [field]) {
+          if (typeof value !== 'string' || !/^[a-f\d:.]+\/[1-9]\d{0,2}$/i.test(value)) continue;
+          const [ip, bits] = value.split('/');
+          const family = isIP(ip);
+          if (!family || Number(bits) > (family === 4 ? 32 : 128)) continue;
+          if (key !== 'address' && key !== 'inet' + family + '_address') continue;
+          prefixes.push(value);
+          if (prefixes.length > 256) return '';
+        }
+      }
+    }
+  } catch { return ''; }
+  return prefixes.join(',');
+}
+
 export async function recoverDns(workDir) {
-  await powershell(workDir, String.raw`
-$owner = 'sb-edit:' + $env:SB_EDIT_DIR
-$owned = @(Get-DnsClientNrptRule | Where-Object { $_.Comment -eq $owner })
-foreach ($rule in $owned) { Remove-DnsClientNrptRule -Name $rule.Name -Force }
-if (Get-DnsClientNrptRule | Where-Object { $_.Comment -eq $owner }) { throw 'NRPT cleanup failed' }
-Clear-DnsClientCache
-`);
+  const script = fs.readFileSync(new URL('./recover-nrpt.ps1', import.meta.url), 'utf8');
+  await powershell(workDir, script + '\nClear-DnsClientCache', {
+    SB_EDIT_DIR: path.resolve(workDir), SB_EDIT_TUN: tunPrefixes(workDir)
+  });
 }

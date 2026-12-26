@@ -160,7 +160,7 @@ async function windowsAction(workDir, bin, action, target) {
   }
   const script = resolveSafeFilePath(workDir, 'sing-box.start.vbs');
   if (fs.existsSync(script) && pathKey(target) === pathKey(path.join(workDir, 'config.json'))) {
-    await spawnDetached('wscript.exe', [script], workDir);
+    await execFileAsync('wscript.exe', ['//B', script], { cwd: workDir, windowsHide: true, timeout: 35000 });
     return { ok: true, message: '已调用 sing-box.start.vbs，运行状态请刷新确认' };
   }
   await spawnDetached(bin, ['run', '-D', workDir, '-c', target], workDir);

@@ -15,6 +15,7 @@ interface Props {
   configFiles: string[];
   current: () => boolean;
   notify: (message: string, ok?: boolean) => void;
+  onProviders: (files: ParsedProviderFile[]) => void;
 }
 
 type Cache = {
@@ -45,7 +46,7 @@ function providerText(file: ParsedProviderFile, nodes: Record<string, any>[]) {
 }
 
 export function useWorkspaceCompanions({
-  bridge, workspaceEpoch, revision, loading, analysis, rawConfig, overrides, configFiles, current, notify
+  bridge, workspaceEpoch, revision, loading, analysis, rawConfig, overrides, configFiles, current, notify, onProviders
 }: Props) {
   const [cache, setCache] = useState<Cache>();
   const [retry, setRetry] = useState(0);
@@ -68,6 +69,7 @@ export function useWorkspaceCompanions({
   function publish(next: Cache) {
     latest.current = next;
     setCache(next);
+    onProviders(Object.values(next.providerFiles));
   }
 
   useEffect(() => {

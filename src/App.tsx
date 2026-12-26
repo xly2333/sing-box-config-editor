@@ -40,7 +40,7 @@ export const App: React.FC = () => {
 
   const [draggingFile, setDraggingFile] = useState(false);
   const dragDepthRef = useRef(0);
-  const workspace = useWorkspaceController(() => setTab('code'));
+  const workspace = useWorkspaceController(() => setTab('code'), undefined, lang);
   const {
     bridge, env, activeBox4, activeConfigFile, configFiles, loading, saving, checking, isDirty,
     rawConfig, savedConfig, analysis, undoCount, redoCount, handleUndo, handleRedo, updateConfig,

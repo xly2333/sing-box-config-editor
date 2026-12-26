@@ -11,6 +11,7 @@ type Bundle = {
 };
 
 interface Props {
+  lang: 'zh' | 'en';
   source: PlatformBridge | null;
   bridge: PlatformBridge | null;
   workspaceEpoch: number;
@@ -32,7 +33,7 @@ interface Props {
 
 export function useWorkspaceOps({
   source, bridge, workspaceEpoch, loading, savedConfig, activeConfigFile, rawConfig, activeBox4, virtual,
-  current, canApply, notify, commitDraft, commitBundle, updateConfig, setImportedBox4, refreshEnvStatus
+  current, canApply, notify, commitDraft, commitBundle, updateConfig, setImportedBox4, refreshEnvStatus, lang
 }: Props) {
   const { confirm } = useDialog();
   const [backups, setBackups] = useState<BackupEntry[]>([]);
@@ -141,7 +142,7 @@ export function useWorkspaceOps({
       }
       const { runConfigQuickFix } = await import('../core/quickFixRunner');
       if (!canApply()) return;
-      const res = runConfigQuickFix(rawConfig, fix, activeBox4);
+      const res = runConfigQuickFix(rawConfig, fix, activeBox4, lang);
       if (!res.changed) return notify(res.message || '当前配置无需修改', false);
       updateConfig(res.next);
       if (res.message) notify(res.message);

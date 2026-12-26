@@ -27,7 +27,7 @@ export function pathKey(file) {
   return isWindows() ? key.toLowerCase() : key;
 }
 
-export function readText(file, limit = MAX_BYTES) {
+function readBytes(file, limit) {
   if (!fs.statSync(file).isFile()) throw httpError(400, '目标不是普通文件');
   const fd = fs.openSync(file, 'r');
   try {
@@ -43,8 +43,24 @@ export function readText(file, limit = MAX_BYTES) {
     }
     if (pos > limit) throw httpError(413, '文件体积超限');
     if (pos !== st.size) throw httpError(409, '文件在读取期间发生变化');
-    return buf.subarray(0, pos).toString('utf8');
+    return buf.subarray(0, pos);
   } finally { fs.closeSync(fd); }
+}
+
+export function readText(file, limit = MAX_BYTES) {
+  return readBytes(file, limit).toString('utf8');
+}
+
+// Activation and legacy NRPT ownership both require intact JSONC. Keep I/O
+// errors (including 409 and 413) distinct from invalid configuration data.
+export function readConfigFile(file) {
+  const bytes = readBytes(file, MAX_BYTES);
+  try {
+    const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    return { content, config: parseConfig(content) };
+  } catch {
+    throw httpError(422, '配置须为合法 UTF-8 JSONC 且顶层为对象');
+  }
 }
 
 export function isWindows() {

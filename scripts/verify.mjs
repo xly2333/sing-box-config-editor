@@ -19,7 +19,7 @@ function testFiles(dir) {
 }
 
 async function runFormalSuites() {
-  const roots = ['server/test', 'src/adapters/__tests__', 'src/hooks/__tests__', 'src/components/__tests__'];
+  const roots = ['server/test', 'src/core/__tests__', 'src/adapters/__tests__', 'src/hooks/__tests__', 'src/components/__tests__'];
   const files = roots.flatMap(root => {
     const found = testFiles(path.join(ROOT, root));
     if (!found.length) throw new Error('Missing formal suites in ' + root);
@@ -47,7 +47,7 @@ async function runFormalSuites() {
     const failures = stdout.split(/\r?\n/).filter(line => line.startsWith('not ok '));
     throw new Error(`Formal suites failed (${passed}/${tests}, exit ${code})\n${failures.join('\n') || stderr.slice(-500)}`);
   }
-  console.log(`[7] Formal server/adapters/hooks/components + editor: PASS (${passed}/${tests}, ${files.length} files)`);
+  console.log(`[7] Formal server/core/adapters/hooks/components + editor: PASS (${passed}/${tests}, ${files.length} files)`);
 }
 
 try {

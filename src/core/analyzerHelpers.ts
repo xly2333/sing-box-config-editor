@@ -33,14 +33,27 @@ export function isCnOrDirectRouteRule(r: any): boolean {
   return rs.some((s) => CN_DIRECT_RULESET_NAMES.has(s)) || sfx.includes('.cn') || sfx.includes('cn');
 }
 
-export function isAdsRouteRule(r: any): boolean {
-  if (r?.action !== 'reject' && !String(r?.outbound || '').toLowerCase().includes('reject') && !String(r?.outbound || '').toLowerCase().includes('block')) {
-    return false;
+export function adsTag(r: any): string | undefined {
+  if (!isRecord(r) || r.invert) return;
+  for (const field of ['rule_set', 'geosite', 'domain_keyword']) {
+    const tag = toStringArray(r[field]).find(s =>
+      /(?:^|[^a-z])ads(?:$|[^a-z])|adblock|awavenue|adguard/i.test(s) && !/allow[-_ ]?ads/i.test(s));
+    if (tag) return tag;
   }
-  return collectNestedRuleArray(r, 'rule_set').some((s) => {
-    const low = s.toLowerCase();
-    return low.includes('ads') || low.includes('adblock') || low.includes('awavenue');
-  });
+  if (r.type === 'logical' && Array.isArray(r.rules)) {
+    for (const child of r.rules) {
+      const tag = adsTag(child);
+      if (tag) return tag;
+    }
+  }
+}
+
+export function isRejectRoute(r: any): boolean {
+  return r?.action === 'reject' || (typeof r?.outbound === 'string' && /reject|block/i.test(r.outbound));
+}
+
+export function isAdsRouteRule(r: any): boolean {
+  return isRejectRoute(r) && !!adsTag(r);
 }
 
 export function detectLocalProxyUrl(cfg: Record<string, any> | null): string | null {

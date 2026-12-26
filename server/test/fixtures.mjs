@@ -41,7 +41,7 @@ export async function editor(t) {
   const src = fileURLToPath(new URL('../', import.meta.url));
   fs.mkdirSync(w.file('server'));
   for (const name of fs.readdirSync(src)) {
-    if (name.endsWith('.mjs')) fs.copyFileSync(path.join(src, name), w.file('server/' + name));
+    if (name.endsWith('.mjs') || name === 'recover-nrpt.ps1') fs.copyFileSync(path.join(src, name), w.file('server/' + name));
   }
   const argv = process.argv;
   const original = http.Server.prototype.listen;

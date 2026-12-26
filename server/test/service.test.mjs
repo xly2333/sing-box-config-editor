@@ -5,6 +5,8 @@ import { syncBuiltinESMExports } from 'node:module';
 import { EventEmitter } from 'node:events';
 import { promisify } from 'node:util';
 import { editor } from './fixtures.mjs';
+import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 
 // 在独立测试进程中拦截所有系统调用。禁止触达真实进程、代理链及 NRPT。
 async function serviceFixture(t, platform, failure = '') {
@@ -44,15 +46,23 @@ async function serviceFixture(t, platform, failure = '') {
 }
 
 test('A-05 detached asynchronous error observed before success or unref', async t => {
-  const { control, calls, put } = await serviceFixture(t, 'win32');
-  for (const script of [false, true]) {
-    if (script) put('sing-box/sing-box.start.vbs', 'fixture');
-    const r = await control('start');
-    const spawn = calls.at(-1);
-    assert.ok(spawn.listeners > 0);
-    assert.equal(spawn.unref, false);
-    assert.equal(r.ok, false);
-  }
+  const { control, calls } = await serviceFixture(t, 'win32');
+  const r = await control('start');
+  const spawn = calls.at(-1);
+  assert.ok(spawn.listeners > 0);
+  assert.equal(spawn.unref, false);
+  assert.equal(r.ok, false);
+});
+
+test('VBS starts in batch mode, waits up to 35 seconds and propagates failure', async t => {
+  const { control, calls, put, file } = await serviceFixture(t, 'win32', 'wscript.exe');
+  const script = 'sing-box/sing-box.start.vbs';
+  put(script, 'fixture');
+  assert.equal((await control('start')).ok, false);
+  const launch = calls.at(-1);
+  assert.equal(launch.file, 'wscript.exe');
+  assert.deepEqual(launch.args, ['//B', file(script)]);
+  assert.equal(launch.opts.timeout, 35000);
 });
 
 test('A-16 failed proxy cleanup preserves mode and uses script cwd', async t => {
@@ -70,12 +80,26 @@ test('A-17 stop never kills by image and checks instance ownership', async t => 
   assert.ok(calls.some(c => c.opts?.env?.SB_EDIT_DIR === dir && c.args.at(-1).includes('CreationDate')));
 });
 
-test('A-18 recover protects unowned NRPT policies', async t => {
-  const { control, calls } = await serviceFixture(t, 'win32');
-  await control('recover');
-  const script = calls.find(c => c.args.at(-1).includes('Remove-DnsClientNrptRule')).args.at(-1);
-  assert.doesNotMatch(script, /Namespace|-like/);
-  assert.match(script, /Comment -eq \$owner/);
+test('A-18 recover protects unowned NRPT policies with and without TUN', async t => {
+  const windows = process.platform === 'win32';
+  const fixture = name => fs.readFileSync(new URL(name, import.meta.url), 'utf8');
+  const config = fixture('nrpt-config.jsonc');
+  const { control, calls, put, dir } = await serviceFixture(t, 'win32');
+  for (const [text, wanted] of [[config, ['exact', 'dual', 'v4', 'v6']], ['{}', ['exact']], [config + '!', ['exact']]]) {
+    put('sing-box/config.json', text);
+    assert.equal((await control('emergency-recover')).ok, true);
+    const { args, opts } = calls.at(-1);
+    const script = args.at(-1);
+    assert.match(script, /Comment -ceq \$owner/);
+    assert.doesNotMatch(script, /-like/);
+    assert.equal(opts.env.SB_EDIT_DIR, dir);
+    assert.equal(opts.env.SB_EDIT_TUN.includes('10.8.0.1/24'), text === config);
+    if (windows) {
+      const output = execFileSync('powershell.exe', [...args.slice(0, -1), fixture('nrpt-fixture.ps1') + '\n' + script],
+        { ...opts, encoding: 'utf8' });
+      assert.deepEqual(output.trim().split(/\s+/), wanted);
+    }
+  }
 });
 
 test('A-19 Unix script refuses non-default config', async t => {

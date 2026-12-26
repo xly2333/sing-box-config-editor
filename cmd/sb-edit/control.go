@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	sbedit "github.com/xly2333/sing-box-config-editor"
 )
 
 func detectProxyScript(br string) (string, string, string) {
@@ -78,9 +80,8 @@ func controlWinSvc(wd, br, act, cfgFile string) serviceResult {
 		// External stop scripts may kill by image name or delete unrelated NRPT rules.
 		err = stopWorkspace(wd, br, cfgFile)
 		if act == "recover" {
-			marker := strings.ReplaceAll("sb-edit:"+filepath.Clean(wd), "'", "''")
-			ps := `$ErrorActionPreference='Stop'; $owner='` + marker + `'; function Get-OwnedRules { Get-DnsClientNrptRule | Where-Object { $_.Comment -ceq $owner } }; Get-OwnedRules | Remove-DnsClientNrptRule -Force; if (Get-OwnedRules) { throw 'NRPT cleanup failed' }`
-			_, cleanup := runCmdTimeout(12*time.Second, wd, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps)
+			_, cleanup := runCmdEnv(12*time.Second, wd, recoveryEnv(wd), "powershell.exe",
+				"-NoProfile", "-NonInteractive", "-Command", sbedit.RecoverNRPT)
 			_, flush := runCmdTimeout(5*time.Second, wd, "ipconfig.exe", "/flushdns")
 			err = errors.Join(err, cleanup, flush)
 		}
@@ -90,14 +91,14 @@ func controlWinSvc(wd, br, act, cfgFile string) serviceResult {
 		if act != "restart" {
 			msg := "当前工作区内核已停止"
 			if act == "recover" {
-				msg += "，已刷新 DNS，仅清理当前工作区标记的 NRPT 规则，其他规则已保留"
+				msg += "，已刷新 DNS，保留归属不明的 NRPT 规则"
 			}
 			return serviceResult{OK: true, Message: msg}
 		}
 	}
 	sv := filepath.Join(wd, "sing-box.start.vbs")
 	if _, e := os.Stat(sv); e == nil && samePath(targetFull, filepath.Join(wd, "config.json")) {
-		_, err = runCmdTimeout(20*time.Second, wd, "wscript.exe", "//B", sv)
+		_, err = runCmdTimeout(35*time.Second, wd, "wscript.exe", "//B", sv)
 	} else {
 		bin := findSingBoxBin(wd, br)
 		if bin == "" {

@@ -1,0 +1,10 @@
+{
+  "inbounds": [
+    { "type": "mixed", "address": "192.168.2.1/24" },
+    { "type": "tun", "address": ["10.8.0.1/24", "192.168.2.1/33", "0.0.0.0/0", "bad"] },
+    { "type": "tun", "inet4_address": "172.19.0.1/30", "inet6_address": ["fdfe::1/126"] },
+    { "type": "tun", "inet6_address": "192.168.1.1/24", "address": "9.9.9.9/24" },
+    // Protected DNS servers sit inside these otherwise valid prefixes.
+    { "type": "tun", "address": ["100.64.0.1/10", "fd7a:115c:a1e0::1/48", "1.1.1.2/24", "8.8.8.1/24", "223.5.5.1/24"] },
+  ],
+}
