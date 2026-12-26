@@ -1,4 +1,4 @@
-import { dedupOutbounds, normalizePortSpec } from './subShareUri';
+import { dedupOutbounds, normalizePortSpec, parseServerPort } from './subShareUri';
 import { applyTransport, stringList, truthy } from './subTransport';
 import { clashRows } from './subClashYaml';
 export { parseClashProxyProviders } from './subClashYaml';
@@ -7,8 +7,8 @@ function clashMapToSingBox(m: Record<string, string>): Record<string, any> | nul
   const typ = (m.type || '').toLowerCase();
   const name = m.name;
   const srv = m.server;
-  const port = Number(m.port) || 0;
-  if (!name || !srv || port <= 0) return null;
+  const port = parseServerPort(m.port);
+  if (!name || !srv || !port) return null;
 
   const sni = m.sni || m.servername || srv;
   const ins = truthy(m['skip-cert-verify']);
@@ -202,8 +202,8 @@ export function parseXrayOutbounds(obj: any): Record<string, any>[] {
     const servers = vm ? item.settings?.vnext : item.settings?.servers;
     const entries = Array.isArray(servers) ? servers : [item.settings];
     for (const srv of entries) {
-      const port = Number(srv?.port);
-      if (!srv?.address || !Number.isInteger(port) || port < 1 || port > 65535) continue;
+      const port = parseServerPort(srv?.port);
+      if (!srv?.address || !port) continue;
       const users = Array.isArray(srv.users) && srv.users.length ? srv.users : [srv];
       for (const usr of users) {
         if (!usr) continue;

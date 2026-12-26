@@ -22,10 +22,9 @@ export async function readCompanionFiles(
   const localRuleSetMeta: Record<string, CompanionFileStatus> = Object.create(null);
   const providerFiles: Record<string, ParsedProviderFile> = Object.create(null);
   const providers = providerList(cfg);
-  const tagCounts = new Map<string, number>();
-  for (const p of providers) {
-    if (typeof p?.tag === 'string') tagCounts.set(p.tag, (tagCounts.get(p.tag) ?? 0) + 1);
-  }
+  const ruleSets = expandRuleSets(cfg?.route?.rule_set);
+  const providerCounts = countTags(providers);
+  const ruleSetCounts = countTags(ruleSets);
 
   async function read(relPath: string): Promise<{ raw: string } | { missing: boolean; error: string }> {
     try {
@@ -45,8 +44,12 @@ export async function readCompanionFiles(
   }
 
   await Promise.all([
-    ...expandRuleSets(cfg?.route?.rule_set).map(async rs => {
+    ...ruleSets.map(async rs => {
       if (rs.type !== 'local' || rs.format !== 'source' || !rs.path) return;
+      if (ruleSetCounts.get(rs.tag) !== 1) {
+        localRuleSetMeta[rs.tag] = { relPath: '', status: 'read_error', error: '规则集标签重复，无法确定伴生文件' };
+        return;
+      }
       const relPath = rs.path.replace(/^\.\//, '');
       const file = await read(relPath);
       if ('error' in file) {
@@ -63,7 +66,7 @@ export async function readCompanionFiles(
     }),
     ...providers.map(async p => {
       if (typeof p?.tag !== 'string' || !p.tag || !p.path) return;
-      if (tagCounts.get(p.tag) !== 1) {
+      if (providerCounts.get(p.tag) !== 1) {
         providerFiles[p.tag] = { meta: null, nodes: [], loadError: 'Provider 标签重复，无法确定伴生文件' };
         return;
       }
@@ -86,6 +89,14 @@ export async function readCompanionFiles(
     })
   ]);
   return { localRuleSets, localRuleSetMeta, providerFiles };
+}
+
+function countTags(items: { tag?: unknown }[]) {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    if (typeof item?.tag === 'string') counts.set(item.tag, (counts.get(item.tag) ?? 0) + 1);
+  }
+  return counts;
 }
 
 export async function importExternalFile(

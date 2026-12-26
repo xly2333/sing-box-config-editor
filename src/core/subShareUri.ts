@@ -41,12 +41,19 @@ export function dedupOutbounds<T extends Record<string, any>>(obs: T[], reserved
   });
 }
 
+export function parseServerPort(value: unknown): number | undefined {
+  if (typeof value !== 'number' && !(typeof value === 'string' && /^\d+$/.test(value))) return;
+  const port = Number(value);
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : undefined;
+}
+
 export function normalizePortSpec(spec: string | null): string[] | undefined {
   if (!spec || !spec.trim()) return undefined;
   const out: string[] = [];
   for (const part of spec.split(/[,;]+/)) {
     const p = part.trim().replace('-', ':');
-    if (/^\d+(:\d+)?$/.test(p)) out.push(p);
+    const bounds = p.split(':');
+    if (bounds.length <= 2 && bounds.every(parseServerPort) && Number(bounds[0]) <= Number(bounds.at(-1))) out.push(p);
   }
   return out.length > 0 ? out : undefined;
 }
@@ -77,7 +84,7 @@ export function parseAnyShareLink(uri: string): { outbound?: Record<string, any>
       if (!dec) return { error: 'vmess Base64 解码失败' };
       const m = JSON.parse(dec);
       const server = String(m.add || '').trim();
-      const port = Number(m.port) || 0;
+      const port = parseServerPort(m.port);
       if (!server || !port) return { error: 'vmess 缺少地址或端口' };
       const ob: Record<string, any> = {
         type: 'vmess',
@@ -124,6 +131,7 @@ export function parseAnyShareLink(uri: string): { outbound?: Record<string, any>
       const full = rest.includes('@') ? rest : (decodeBase64Utf8(rest) || '');
       const at = full.lastIndexOf('@');
       if (at <= 0) return { error: 'ss 缺少认证段' };
+      if (/[\t\r\n]/.test(full.slice(at + 1))) return { error: 'ss 地址或端口无效' };
       let ui = full.slice(0, at);
       if (!ui.includes(':')) ui = decodeBase64Utf8(ui) || safeDecodeUri(ui);
       else ui = safeDecodeUri(ui);
@@ -131,7 +139,7 @@ export function parseAnyShareLink(uri: string): { outbound?: Record<string, any>
       // Use ss:// scheme instead of http:// so explicit port 80 is never stripped by WHATWG URL
       const u = new URL('ss://' + full.slice(at + 1));
       const server = u.hostname.replace(/^\[|\]$/g, '');
-      const port = Number(u.port);
+      const port = parseServerPort(u.port);
       if (!server || !port || ci <= 0) return { error: 'ss 格式无效' };
       const ob: Record<string, any> = {
         type: 'shadowsocks',
@@ -165,13 +173,17 @@ export function parseAnyShareLink(uri: string): { outbound?: Record<string, any>
       rawHash = trimmed.slice(hashIdx + 1);
       mainPart = trimmed.slice(0, hashIdx);
     }
+    // WHATWG URL drops tabs/newlines and normalizes an empty port to absent.
+    const authority = /^[a-z][a-z\d+.-]*:\/\/([^/?#]*)/i.exec(mainPart)?.[1];
+    if (!authority || /[\t\r\n]|:$/.test(authority)) return { error: '地址或端口无效' };
     const u = new URL(mainPart);
     const proto = u.protocol.replace(/:$/, '').toLowerCase();
     const tag = safeDecodeUri(rawHash) || `${proto}-${u.hostname}`;
     const server = u.hostname.replace(/^\[|\]$/g, '');
     const q = u.searchParams;
     const defaultPort = proto === 'ssh' ? 22 : proto === 'http' ? 80 : proto === 'socks' || proto === 'socks5' || proto === 'socks5h' ? 1080 : 443;
-    const port = Number(u.port) || defaultPort;
+    const port = u.port === '' ? defaultPort : parseServerPort(u.port);
+    if (!port) return { error: '端口必须为 1 到 65535 的整数' };
     const sni = q.get('sni') || q.get('peer') || server;
     const insecure = ['insecure', 'allowInsecure', 'allow_insecure'].some(k => truthy(q.get(k)));
     const alpn = q.get('alpn') ? stringList(q.get('alpn')) : undefined;

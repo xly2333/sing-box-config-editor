@@ -1,18 +1,23 @@
-import { insertJsoncArrayItem, parseJsonc, patchJsonc, removeJsoncArrayItem } from './jsonc';
-import { toStringArray, isPureAaaaBlockRule, isPureV6Reject, collectFakeIpPrefixes, cidrWithin } from './analyzerHelpers';
+import { hasDuplicateInSections, insertJsoncArrayItem, moveJsoncArrayItem, parseJsonc, patchJsonc, removeJsoncArrayItem } from './jsonc';
+import { toStringArray, dnsRuleInsertIndex, isPureAaaaBlockRule, isPureV6Reject, collectFakeIpPrefixes, cidrWithin } from './analyzerHelpers';
+
+function ensureAaaaBlock(text: string, rules: any[]) {
+  const path = ['dns', 'rules'];
+  const before = dnsRuleInsertIndex(rules);
+  const existing = rules.findIndex(isPureAaaaBlockRule);
+  if (existing >= 0) return existing < before ? text : moveJsoncArrayItem(text, path, existing, before);
+  return insertJsoncArrayItem(text, path, before, { query_type: ['AAAA'], action: 'predefined', rcode: 'NOERROR' });
+}
 
 export function applyIpv6Mode(rawText: string, mode: 'disabled' | 'direct-only' | 'dual-stack'): string {
   const { data: cfg } = parseJsonc<any>(rawText);
-  if (!cfg) return rawText;
+  if (!cfg || hasDuplicateInSections(rawText, ['dns', 'route', 'inbounds', 'outbounds'])) return rawText;
 
   let next = rawText;
   const tunIdx = Array.isArray(cfg.inbounds) ? cfg.inbounds.findIndex((i: any) => i?.type === 'tun') : -1;
   const fakePrefixes = collectFakeIpPrefixes(cfg);
 
-  const findDnsAaaaInsertIndex = (rules: any[]): number => {
-    const uncondIdx = rules.findIndex((r) => r && typeof r === 'object' && Object.keys(r).length === 1 && typeof r.server === 'string');
-    return uncondIdx !== -1 ? uncondIdx : rules.length;
-  };
+  const dnsRules = Array.isArray(cfg.dns?.rules) ? cfg.dns.rules : [];
 
   if (mode === 'disabled') {
     next = patchJsonc(next, ['dns', 'strategy'], 'ipv4_only');
@@ -62,11 +67,7 @@ export function applyIpv6Mode(rawText: string, mode: 'disabled' | 'direct-only' 
         }
       }
     }
-    const { data: c2 } = parseJsonc<any>(next);
-    const dnsRules = Array.isArray(c2?.dns?.rules) ? c2.dns.rules : [];
-    if (!dnsRules.some(isPureAaaaBlockRule)) {
-      next = insertJsoncArrayItem(next, ['dns', 'rules'], findDnsAaaaInsertIndex(dnsRules), { query_type: ['AAAA'], action: 'predefined', rcode: 'NOERROR' });
-    }
+    next = ensureAaaaBlock(next, dnsRules);
   } else if (mode === 'direct-only') {
     next = patchJsonc(next, ['dns', 'strategy'], 'prefer_ipv4');
     if (tunIdx !== -1) {
@@ -75,11 +76,7 @@ export function applyIpv6Mode(rawText: string, mode: 'disabled' | 'direct-only' 
       if (!merged.some((a) => a.includes(':'))) merged.push('fdfe:dcba:9876::1/126');
       next = patchJsonc(next, ['inbounds', tunIdx, 'address'], merged);
     }
-    const { data: c2 } = parseJsonc<any>(next);
-    const dnsRules = Array.isArray(c2?.dns?.rules) ? c2.dns.rules : [];
-    if (!dnsRules.some(isPureAaaaBlockRule)) {
-      next = insertJsoncArrayItem(next, ['dns', 'rules'], findDnsAaaaInsertIndex(dnsRules), { query_type: ['AAAA'], action: 'predefined', rcode: 'NOERROR' });
-    }
+    next = ensureAaaaBlock(next, dnsRules);
     const { data: c3 } = parseJsonc<any>(next);
     if (Array.isArray(c3?.route?.rules)) {
       for (let i = c3.route.rules.length - 1; i >= 0; i--) {

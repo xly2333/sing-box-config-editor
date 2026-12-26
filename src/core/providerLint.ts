@@ -51,15 +51,18 @@ export function checkLocalProviders(cfg: Record<string, any>, ruleSets: Expanded
   let duplicatePath = false, duplicateUrl = false;
   for (const provider of providerList(cfg)) {
     const path = typeof provider?.path === 'string' ? provider.path.trim() : '';
-    const url = typeof provider?.download_url === 'string' ? provider.download_url.trim() : '';
     if (path) {
       const key = fileKey(path);
       if (!key) otherPaths.push(path);
       if (paths.has(key || path)) duplicatePath = true;
       paths.add(key || path);
     }
-    if (url && urls.has(url)) duplicateUrl = true;
-    if (url) urls.add(url);
+    const current = new Set([provider?.url, provider?.download_url]
+      .map(v => typeof v === 'string' ? v.trim() : '').filter(Boolean));
+    for (const url of current) {
+      if (urls.has(url)) duplicateUrl = true;
+      urls.add(url);
+    }
   }
   const unused = new Map<string, string>();
   for (const file of options.companionFiles ?? []) {
@@ -70,7 +73,7 @@ export function checkLocalProviders(cfg: Record<string, any>, ruleSets: Expanded
   }
   const detail = [];
   if (duplicatePath) detail.push(text.repeatedPath);
-  if (duplicateUrl) detail.push(text.repeatedUrl);
+  if (duplicateUrl) detail.push(text.repeatedUrl.replace('download_url', 'url / download_url'));
   if (unused.size) detail.push(text.unused([...unused.values()].join(', ')));
   if (detail.length) issues.push({
     id: 'unused-local-provider', severity: 'info', category: 'reference',

@@ -1,8 +1,9 @@
-import { parseJsonc } from './jsonc';
+import { findDuplicateJsoncKeys, parseJsonc } from './jsonc';
 import { PROXY_OUTBOUND_TYPES } from './outboundTypes';
 import {
   isRecord,
   collectRuleConditions,
+  hasRef1ndExtensions,
   detectLocalProxyUrl,
   detectPrimaryProxyTag,
   expandRuleSets,
@@ -79,6 +80,13 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null, opt
     };
   }
 
+  for (const { path, offset, firstOffset } of findDuplicateJsoncKeys(rawText)) {
+    issues.push({
+      id: 'dup-jsonc-key-' + offset, severity: 'error', category: 'syntax',
+      title: 'JSONC 同级键重复 ' + JSON.stringify(path),
+      detail: `键位于偏移 ${firstOffset} 和 ${offset}。请先在源码中合并或删除重复键，再进行结构化编辑。`
+    });
+  }
   checkStructure(cfg, issues);
   const expandedRuleSets = expandRuleSets(cfg.route?.rule_set);
   const ruleSetSet = new Set(expandedRuleSets.map((r) => r.tag));
@@ -121,15 +129,9 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null, opt
   const inbounds = Array.isArray(cfg.inbounds) ? cfg.inbounds : [];
   const hasLegacyDns = dnsServers.some((s: any) => typeof s?.address === 'string' && !s?.type) || Boolean(cfg.dns?.fakeip);
   const hasLegacyInboundSniff = inbounds.some((i: any) => isRecord(i) && 'sniff' in i);
-  const hasRef1ndExt =
-    Array.isArray(cfg.providers) ||
-    Array.isArray(cfg.outbound_providers) ||
-    Array.isArray(cfg.http_clients) ||
-    Boolean(cfg.experimental?.urltest_unified_delay) ||
-    inbounds.some((i: any) => i?.type === 'ebpf');
   const schemaFlavor: ConfigAnalysis['schemaFlavor'] = hasLegacyDns || hasLegacyInboundSniff
     ? 'legacy-111'
-    : hasRef1ndExt
+    : hasRef1ndExtensions(cfg)
       ? 'ref1nd-xireiki'
       : 'modern-114';
 
