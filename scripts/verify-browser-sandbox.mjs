@@ -97,11 +97,11 @@ export const SAMPLE_CONFIG = `{
 }
 `;
 
-export const SAMPLE_R = `# upload=1073741824; download=5368709120; total=107374182400; expire=1893456000;
+const SAMPLE_R = `# upload=1073741824; download=5368709120; total=107374182400; expire=1893456000;
 {"outbounds":[{"type":"vless","tag":"🇭🇰 香港 HK 01","server":"hk.example.com","server_port":443},{"type":"anytls","tag":"🇯🇵 日本 JP 01","server":"jp.example.com","server_port":8443}]}
 `;
 
-export const SAMPLE_R2 = `{"outbounds":[{"type":"hysteria2","tag":"🇺🇸 美国 US 01","server":"us.example.com","server_port":443}]}
+const SAMPLE_R2 = `{"outbounds":[{"type":"hysteria2","tag":"🇺🇸 美国 US 01","server":"us.example.com","server_port":443}]}
 `;
 
 function seed(workDir, boxDir) {

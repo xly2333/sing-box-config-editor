@@ -1,21 +1,13 @@
 import {
   compileSingBoxRegex, toStringArray, isRecord, ipToBigInt4, parseIpv6Words, matchIpv4Cidr, matchIpv6CidrWords
 } from './analyzerHelpers';
+import { splitHostPort } from './validators';
 import type { TraceStep } from './types';
 
 function parseSimTarget(raw: string): { host: string; port?: number } {
-  const t = raw.trim();
-  const br = /^\[([^\]]+)\](?::(\d+))?$/.exec(t);
-  if (br) return { host: br[1].toLowerCase(), port: br[2] ? Number(br[2]) : undefined };
-  const firstColon = t.indexOf(':');
-  const lastColon = t.lastIndexOf(':');
-  if (firstColon > 0 && firstColon === lastColon) {
-    const p = Number(t.slice(lastColon + 1));
-    if (Number.isInteger(p) && p > 0 && p <= 65535) {
-      return { host: t.slice(0, lastColon).toLowerCase(), port: p };
-    }
-  }
-  return { host: t.toLowerCase() };
+  const parsed = splitHostPort(raw);
+  if (!parsed) return { host: raw.trim().toLowerCase() };
+  return { host: parsed.host.toLowerCase(), port: parsed.port };
 }
 
 function matchDomainSuffix(domain: string, suffix: string): boolean {
@@ -38,9 +30,6 @@ function normalizeQueryTypes(v: unknown): string[] {
   }).filter(Boolean);
 }
 
-/**
- * Simulate DNS & Route rule matching for a given domain, IPv4, IPv6, port, network, or Android package input.
- */
 export function simulateDomainMatch(
   cfg: Record<string, any>,
   input: {

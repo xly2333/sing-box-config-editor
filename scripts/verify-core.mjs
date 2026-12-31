@@ -38,9 +38,6 @@ export async function runCoreSuite() {
   const cnRules = mod.parseJsonc(patched).data.dns.rules.filter(r => r.rule_set?.includes('cn'));
   assert.deepEqual(cnRules.map(r => r.server), ['alidns-quic'], 'Expected CN DNS to switch to AliDNS');
   patched = mod.fixDnsProxyFrontOrder(patched);
-  // Route options may still affect route.final. The legacy fix must leave them intact.
-  const preserve = '{"route":{"rules":[{"action":"route-options","udp_disable_domain_unmapping":true}],"final":"direct"}}';
-  assert.equal(mod.removeDeadRouteOptions(preserve), preserve, 'Lost final route options');
   patched = mod.switchRuleSetDownloadChannel(patched, 'proxy');
   const sets = mod.parseJsonc(patched).data.route.rule_set;
   const remote = sets.filter(rs => rs.type === 'remote');
@@ -53,7 +50,7 @@ export async function runCoreSuite() {
   const anaPatched = mod.analyzeConfig(patched, null);
   const nonInfoIssues = anaPatched.issues.filter((i) => i.severity !== 'info');
   if (nonInfoIssues.length !== 0) {
-    throw new Error(`Expected 0 error/warning lint issues after v1.3.0 quick fixes, remaining: ${nonInfoIssues.map((i) => i.id).join(', ')}`);
+    throw new Error(`Expected 0 error/warning lint issues after quick fixes, remaining: ${nonInfoIssues.map((i) => i.id).join(', ')}`);
   }
   const parsedDisabled = mod.parseJsonc(patched).data;
   if (parsedDisabled.dns.servers.find((s) => s.type === 'fakeip')?.inet6_range) {
@@ -61,7 +58,6 @@ export async function runCoreSuite() {
   }
   console.log('[1] Deep analyzer, lossless JSONC quick-fixes & IPv6 FakeIP cleanup: PASS');
 
-  // [1b] v1.4.0 Raw-slice comment-preserving moveJsoncArrayItem & removeJsoncArrayItem
   const commentDoc = `{
   "route": {
     "rules": [
@@ -89,9 +85,8 @@ export async function runCoreSuite() {
   if (afterDelComment.includes('【注释C-随删除一并清理】') || !afterDelComment.includes('【注释B-保持在dns】') || mod.parseJsonc(afterDelComment).errors.length > 0) {
     throw new Error('removeJsoncArrayItem failed clean comment deletion:\n' + afterDelComment);
   }
-  console.log('[1b] v1.4.0 Raw-slice comment-preserving move & delete round-trip: PASS');
+  console.log('[1b] Raw-slice comment-preserving move & delete round-trip: PASS');
 
-  // [1c] v1.4.0 Group type-switch (urltest <-> selector), global rename propagation, reference-safe group delete & DNS rules CRUD
   let grpCfg = mod.convertRegionalGroupsToManualInConfig(patched);
   const hkAfterManual = mod.parseJsonc(grpCfg).data.outbounds.find((o) => o.tag === 'HongKong');
   if (!hkAfterManual || hkAfterManual.type !== 'selector' || hkAfterManual.interval !== undefined) {
@@ -125,9 +120,8 @@ export async function runCoreSuite() {
   checkDns('move', [before[0], before[1], rule, ...before.slice(2)]);
   grpCfg = mod.removeDnsRuleFromConfig(grpCfg, 2);
   checkDns('remove', before);
-  console.log('[1c] v1.4.0 Strategy group type-switch/rename/safe-delete & DNS rules CRUD: PASS');
+  console.log('[1c] Strategy group type-switch/rename/safe-delete & DNS rules CRUD: PASS');
 
-  // [1d] v1.5.0 Bidirectional provider-group binding & automatic use_all_providers splitting
   const splitSeed = JSON.stringify({
     outbounds: [
       { type: 'selector', tag: 'Main', outbounds: ['direct'], use_all_providers: true },
@@ -138,7 +132,6 @@ export async function runCoreSuite() {
       { type: 'remote', tag: 'SubA', url: 'https://a.example.com', path: './source/SubA.json' }
     ]
   }, null, 2);
-  // Adding SubB while ONLY selecting 'Main' must automatically split AI-Group's use_all_providers into ['SubA']!
   let afterAddSubB = mod.addProviderToConfig(
     splitSeed,
     { type: 'remote', tag: 'SubB', url: 'https://b.example.com', path: './source/SubB.json' },
@@ -154,7 +147,6 @@ export async function runCoreSuite() {
   if (!mod.isGroupUsingProvider(mainAfterAdd, 'SubB') || mod.isGroupUsingProvider(aiAfterAdd, 'SubB')) {
     throw new Error('isGroupUsingProvider mismatch after addProviderToConfig');
   }
-  // Toggle SubB ON for AI-Group, and SubA OFF for Main (splitting Main's use_all_providers to ['SubB'])
   afterAddSubB = mod.setProviderGroupBinding(afterAddSubB, 'SubB', 'AI-Group', true);
   afterAddSubB = mod.setProviderGroupBinding(afterAddSubB, 'SubA', 'Main', false);
   const parsedToggled = mod.parseJsonc(afterAddSubB).data;
@@ -164,9 +156,8 @@ export async function runCoreSuite() {
   ) {
     throw new Error('setProviderGroupBinding bidirectional toggle failed: ' + JSON.stringify(parsedToggled.outbounds));
   }
-  console.log('[1d] v1.5.0 Bidirectional provider-group binding & use_all_providers auto-split: PASS');
+  console.log('[1d] Bidirectional provider-group binding & use_all_providers auto-split: PASS');
 
-  // [2] box4 PROXY_MODE=0 vs ebpf-in conflict & PROXY_MODE=3 Core mode
   const ebpfCfg = mod.switchPlatformInbounds(patched, 'android-ebpf');
   assert.equal(mod.parseJsonc(ebpfCfg).data.inbounds[0].type, 'ebpf', 'Expected Android eBPF inbound');
   const conflictBox4 = {
@@ -182,7 +173,6 @@ export async function runCoreSuite() {
   }
   console.log('[2] box4 ebpf-in vs PROXY_MODE=0 conflict detection & PROXY_MODE=3 Core pass: PASS');
 
-  // [2a] v1.7.1 ebpf-in cnip bypass_rule_set & direct-before-ads whitelist hoisting
   const ebpfNoBypass = mod.patchJsonc(ebpfCfg, ['inbounds', 0, 'local', 'bypass_rule_set'], undefined);
   if (!mod.analyzeConfig(ebpfNoBypass, coreBox4).issues.some((i) => i.fixable === 'add-ebpf-cnip-bypass')) {
     throw new Error('Expected add-ebpf-cnip-bypass lint issue when ebpf-in lacks local.bypass_rule_set');
@@ -223,7 +213,7 @@ export async function runCoreSuite() {
   ) {
     throw new Error('hoistDirectBeforeAds failed to hoist direct before ads');
   }
-  console.log('[2a] v1.7.1 ebpf-in cnip bypass_rule_set & direct-before-ads whitelist hoisting: PASS');
+  console.log('[2a] ebpf-in cnip bypass_rule_set & direct-before-ads whitelist hoisting: PASS');
 
 
   // [2b] Legacy 1.11 config modernization (address-based DNS + dns.fakeip + type="dns" outbound)

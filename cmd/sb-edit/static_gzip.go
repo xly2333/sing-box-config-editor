@@ -10,7 +10,6 @@ import (
 	"sync"
 )
 
-// gzCache holds compressed copies of embedded (immutable) web assets keyed by path.
 var gzCache sync.Map
 
 func compressibleAsset(rel string, size int) bool {
@@ -46,7 +45,6 @@ func acceptsGzip(header http.Header) bool {
 	return wildcard
 }
 
-// writeStaticBody sends data gzip-encoded when the client accepts it; otherwise as-is.
 func writeStaticBody(w http.ResponseWriter, r *http.Request, rel string, data []byte) {
 	w.Header().Add("Vary", "Accept-Encoding")
 	if !compressibleAsset(rel, len(data)) || !acceptsGzip(r.Header) {

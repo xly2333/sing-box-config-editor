@@ -1,5 +1,6 @@
 import { exportNodeToShareUri as baseUri } from './nodeOps';
-import { utf8ToBase64, base64ToUtf8 } from '../adapters/ksuShell';
+import { base64ToUtf8 } from '../adapters/ksuShell';
+import { utf8ToBase64 } from './validators';
 
 type Node = Record<string, any>;
 

@@ -1,4 +1,5 @@
 import { expandRuleSets } from '../core/analyzerHelpers';
+import { parseSubscriptionUserinfo } from '../core/validators';
 import type { PlatformBridge, SubscriptionOptions, SubscriptionMeta, SubFetchResult } from '../core/types';
 import { base64ToUtf8, ksuExec, sq } from './ksuShell';
 import { configObject, isConfigPath } from './workspaceConfig';
@@ -81,15 +82,7 @@ export async function fetchKsuSubscription(
     const { convertAnyInputToNodes } = await import('../core/subConvert');
     const conv = convertAnyInputToNodes(rawBody);
     if (conv.error || !conv.outbounds.length) return { ok: false, error: conv.error || '未解析出有效节点' };
-    let meta: SubscriptionMeta | null = null;
-    if (uiLine) {
-      const m: SubscriptionMeta = {};
-      for (const k of ['upload', 'download', 'total', 'expire'] as const) {
-        const hit = new RegExp(`${k}\\s*=\\s*(\\d+)`, 'i').exec(uiLine);
-        if (hit) m[k] = Number(hit[1]);
-      }
-      if (Object.keys(m).length > 0) meta = m;
-    }
+    const meta: SubscriptionMeta | null = uiLine ? parseSubscriptionUserinfo(uiLine) : null;
     const out = (uiLine ? `# ${uiLine}\n` : '') + JSON.stringify({ outbounds: conv.outbounds }, null, 2) + '\n';
     if (rel) {
       await ensureCacheTarget(bridge, rel);

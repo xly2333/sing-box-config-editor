@@ -57,15 +57,8 @@ export function sq(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;
 }
 
-export function utf8ToBase64(text: string): string {
-  const bytes = new TextEncoder().encode(text);
-  let bin = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(bin);
-}
+import { utf8ToBase64 } from '../core/validators';
+export { utf8ToBase64 };
 
 export function base64ToUtf8(b64: string): string {
   const clean = b64.replace(/\s+/g, '');

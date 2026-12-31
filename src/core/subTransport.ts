@@ -9,7 +9,7 @@ export function truthy(input: unknown) {
   return /^(?:true|1|tls|yes)$/i.test(String(input));
 }
 
-export function applyWsEarlyData(tr: Transport, rawPath: string) {
+function applyWsEarlyData(tr: Transport, rawPath: string) {
   const path = rawPath || '/';
   const split = path.indexOf('?');
   tr.path = path;

@@ -49,13 +49,11 @@ export const EditNodeModal: React.FC<NodeProps> = ({ node, onClose, onSave, rese
   const [realityPub, setRealityPub] = useState(String(node.tls?.reality?.public_key || ''));
   const [realitySid, setRealitySid] = useState(String(node.tls?.reality?.short_id || ''));
 
-  // Hysteria / Hysteria2 extras
   const [mports, setMports] = useState(Array.isArray(node.server_ports) ? node.server_ports.join(', ') : '');
   const [obfsPw, setObfsPw] = useState(String(typeof node.obfs === 'string' ? node.obfs : (node.obfs?.password || '')));
   const [upMbps, setUpMbps] = useState<string>(node.up_mbps !== undefined ? String(node.up_mbps) : '');
   const [downMbps, setDownMbps] = useState<string>(node.down_mbps !== undefined ? String(node.down_mbps) : '');
 
-  // WireGuard extras
   const [wgPriv, setWgPriv] = useState(String(node.private_key || ''));
   const [wgPub, setWgPub] = useState(String(node.peer_public_key || ''));
   const [wgAddr, setWgAddr] = useState(Array.isArray(node.local_address) ? node.local_address.join(', ') : String(node.local_address || ''));

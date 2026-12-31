@@ -13,8 +13,8 @@ import {
   parseXrayOutbounds
 } from './subClashXray';
 
-export { PROXY_OUTBOUND_TYPES, decodeBase64Utf8, dedupOutbounds, parseAnyShareLink } from './subShareUri';
-export { isXrayConfigObject, parseClashProxyProviders, parseClashYamlProxies, parseXrayOutbounds } from './subClashXray';
+export { parseAnyShareLink } from './subShareUri';
+export { parseClashProxyProviders, parseClashYamlProxies, parseXrayOutbounds } from './subClashXray';
 export { exportNodeToShareUri as exportShareUri, exportNodesToSubscription as exportShareSubscription } from './subShareUri';
 export { extractZipWorkspace } from './zipWorkspace';
 

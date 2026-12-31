@@ -42,19 +42,10 @@ func clashMapToSingBox(m map[string]string) map[string]any {
 	ins := strings.EqualFold(m["skip-cert-verify"], "true")
 	tlsObj := func(en bool, h3 bool) map[string]any {
 		t := map[string]any{"enabled": en, "server_name": sni, "insecure": ins}
-		if rawAlpn := strings.Trim(m["alpn"], "[]"); rawAlpn != "" {
-			var arr []string
-			for _, a := range strings.Split(rawAlpn, ",") {
-				if s := strings.Trim(strings.TrimSpace(a), "\"'"); s != "" {
-					arr = append(arr, s)
-				}
-			}
-			if len(arr) > 0 {
-				t["alpn"] = arr
-			}
-		} else if h3 {
+		if h3 {
 			t["alpn"] = []string{"h3"}
 		}
+		setALPN(t, m["alpn"])
 		if fp := m["client-fingerprint"]; fp != "" {
 			t["utls"] = map[string]any{"enabled": true, "fingerprint": fp}
 		}

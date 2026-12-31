@@ -73,14 +73,6 @@ export function spawnDetached(command, argv, cwd) {
 }
 
 export async function isSingBoxRunning(workDir, bin, target) {
-  // 旧版调用方只传 binName。仅探测默认工作区中的同名内核，避免误认其他实例。
-  if (arguments.length < 2) {
-    const name = workDir || 'sing-box';
-    if (typeof name !== 'string' || !/^[\w.-]+$/.test(name)) return false;
-    workDir = path.resolve(process.env.SINGBOX_DIR || process.cwd());
-    const exe = isWindows() && !name.toLowerCase().endsWith('.exe') ? name + '.exe' : name;
-    bin = [path.join(workDir, exe), path.join(path.dirname(workDir), 'bin', exe)].find(p => fs.existsSync(p));
-  }
   if (!bin) return false;
   try {
     if (isWindows()) return await windowsProcess(workDir, bin, false, target);

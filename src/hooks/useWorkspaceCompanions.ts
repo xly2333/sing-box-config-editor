@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { parseProviderFile } from '../core/analyzer';
-import { normalizeUtf8Lf, parseJsonc, patchJsonc } from '../core/jsonc';
+import { patchJsonc } from '../core/jsonc';
+import { splitProviderSource } from '../core/providerSource';
 import type { ConfigAnalysis, ParsedProviderFile, PlatformBridge, CompanionFileStatus } from '../core/types';
 import { readCompanionFiles } from '../core/workspaceLoader';
 import { WorkspaceMismatch } from '../core/workspaceRead';
@@ -38,13 +39,9 @@ function path(value: unknown): string {
 function providerText(file: ParsedProviderFile, nodes: Record<string, any>[]) {
   if (file.notFound) return JSON.stringify({ outbounds: nodes }, null, 2) + '\n';
   if (!file.raw) throw new Error('缺少原始节点文件，请刷新后重试');
-  const raw = normalizeUtf8Lf(file.raw);
-  const header = raw.match(/^\s*#[^\n]*\n/)?.[0] ?? '';
-  const body = raw.slice(header.length);
-  const doc = parseJsonc(body).data;
-  const list = Array.isArray(doc) ? doc : doc?.outbounds;
+  const { header, body, array, list } = splitProviderSource(file.raw);
   if (!Array.isArray(list) || list.length !== file.nodes.length) throw new Error('节点文件含未识别内容，已阻止覆盖');
-  const next = patchJsonc(body, Array.isArray(doc) ? [] : ['outbounds'], nodes);
+  const next = patchJsonc(body, array ? [] : ['outbounds'], nodes);
   return header + next;
 }
 
@@ -175,15 +172,6 @@ export function useWorkspaceCompanions({
       (c, raw) => ({ ...c, providerFiles: { ...c.providerFiles, [tag]: { ...parseProviderFile(raw), raw, relPath: rel } } }));
   }
 
-  function saveProviderByPath(rel: string, nodes: Record<string, any>[]) {
-    const local = providers.filter(p => p?.type === 'local');
-    const match = local.find(p => path(p.path) === path(rel));
-    if (!match?.tag || (path(rel) === 'source/R2.json' && local.some(p => !p.path))) {
-      return Promise.resolve(reject('无法确认本地 Provider 目标，请检查路径'));
-    }
-    return handleSaveLocalProvider(match.tag, nodes, rel);
-  }
-
   function handleProviderFetched(tag: string, parsed: ParsedProviderFile, epoch = workspaceEpoch) {
     const state = latest.current;
     if (!current() || epoch !== workspaceEpoch || !state || state.key !== key) return;
@@ -193,5 +181,5 @@ export function useWorkspaceCompanions({
   }
 
   return { localRuleSets, localRuleSetMeta, providerFiles, companionsLoading, handleSaveLocalRuleSet,
-    handleSaveLocalProvider, saveProviderByPath, handleProviderFetched, reloadCompanions };
+    handleSaveLocalProvider, handleProviderFetched, reloadCompanions };
 }

@@ -15,12 +15,10 @@ export interface RefCheckContext {
   allRouteConds: any[];
   outboundSet: Set<string>;
   endpointSet: Set<string>;
-  dnsServerTags: string[];
   dnsServerSet: Set<string>;
   ruleSetSet: Set<string>;
   providerSet: Set<string>;
   providerFieldKey: 'providers' | 'outbound_providers';
-  httpClientTags: string[];
   httpClientSet: Set<string>;
   primaryProxyTag: string | null;
 }
@@ -29,11 +27,10 @@ export function checkConfigReferences(ctx: RefCheckContext, issues: LintIssue[])
   const {
     cfg, inbounds, outbounds, endpoints, dnsServers, providers, httpClients,
     expandedRuleSets, allDnsConds, allRouteConds, outboundSet, endpointSet,
-    dnsServerTags, dnsServerSet, ruleSetSet, providerSet, providerFieldKey,
-    httpClientTags, httpClientSet, primaryProxyTag
+    dnsServerSet, ruleSetSet, providerSet, providerFieldKey,
+    httpClientSet, primaryProxyTag
   } = ctx;
 
-  // Duplicate tag checks
   const checkDupTags = (items: any[], kind: string, label: string) => {
     const seen = new Set<string>();
     for (const it of items) {

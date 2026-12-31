@@ -10,12 +10,6 @@ export type ClassicalTargetField =
   | 'package_name'
   | 'process_name';
 
-/**
- * Borrowed from `SubConverter-Extended` / `Toperlock/sing-box-subscribe`:
- * Universal classical rule snippet parser supporting Surge / Quantumult X / Loon `.list`,
- * Clash `payload:` YAML (`+.example.com`, `DOMAIN-SUFFIX,example.com,Proxy`), AdGuard `||example.com^`,
- * `/etc/hosts` lines, and plain domain / IP CIDR lists.
- */
 export function parseClassicalRulesText(
   rawInput: string,
   fallbackField: ClassicalTargetField = 'domain_suffix'
@@ -44,27 +38,22 @@ export function parseClassicalRulesText(
     if (!line || line.startsWith('#') || line.startsWith('//') || line.startsWith(';') || line.startsWith('!')) continue;
     if (/^payload\s*:/i.test(line)) continue;
 
-    // Strip leading YAML list marker `- ` and quotes
     if (line.startsWith('- ')) line = line.slice(2).trim();
     line = line.replace(/^["']|["']$/g, '').trim();
     if (!line) continue;
 
-    // Strip inline comments (` // ...` or ` # ...`) outside regexes
     if (fallbackField !== 'domain_regex' && !line.toUpperCase().startsWith('URL-REGEX') && !line.toUpperCase().startsWith('DOMAIN-REGEX')) {
       line = line.replace(/\s+(?:#|\/\/).*$/, '').trim();
     }
 
-    // Skip AdGuard allowlist (`@@...`) and cosmetic/element hiding rules
     if (line.startsWith('@@') || line.includes('##') || line.includes('#@#')) continue;
 
-    // 1. AdGuard / AdBlock syntax: `||example.com^` (exclude path rules like `||example.com/ad.js`)
     const adg = /^\|\|([a-zA-Z0-9._-]+)\^?(?:\$[^/]*)?$/.exec(line);
     if (adg) {
       push('domain_suffix', adg[1]);
       continue;
     }
 
-    // 2. /etc/hosts syntax: `0.0.0.0 ads1.example.com ads2.example.com`
     const hostsMatch = /^(?:0\.0\.0\.0|127\.0\.0\.1|::1|::)\s+(.+)$/.exec(line);
     if (hostsMatch) {
       const ignored = new Set(['localhost', 'localhost.localdomain', 'broadcasthost', 'ip6-localhost', 'ip6-loopback']);
@@ -76,7 +65,6 @@ export function parseClassicalRulesText(
       continue;
     }
 
-    // 3. Classical Surge / Clash / QX / Loon comma-separated rule: `TYPE,VALUE[,POLICY][,no-resolve]`
     const commaIdx = line.indexOf(',');
     if (commaIdx > 0) {
       const head = line.slice(0, commaIdx).trim().toUpperCase();
@@ -132,7 +120,6 @@ export function parseClassicalRulesText(
       }
     }
 
-    // 4. Clash domain-set wildcard `+.example.com` or `.example.com`
     if (line.startsWith('+.')) {
       push('domain_suffix', line.slice(2));
       continue;
@@ -142,7 +129,6 @@ export function parseClassicalRulesText(
       continue;
     }
 
-    // 5. Space/semicolon separated plain tokens (domains, URLs, IPs, ports)
     const tokens = fallbackField === 'domain_regex' ? [line] : line.split(/[,;\s]+/).filter(Boolean);
     for (const tok of tokens) {
       const colonCount = (tok.match(/:/g) || []).length;
@@ -260,11 +246,6 @@ export interface MatrixRow {
   directRoute: string;
 }
 
-/**
- * Borrowed from `riverscn/singbox-confgen`:
- * Automatically evaluates a 5-scenario (Mode × QueryType × Route) behavioral matrix
- * so users can verify domestic direct, overseas proxy, IPv6 AAAA blocking, and Tailscale/LAN behavior at a glance.
- */
 export function evaluatePolicyMatrix(
   cfg: Record<string, any> | null,
   localRules: Record<string, any>

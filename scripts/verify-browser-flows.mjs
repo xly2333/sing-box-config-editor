@@ -20,7 +20,6 @@ async function checkOverview(page, snap, addFinding) {
   assert.equal((await terminal.innerText()).trim(), all.join('\n'));
   await snap(page, '01-desktop-overview-dark.png', 'desktop-overview-dark');
 
-  // Assert desktop topbar stays single-row (<=64px) and never overlaps sidebar top
   const topbarMetrics = await page.evaluate(() => {
     const tb = document.querySelector('.topbar').getBoundingClientRect();
     const sb = document.querySelector('.sidebar').getBoundingClientRect();
@@ -101,7 +100,6 @@ async function checkNodes(page, snap, addFinding) {
   assert.ok(refs.includes(clean[0]) && !refs.includes(flagged[0]), 'Selector reference not renamed');
   await snap(page, '04-desktop-providers-dark.png', 'desktop-providers-dark');
 
-  // Open AddGroupModal -> assert opaque background + Escape dismiss
   await page.getByRole('button', { name: /新建策略组/ }).click();
   await page.waitForSelector('.modal-box');
   const modalAlpha = await page.evaluate(() => {

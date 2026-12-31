@@ -89,7 +89,7 @@ func parseSSURI(raw string) map[string]any {
 		}
 		if u, err := url.Parse("ss://" + hp); err == nil {
 			host = u.Hostname()
-			port, _ = strconv.Atoi(u.Port())
+			port = parsePort(u.Port())
 		}
 	} else if dec, err := decodeB64Loose(rest); err == nil {
 		s := string(dec)
@@ -99,11 +99,11 @@ func parseSSURI(raw string) map[string]any {
 			}
 			if u, err := url.Parse("ss://" + s[at+1:]); err == nil {
 				host = u.Hostname()
-				port, _ = strconv.Atoi(u.Port())
+				port = parsePort(u.Port())
 			}
 		}
 	}
-	if host == "" || port <= 0 || port > 65535 || method == "" {
+	if host == "" || port <= 0 || method == "" {
 		return nil
 	}
 	if tag == "" {

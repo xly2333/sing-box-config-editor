@@ -13,7 +13,6 @@ const OUT_DIR = path.join(ROOT, 'dist-ksu');
 const STAGING = path.join(OUT_DIR, 'module');
 const ZIP_PATH = path.join(OUT_DIR, 'sing-box-edit-ksu.zip');
 const sourceProp = fs.readFileSync(path.join(KSU_SRC, 'module.prop'), 'utf8').replace(/\r\n/g, '\n');
-// The module uses compact release codes (v1.7.5 -> 175).
 const VERSION_CODE = pkg.version.replaceAll('.', '');
 function checkProp(text) {
   const fields = text.split('\n').filter(line => /^version(Code)?=/.test(line));

@@ -41,7 +41,7 @@ const CodeChunkFallback: React.FC<{ file: string; text: string; onUpdate: (text:
   };
 
 const safeGetStorage = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
-const safeSetStorage = (key: string, val: string) => { try { localStorage.setItem(key, val); } catch { /* ignore */ } };
+const safeSetStorage = (key: string, val: string) => { try { localStorage.setItem(key, val); } catch {} };
 
 class ViewBoundary extends React.Component<{ children: React.ReactNode; repair: () => void; header?: boolean }, { failed: boolean }> {
   state = { failed: false };

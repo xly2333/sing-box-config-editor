@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { parseProviderFile } from '../core/analyzerHelpers';
-import { insertJsoncArrayItems, normalizeUtf8Lf, parseJsonc, patchJsonc, removeJsoncArrayItem } from '../core/jsonc';
+import { insertJsoncArrayItems, patchJsonc, removeJsoncArrayItem } from '../core/jsonc';
+import { splitProviderSource } from '../core/providerSource';
 import type { ConfigAnalysis, ParsedProviderFile, PlatformBridge, ProviderNode, SubscriptionMeta } from '../core/types';
 import { isTag, providerConflict, relativeFile } from './providerPaths';
 
@@ -16,8 +17,7 @@ export interface ProviderFiles {
 
 type RawNode = Record<string, any>;
 
-// W2-A's writer patches raw outbounds and verifies the original file snapshot.
-// Keep the tab's public ProviderNode[] / SubscriptionMeta API independent of it.
+// Adapts workspace raw-outbound saves to the tab's ProviderNode[] / SubscriptionMeta API.
 export function workspaceProviderWriter(workspace: {
   providerFiles: ProviderFiles['providerFiles'];
   handleSaveLocalProvider: (tag: string, nodes: RawNode[], path?: string, file?: ParsedProviderFile) => Promise<boolean | void>;
@@ -29,14 +29,6 @@ export function workspaceProviderWriter(workspace: {
   };
 }
 
-function sourceParts(raw: string) {
-  const text = normalizeUtf8Lf(raw);
-  const header = text.match(/^\s*#[^\n]*\n/)?.[0] ?? '';
-  const body = text.slice(header.length);
-  const { data } = parseJsonc(body);
-  return { header, body, list: Array.isArray(data) ? data : data?.outbounds, array: Array.isArray(data) };
-}
-
 export function localError(file: ParsedProviderFile | undefined, path: string) {
   if (!file) return '尚未加载节点文件，请保存配置后重新加载';
   if (file.relPath !== undefined && relativeFile(file.relPath) !== path) return '文件路径已变更，请重新加载';
@@ -44,7 +36,7 @@ export function localError(file: ParsedProviderFile | undefined, path: string) {
   if (file.parseError !== undefined || !Array.isArray(file.nodes) ||
     file.nodes.some(n => !isTag(n?.tag) || n.raw?.tag !== n.tag)) return '节点文件解析失败，请修复后重新加载';
   if (file.raw !== undefined) {
-    const { list } = sourceParts(file.raw);
+    const { list } = splitProviderSource(file.raw);
     if (!Array.isArray(list) || list.length !== file.nodes.length ||
       list.some((n, i) => !isTag(n?.tag) || JSON.stringify(n) !== JSON.stringify(file.nodes[i]?.raw))) {
       return '原文件含无法安全映射的条目，请先检查节点数组';
@@ -61,13 +53,12 @@ export function toProviderNodes(nodes: RawNode[]): ProviderNode[] {
   }));
 }
 
-// The pre-epoch App callback accepts a path and rebuilds { outbounds }, losing
-// the header and siblings. Only that shell needs this temporary bridge adapter.
+// Writes provider updates via PlatformBridge while preserving header and sibling fields.
 export function legacyWriter(bridge: PlatformBridge, files: ProviderFiles, active: () => boolean): ProviderFiles['onSaveLocalProvider'] {
   return async (tag, nodes, rel) => {
     const file = files.providerFiles[tag];
     if (!rel || !file?.raw || localError(file, rel) || !files.onProviderFetched) return false;
-    const { header, body, array, list } = sourceParts(file.raw);
+    const { header, body, array, list } = splitProviderSource(file.raw);
     const base = array ? [] : ['outbounds'];
     const rawNodes = nodes.map(n => n.raw);
     // Appending or editing one item should not reformat neighboring entries.

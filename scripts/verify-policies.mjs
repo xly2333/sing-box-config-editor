@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 
 export function checkNodesAndPolicies(mod) {
-  // [3] Inline node CRUD and parent selector references
   const clashYaml = `
 proxies:
   - name: "JP-Reality"
@@ -38,7 +37,6 @@ proxies:
     'Inline removal did not delete the node and all parent references');
   console.log('[3] Clash converter & inline outbounds lossless CRUD: PASS');
 
-  // [3b] v1.6.0 Borrowed ecosystem features: Sub-Store node operators, reverse URI export, SIP008, Classical rule parser & Policy Matrix
   const sip008 = JSON.stringify({
     version: 1,
     servers: [{ server: 'hk.ss.example.com', server_port: 8388, password: 'pw', method: '2022-blake3-aes-128-gcm', remarks: '香港 SS01' }]
@@ -55,7 +53,7 @@ proxies:
   if (!flagged.nodes[0].tag.startsWith('🇭🇰 ')) throw new Error('Sub-Store flag operator failed: ' + flagged.nodes[0].tag);
   const noEch = mod.applyBatchNodeOperator(flagged.nodes, { kind: 'strip-ech' });
   if (noEch.nodes[0].tls?.ech) throw new Error('strip-ech operator failed');
-  const expLinks = mod.exportNodesToSubscription(noEch.nodes, false);
+  const expLinks = mod.exportShareSubscription(noEch.nodes, false);
   if (expLinks.count !== 2 || !expLinks.text.includes('ss://') || !expLinks.text.includes('vless://')) {
     throw new Error('Reverse share-URI exporter failed: ' + expLinks.text);
   }

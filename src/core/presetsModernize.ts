@@ -2,25 +2,11 @@ import { findDuplicateJsoncKeys, insertJsoncArrayItem, parseJsonc, patchJsonc, r
 import { hasRef1ndExtensions, isRecord, toStringArray } from './analyzerHelpers';
 import { collectDnsReferences } from './dnsReferences';
 import { blockedDnsOutbounds } from './analyzerRefs';
+import { splitHostPort } from './validators';
 
-export { collectFakeIpPrefixes } from './analyzerHelpers';
 export { applyIpv6Mode } from './presetsIpv6';
 
 export const DEFAULT_EXCLUDE = '(?i)官网|剩余|到期|套餐|流量|重置|Expire|Traffic';
-
-function splitBareHostPort(addr: string): { host: string; port?: number } {
-  const br = /^\[([^\]]+)\](?::(\d+))?$/.exec(addr);
-  if (br) return { host: br[1], port: br[2] ? Number(br[2]) : undefined };
-  const firstColon = addr.indexOf(':');
-  const lastColon = addr.lastIndexOf(':');
-  if (firstColon > 0 && firstColon === lastColon) {
-    const p = Number(addr.slice(lastColon + 1));
-    if (Number.isInteger(p) && p > 0 && p <= 65535) {
-      return { host: addr.slice(0, lastColon), port: p };
-    }
-  }
-  return { host: addr };
-}
 
 export function modernizeConfig114(rawText: string): string {
   const { data: cfg } = parseJsonc<any>(rawText);
@@ -121,9 +107,9 @@ export function modernizeConfig114(rawText: string): string {
             if ((mType === 'https' || mType === 'h3') && u.pathname && u.pathname !== '/') pathStr = u.pathname;
           } catch { /* keep fallback */ }
         } else {
-          const split = splitBareHostPort(addr);
-          host = split.host;
-          port = split.port;
+          const split = splitHostPort(addr);
+          host = split?.host ?? addr;
+          port = split?.port;
         }
         const migrated: Record<string, any> = { type: mType, tag, server: host };
         if (port) migrated.server_port = port;

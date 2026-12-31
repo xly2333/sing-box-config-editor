@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 
 // Optional red run in the original repository: set W2A_BASELINE=a7d7cd7.
 // The normal green run needs no Git history. Both use the same browser and
-// bridge. Observe props at the W2-B/C boundaries without invoking their UI.
+// bridge. Observe props at RulesTab, ProvidersTab, and FeaturesTab boundaries without invoking their UI.
 const base = process.env.W2A_BASELINE;
 function read(file) {
   const rel = path.relative(process.cwd(), file).replaceAll('\\', '/');

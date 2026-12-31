@@ -2,7 +2,7 @@ import { httpError, normalizeLF } from './fs-utils.mjs';
 
 const ranges = new Set(['BYPASS_IPv4_LIST', 'BYPASS_IPV4', 'intranet']);
 export const CGNAT8_RE = /(^|[\s"'=(])100\.0\.0\.0\/8(?=$|[\s"')])/;
-export const CGNAT8_GLOBAL_RE = new RegExp(CGNAT8_RE.source, 'g');
+const CGNAT8_GLOBAL_RE = new RegExp(CGNAT8_RE.source, 'g');
 const split = '100.0.0.0/10 100.128.0.0/9';
 const invalid = () => { throw httpError(400, 'Shell 赋值未闭合或无法安全改写'); };
 

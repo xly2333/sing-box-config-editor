@@ -13,25 +13,15 @@ import { runConfigLintRules } from './analyzerLint';
 import { checkConfigReferences } from './analyzerRefs';
 import { checkLocalProviders } from './providerLint';
 import { getProviderKey, providerList } from './providerPaths';
+import { formatHostForUrl } from './validators';
 import type { AnalyzeOptions, Box4ConfigInfo, ConfigAnalysis, LintIssue, ProviderNode } from './types';
-export type { AnalyzeOptions } from './types';
 
 export {
   compileSingBoxRegex,
-  detectLocalProxyUrl,
-  detectPrimaryProxyTag,
-  expandRuleSets,
   filterNodesByPattern,
-  isAdsRouteRule,
-  isCnOrDirectRouteRule,
-  isUnconditionalRule,
   parseProviderFile
 } from './analyzerHelpers';
 export { simulateDomainMatch } from './simulator';
-
-function formatHostForUrl(host: string): string {
-  return host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
-}
 
 export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null, options: AnalyzeOptions = {}): ConfigAnalysis {
   const { data: cfg, errors: syntaxErrors } = parseJsonc<Record<string, any>>(rawText);
@@ -170,8 +160,8 @@ export function analyzeConfig(rawText: string, box4?: Box4ConfigInfo | null, opt
     {
       cfg, inbounds, outbounds, endpoints, dnsServers, providers, httpClients,
       expandedRuleSets, allDnsConds, allRouteConds, outboundSet, endpointSet,
-      dnsServerTags, dnsServerSet, ruleSetSet, providerSet, providerFieldKey,
-      httpClientTags, httpClientSet, primaryProxyTag
+      dnsServerSet, ruleSetSet, providerSet, providerFieldKey,
+      httpClientSet, primaryProxyTag
     },
     issues
   );

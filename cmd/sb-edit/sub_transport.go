@@ -34,7 +34,7 @@ func stringList(v any) []string {
 	var list []string
 	switch x := v.(type) {
 	case string:
-		for _, p := range strings.Split(strings.Trim(x, "[]"), ",") {
+		for _, p := range strings.Split(strings.Trim(strings.TrimSpace(x), "[]"), ",") {
 			if val := strings.Trim(strings.TrimSpace(p), "\"'"); val != "" {
 				list = append(list, val)
 			}

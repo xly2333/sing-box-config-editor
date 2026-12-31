@@ -33,7 +33,6 @@ export async function handleProfilesRoute(req, res, pathname, workDir, boxRoot, 
   if (!['save', 'activate', 'delete', 'rename'].some(op => pathname === '/api/profiles/' + op)) {
     return sendJson(res, 405, { ok: false, error: 'Method not allowed' });
   }
-  if (typeof body === 'function') body = await body(req);
   const rename = pathname.endsWith('/rename'), save = pathname.endsWith('/save');
   const input = rename ? body.from ?? body.From : body.name ?? body.Name;
   const exact = typeof input === 'string' ? input : '';
@@ -119,14 +118,7 @@ async function commitBoxChanges(workDir, changes, cleanup) {
   }
 }
 
-export async function handleBox4Route(req, res, pathname, workDir, explicitBoxRoot, body, sendJson, legacySend) {
-  // 兼容原先传入 enqueueMutation、readBody、sendJson 的调用方。新入口已统一读取和排队。
-  if (legacySend) {
-    const enqueue = body, read = sendJson;
-    const dispatch = async () => handleBox4Route(req, res, pathname, workDir, explicitBoxRoot,
-      req.method === 'POST' ? await read(req) : {}, legacySend);
-    return req.method === 'POST' ? enqueue(dispatch) : dispatch();
-  }
+export async function handleBox4Route(req, res, pathname, workDir, explicitBoxRoot, body, sendJson) {
   const isPost = pathname !== '/api/box4/extra';
   if (req.method !== (isPost ? 'POST' : 'GET')) return sendJson(res, 405, { workDir, ok: false, error: 'Method not allowed' });
   const root = resolveBoxRoot(workDir, explicitBoxRoot);

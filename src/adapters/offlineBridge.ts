@@ -1,5 +1,6 @@
 import { normalizeUtf8Lf } from '../core/jsonc';
 import { configObject, configPaths, requirePrimary } from './workspaceConfig';
+import { buildBox4Extra } from '../core/box4Info';
 import { CGNAT8_RE, cleanProfileName, splitCgnat, parseBool, timestamp, bypassKeys, validateBox4Setting } from './ksuShell';
 
 const WORK_DIR = '浏览器离线工作区（支持导入 config.json / Clash YAML / Xray / box.zip）';
@@ -239,20 +240,14 @@ export class OfflineBridge implements PlatformBridge {
     if (!this.virtualBox4) return { available: false };
     const raw = this.virtualBox4.raw || {};
     const v4 = bypassKeys.map(k => raw[k]).filter(Boolean).join(' ');
-    return {
-      available: true,
+    return buildBox4Extra({
       tproxyConf: this.virtualBox4.configFile,
-      hasTailscaleCgnatIssue: CGNAT8_RE.test(v4),
+      kv: raw,
       bypassIpv4: v4,
-      blockQuic: parseBool(raw.BLOCK_QUIC) === true,
-      perfMode: parseBool(raw.PERFORMANCE_MODE) === true,
-      proxyMode: this.virtualBox4.rawProxyModeNum ?? 0,
-      proxyIpv6: Number(parseBool(raw.PROXY_IPV6)),
-      appProxyEnable: parseBool(raw.APP_PROXY_ENABLE) === true,
-      appProxyMode: raw.APP_PROXY_MODE || 'blacklist',
-      bypassAppsList: raw.BYPASS_APPS_LIST || '',
-      proxyAppsList: raw.PROXY_APPS_LIST || ''
-    };
+      cgnatRe: CGNAT8_RE,
+      parseBool,
+      proxyMode: this.virtualBox4.rawProxyModeNum ?? 0
+    });
   }
 
   async fixBox4Cgnat() {

@@ -1,14 +1,11 @@
 import path from 'node:path';
 import { measureBothThemes, runDeslopSelfTest, settleColors } from './verify-browser-deslop.mjs';
 
-export { SAMPLE_CONFIG, SAMPLE_R, SAMPLE_R2 } from './verify-browser-sandbox.mjs';
-
 export async function measureVisibleLayout(page, label, extraSelectors = []) {
   const result = await page.evaluate((extras) => {
     const violations = [];
     let measuredCount = 0;
 
-    // 1. Page horizontal overflow
     const docOverflow = document.documentElement.scrollWidth - window.innerWidth;
     if (docOverflow > 2) {
       violations.push({ kind: 'page-overflow', detail: `document.scrollWidth=${document.documentElement.scrollWidth} > innerWidth=${window.innerWidth}` });
@@ -94,7 +91,6 @@ export async function measureVisibleLayout(page, label, extraSelectors = []) {
       return null;
     };
 
-    // 2. Measure visible text-bearing UI elements for clipping, container escape, and font-size >= 12px
     const textEls = document.querySelectorAll([
       '.topbar-title', '.badge', '.btn', '.nav-btn', '.subnav-pill',
       '.card-title', '.stat-label', '.stat-value', '.chip',
@@ -147,7 +143,6 @@ export async function measureVisibleLayout(page, label, extraSelectors = []) {
       }
     }
 
-    // 3. Measure overlap between adjacent visible siblings inside key groups
     const groupSelectors = [
       '.topbar-actions', '.bottom-nav', '.subnav-bar', '.topology-grid',
       '.chip-list', '.segmented', '.card-header > .row', '[data-measure-group]'

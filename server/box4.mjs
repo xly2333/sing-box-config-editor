@@ -3,7 +3,7 @@ import path from 'node:path';
 import { decodeText, isWindows, normalizeLF, readBytes, resolveSafeFilePath } from './fs-utils.mjs';
 import { bypassValues, parseShellKV } from './shell-values.mjs';
 
-export { CGNAT8_RE, CGNAT8_GLOBAL_RE, parseShellKV, replaceShellKVLine, rewriteCgnatInBox4Text } from './shell-values.mjs';
+export { CGNAT8_RE, parseShellKV, replaceShellKVLine, rewriteCgnatInBox4Text } from './shell-values.mjs';
 
 const SAFE_APP_LIST_RE = /^[A-Za-z0-9._: \t-]*$/;
 

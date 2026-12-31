@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { switchPlatformInbounds, syncBox4Inbound } from '../core/presets';
 import type { Box4ConfigInfo } from '../core/types';
 import { fieldText, isPort } from './featuresInputs';

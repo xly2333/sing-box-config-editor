@@ -12,7 +12,7 @@ function readAppVersion() {
     const pkg = JSON.parse(readText(path.join(PROJECT_ROOT, 'package.json')));
     if (pkg?.version) return `v${pkg.version}`;
   } catch { /* fallback */ }
-  return 'v1.7.1';
+  return 'v1.8.1';
 }
 
 export const MAX_BYTES = 16 * 1024 * 1024;

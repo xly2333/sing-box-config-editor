@@ -22,7 +22,6 @@ function findGoBin() {
       execFileSync(c, ['version'], { stdio: 'ignore' });
       return c;
     } catch {
-      // try next
     }
   }
   return null;

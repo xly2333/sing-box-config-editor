@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Box4ConfigInfo, Box4ExtraInfo, PlatformBridge } from '../core/types';
 
 const flags = {

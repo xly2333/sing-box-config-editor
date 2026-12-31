@@ -1,4 +1,5 @@
 import { isPublicListenAddr, toStringArray } from './analyzerHelpers';
+import { findDohPubAndAliDns, isUnsecuredApiService, isUrltestMissingExclude } from './analyzerPredicates';
 import { parseJsonc, patchJsonc, patchJsoncMany, insertJsoncArrayItem } from './jsonc';
 import { DEFAULT_EXCLUDE } from './presetsModernize';
 
@@ -6,7 +7,7 @@ export { DEFAULT_EXCLUDE, modernizeConfig114, applyIpv6Mode } from './presetsMod
 export { addEbpfCnipBypass, syncBox4Inbound, switchPlatformInbounds } from './presetsPlatform';
 export {
   fixShadowedRouteFinal, fixFakeipRouteOrder, hoistAdsRejectRule, fixDnsProxyFrontOrder,
-  removeDeadRouteOptions, hoistDirectBeforeAds
+  hoistDirectBeforeAds
 } from './presetsRouting';
 
 export function addUrltestExclude(rawText: string): string {
@@ -14,8 +15,7 @@ export function addUrltestExclude(rawText: string): string {
   const obs: any[] = Array.isArray(cfg?.outbounds) ? cfg.outbounds : [];
   let next = rawText;
   obs.forEach((o, idx) => {
-    const hasProv = Boolean(o?.use_all_providers || toStringArray(o?.providers).length > 0 || toStringArray(o?.outbound_providers).length > 0);
-    if (o?.type === 'urltest' && hasProv && !o?.include && !o?.exclude) {
+    if (isUrltestMissingExclude(o)) {
       next = patchJsonc(next, ['outbounds', idx, 'exclude'], DEFAULT_EXCLUDE);
     }
   });
@@ -34,7 +34,7 @@ export function lockApiToLoopback(rawText: string): string {
   }
   if (Array.isArray(cfg.services)) {
     cfg.services.forEach((s: any, idx: number) => {
-      if (s?.type === 'api' && !String(s?.secret || '').trim() && (!s.listen || s.listen === '::' || s.listen === '0.0.0.0')) {
+      if (isUnsecuredApiService(s)) {
         next = patchJsonc(next, ['services', idx, 'listen'], '127.0.0.1');
       }
     });
@@ -46,8 +46,7 @@ export function preferAlidnsForCn(rawText: string): string {
   const { data: cfg } = parseJsonc<any>(rawText);
   if (!cfg) return rawText;
   const dnsServers: any[] = Array.isArray(cfg.dns?.servers) ? cfg.dns.servers : [];
-  const dohPub = dnsServers.find((s) => s?.server === 'doh.pub' || (typeof s?.address === 'string' && s.address.includes('doh.pub')));
-  const ali = dnsServers.find((s) => s?.tag === 'alidns-quic' || s?.server === 'dns.alidns.com');
+  const { dohPub, aliDns: ali } = findDohPubAndAliDns(dnsServers);
   if (!dohPub?.tag || !ali?.tag || !Array.isArray(cfg.dns?.rules)) return rawText;
   let next = rawText;
   for (let i = cfg.dns.rules.length - 1; i >= 0; i--) {

@@ -151,7 +151,6 @@ func TestConfigsDiscoveryBox4CoreModeAndSecurityGuards(t *testing.T) {
 
 	app := &appState{workDir: wd, explicitBoxRoot: boxRoot, listenHost: "127.0.0.1"}
 
-	// DNS rebinding Host attack must be rejected with 403
 	rebindReq := httptest.NewRequest(http.MethodGet, "http://evil.example.com/api/env", nil)
 	wr := httptest.NewRecorder()
 	app.handleAPI(wr, rebindReq)
@@ -159,7 +158,6 @@ func TestConfigsDiscoveryBox4CoreModeAndSecurityGuards(t *testing.T) {
 		t.Fatalf("expected 403 for DNS rebinding Host, got %d", wr.Code)
 	}
 
-	// Cross-origin POST must be rejected with 403
 	evilReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:9099/api/profiles/save", bytes.NewBufferString(`{"name":"x","content":"{}"}`))
 	evilReq.Header.Set("Origin", "https://evil.example.com")
 	we := httptest.NewRecorder()
@@ -168,7 +166,6 @@ func TestConfigsDiscoveryBox4CoreModeAndSecurityGuards(t *testing.T) {
 		t.Fatalf("expected 403 for cross-origin POST, got %d", we.Code)
 	}
 
-	// Shell injection in BYPASS_APPS_LIST must be rejected with 400
 	injReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:9099/api/box4/update", bytes.NewBufferString(`{"BYPASS_APPS_LIST":"com.a $(id)"}`))
 	wInj := httptest.NewRecorder()
 	app.handleAPI(wInj, injReq)

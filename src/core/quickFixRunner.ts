@@ -16,7 +16,6 @@ import {
   lockApiToLoopback,
   modernizeConfig114,
   preferAlidnsForCn,
-  removeDeadRouteOptions,
   syncBox4Inbound
 } from './presets';
 import type { Box4ConfigInfo, LintIssue } from './types';
@@ -82,10 +81,6 @@ export function runConfigQuickFix(
     case 'fix-dns-proxy-front':
       next = fixDnsProxyFrontOrder(raw);
       message = '已在国内 cn DNS 规则前前置代理规则集解析';
-      break;
-    case 'remove-dead-route-options':
-      next = removeDeadRouteOptions(raw);
-      message = 'route-options 可作用于最终出站，已保留';
       break;
     case 'add-ebpf-cnip-bypass':
       next = addEbpfCnipBypass(raw);

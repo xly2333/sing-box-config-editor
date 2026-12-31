@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
+import { parsePort, validDuration as validDurationCore } from '../core/validators';
 
 export function unsigned(value: string, max: number, min = 0) {
   return /^\d+$/.test(value) && Number(value) >= min && Number(value) <= max;
 }
 
-export const validPort = (value: string) => unsigned(value, 65535, 1);
+export const validPort = (value: string) => parsePort(value) !== null;
 
 export function validRange(value: string, single = false) {
   const ends = value.split(':');
@@ -12,19 +13,8 @@ export function validRange(value: string, single = false) {
   return ends.length === 2 && ends.every(validPort) && Number(ends[0]) <= Number(ends[1]);
 }
 
-const nanos: Record<string, number> = {
-  ns: 1, us: 1e3, 'µs': 1e3, 'μs': 1e3, ms: 1e6, s: 1e9, m: 6e10, h: 36e11, d: 864e11
-};
-
 export function validDuration(input: string) {
-  const unit = /(\d+(?:\.\d+)?|\.\d+)(ns|us|µs|μs|ms|s|m|h|d)/y;
-  let total = 0;
-  while (unit.lastIndex < input.length) {
-    const part = unit.exec(input);
-    if (!part) return false;
-    total += Math.floor(Number(part[1]) * nanos[part[2]]);
-  }
-  return total > 0 && total < 2 ** 63;
+  return validDurationCore(input, { allowDays: true });
 }
 
 const checks = {

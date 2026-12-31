@@ -2,8 +2,6 @@ import type { EnvInfo, PlatformBridge } from '../core/types';
 import { HttpBridge, primedOrNull } from './httpBridge';
 import { OfflineBridge } from './offlineBridge';
 
-export { CGNAT8_RE } from './ksuShell';
-
 type EarlyFetch = { env: Promise<EnvInfo | null>; cfg: Promise<any> };
 
 const readJsonOrNull = (url: string, init?: RequestInit) =>

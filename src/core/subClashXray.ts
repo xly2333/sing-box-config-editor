@@ -15,7 +15,7 @@ function clashMapToSingBox(m: Record<string, string>): Record<string, any> | nul
   const buildTls = (en: boolean, h3: boolean) => {
     const t: Record<string, any> = { enabled: en, server_name: sni, insecure: ins };
     if (m.alpn) {
-      const arr = m.alpn.replace(/^\[|\]$/g, '').split(',').map((x) => x.trim().replace(/^["']|["']$/g, '')).filter(Boolean);
+      const arr = stringList(m.alpn);
       if (arr.length) t.alpn = arr;
     } else if (h3) {
       t.alpn = ['h3'];

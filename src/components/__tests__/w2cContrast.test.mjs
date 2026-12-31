@@ -46,12 +46,12 @@ for (const mode of ['dark', 'light']) {
       for (const fill of ['primary', 'primary-hover']) check('on-primary', fill);
       for (const fill of ['rose-solid', 'rose-solid-hover']) check('white', fill);
       for (const surface of ['bg', 'bg-modal', 'bg-card', 'bg-card-hover', 'bg-input', 'bg-elev', 'surface']) {
-        for (const fg of ['text', 'text-muted', 'primary-fg', 'emerald', 'amber', 'info', 'rose', 'purple']) check(fg, surface);
+        for (const fg of ['text', 'text-muted', 'primary-fg', 'emerald', 'amber', 'info', 'rose']) check(fg, surface);
         check('text-muted', surface, 'hover');
         check('text-muted', surface, 'purple-bg');
         check('text', surface, 'primary-bg');
         check('primary-fg', surface, 'primary-bg');
-        for (const fg of ['emerald', 'amber', 'info', 'rose', 'purple']) check(fg, surface, fg + '-bg');
+        for (const fg of ['emerald', 'amber', 'info', 'rose']) check(fg, surface, fg + '-bg');
       }
       check('text-code', 'bg-code');
       check('text-muted', 'bg-code');

@@ -1,4 +1,5 @@
 import { parseJsonc } from './jsonc';
+import { parseSubscriptionUserinfo } from './validators';
 import type { ExpandedRuleSet, ParsedProviderFile, ProviderNode, SubscriptionMeta } from './types';
 
 export function toStringArray(v: unknown): string[] {
@@ -157,12 +158,7 @@ export function parseProviderFile(rawText: string): ParsedProviderFile {
     const nl = body.indexOf('\n');
     const headerLine = nl === -1 ? body : body.slice(0, nl);
     body = nl === -1 ? '' : body.slice(nl + 1);
-    const m: SubscriptionMeta = {};
-    for (const key of ['upload', 'download', 'total', 'expire'] as const) {
-      const match = new RegExp(`${key}\\s*=\\s*(\\d+)`, 'i').exec(headerLine);
-      if (match) m[key] = Number(match[1]);
-    }
-    if (Object.keys(m).length > 0) meta = m;
+    meta = parseSubscriptionUserinfo(headerLine);
   }
 
   if (!body.trim()) return { meta, nodes: [] };

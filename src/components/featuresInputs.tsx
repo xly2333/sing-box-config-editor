@@ -1,35 +1,21 @@
-import React, { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { parseIpv6Words } from '../core/analyzerHelpers';
+import { parsePort, validDuration } from '../core/validators';
 
 export function fieldText(value: unknown): string {
   return typeof value === 'string' || typeof value === 'number' ? String(value) : '';
 }
 
 export const parseCsvList = (s: string) => s.split(/[,;\s]+/).filter(Boolean);
-export const isPort = (s: string) => /^\d+$/.test(s) && Number(s) >= 1 && Number(s) <= 65535;
+export const isPort = (s: string) => parsePort(s) !== null;
 
 function validController(s: string) {
   const match = /^(?:\[([^\]\s]+)\]|[^:/\s[\]]*):(\d+)$/.exec(s);
   return !!match && (!match[1] || !!parseIpv6Words(match[1])) && isPort(match[2]);
 }
 
-const units: Record<string, bigint> = {
-  h: 3600000000000n, m: 60000000000n, s: 1000000000n, ms: 1000000n,
-  us: 1000n, 'µs': 1000n, 'μs': 1000n, ns: 1n
-};
-
 function validInterval(s: string) {
-  const part = /(\d+)(?:\.(\d+))?(ns|us|µs|μs|ms|s|m|h)/gy;
-  let ns = 0n;
-  while (part.lastIndex < s.length) {
-    const match = part.exec(s);
-    if (!match || match[1].length > 19) return false;
-    const unit = units[match[3]];
-    const fraction = (match[2] ?? '').slice(0, 19);
-    ns += BigInt(match[1]) * unit + BigInt(fraction) * unit / 10n ** BigInt(fraction.length);
-    if (ns > 9223372036854775807n) return false;
-  }
-  return ns > 0n;
+  return validDuration(s);
 }
 
 function validMemory(s: string) {

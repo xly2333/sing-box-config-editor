@@ -9,6 +9,7 @@ import {
   rewriteBox4CgnatText,
   sq
 } from './ksuShell';
+import { buildBox4Extra, buildBox4Info } from '../core/box4Info';
 import type { Box4ConfigInfo, Box4ExtraInfo, LogResult, ServiceResult } from '../core/types';
 
 export interface KsuBox4Context {
@@ -38,39 +39,25 @@ export async function ksuDetectBox4(ctx: KsuBox4Context): Promise<Box4ConfigInfo
       ...(boxCfg ? parseShellKeyValues(boxCfg) : {}),
       ...(tproxyCfg ? parseShellKeyValues(tproxyCfg) : {})
     };
-    const rawMode = kv['PROXY_MODE'] !== undefined ? Number(kv['PROXY_MODE']) : null;
-    const method = kv['proxy_method']
-      ? kv['proxy_method'].toUpperCase()
-      : rawMode === 2 ? 'REDIRECT' : rawMode === 3 ? 'CORE' : 'TPROXY';
-    return {
+    return buildBox4Info({
       variant: 'box4magisk',
       configFile: tproxyCfg !== null ? tproxyConfPath : boxConfigPath,
-      binName: kv['bin_name'] || 'sing-box',
-      proxyMode: kv['APP_PROXY_MODE'] || kv['proxy_mode'] || 'blacklist',
-      proxyMethod: method,
-      rawProxyModeNum: rawMode,
-      tproxyPort: parseNum(kv['tproxy_port'] || kv['PROXY_TCP_PORT']),
-      redirPort: parseNum(kv['redir_port'] || kv['REDIR_PORT']),
-      tunDevice: kv['tun_device'] || 'tun0',
-      ipv6: parseBool(kv['PROXY_IPV6'] ?? kv['ipv6']),
-      raw: kv
-    };
+      kv,
+      parseBool,
+      parseNum,
+      includeRawProxyModeNum: true
+    });
   }
 
   if (settingsIni !== null) {
     const kv = parseShellKeyValues(settingsIni);
-    return {
+    return buildBox4Info({
       variant: 'bfr',
       configFile: settingsIniPath,
-      binName: kv['bin_name'] || 'sing-box',
-      proxyMode: kv['proxy_mode'] || 'blacklist',
-      proxyMethod: (kv['network_mode'] || kv['proxy_method'] || 'tproxy').toUpperCase(),
-      tproxyPort: parseNum(kv['tproxy_port']),
-      redirPort: parseNum(kv['redir_port']),
-      tunDevice: kv['tun_device'] || 'tun0',
-      ipv6: parseBool(kv['ipv6']),
-      raw: kv
-    };
+      kv,
+      parseBool,
+      parseNum
+    });
   }
   return null;
 }
@@ -91,19 +78,13 @@ export async function ksuGetBox4Extra(ctx: KsuBox4Context): Promise<Box4ExtraInf
   if (!files.length) return { available: false };
   const kv = { ...files[1]?.kv, ...files[0].kv };
   const v4 = files.map(f => f.v4).filter(Boolean).join(' ');
-  return {
-    available: true, tproxyConf: files[0].fp,
-    hasTailscaleCgnatIssue: CGNAT8_RE.test(v4),
+  return buildBox4Extra({
+    tproxyConf: files[0].fp,
+    kv,
     bypassIpv4: v4,
-    blockQuic: parseBool(kv.BLOCK_QUIC) === true,
-    perfMode: parseBool(kv.PERFORMANCE_MODE) === true,
-    proxyMode: Number(kv.PROXY_MODE) || 0,
-    proxyIpv6: Number(parseBool(kv.PROXY_IPV6)),
-    appProxyEnable: parseBool(kv.APP_PROXY_ENABLE) === true,
-    appProxyMode: kv.APP_PROXY_MODE || 'blacklist',
-    bypassAppsList: kv.BYPASS_APPS_LIST || '',
-    proxyAppsList: kv.PROXY_APPS_LIST || ''
-  };
+    cgnatRe: CGNAT8_RE,
+    parseBool
+  });
 }
 
 type BoxResult = { ok: boolean; message?: string; error?: string };

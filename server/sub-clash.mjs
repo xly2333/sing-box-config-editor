@@ -1,5 +1,5 @@
 import { clashItems } from './sub-yaml.mjs';
-import { parsePort, setTransport } from './sub-transport.mjs';
+import { parsePort, setAlpn, setTransport } from './sub-transport.mjs';
 
 export function normalizePortSpec(spec) {
   if (!spec || !String(spec).trim()) return undefined;
@@ -41,9 +41,8 @@ function convertClashNode(m, out) {
   const ins = String(m['skip-cert-verify'] || '').toLowerCase() === 'true';
   const tlsObj = (en, h3) => {
     const obj = { enabled: en, server_name: sni, insecure: ins };
-    const alpnArr = String(m.alpn || '').replace(/^\[|\]$/g, '').split(',').map((s) => s.trim().replace(/^["']|["']$/g, '')).filter(Boolean);
-    if (alpnArr.length) obj.alpn = alpnArr;
-    else if (h3) obj.alpn = ['h3'];
+    setAlpn(obj, m.alpn);
+    if (!obj.alpn && h3) obj.alpn = ['h3'];
     if (m['client-fingerprint']) obj.utls = { enabled: true, fingerprint: m['client-fingerprint'] };
     if (m['reality-opts.public-key']) {
       obj.enabled = true;

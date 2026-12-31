@@ -5,9 +5,6 @@ export interface DiffLine {
   text: string;
 }
 
-/**
- * Compute a concise line-by-line diff with surrounding context lines.
- */
 export function computeLineDiff(beforeText: string, afterText: string, context = 3): DiffLine[] {
   const a = beforeText.replace(/\r\n/g, '\n').split('\n');
   const b = afterText.replace(/\r\n/g, '\n').split('\n');
@@ -70,7 +67,6 @@ export function computeLineDiff(beforeText: string, afterText: string, context =
   }
   compare(0, a.length, 0, b.length, 0);
 
-  // Keep only changed lines plus context
   const keep = new Array(raw.length).fill(false);
   for (let idx = 0; idx < raw.length; idx++) {
     if (raw[idx].kind !== 'same') {

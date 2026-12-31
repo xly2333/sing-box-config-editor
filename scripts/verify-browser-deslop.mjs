@@ -13,7 +13,6 @@ export async function inspectDeslop(page, selector = 'body') {
     const visible = el => el instanceof HTMLElement && el.getClientRects().length > 0 &&
       el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
 
-    // 1. One page-level primary action per screen (topbar Save and dialogs excluded)
     const primaries = [...scope.querySelectorAll('.btn-primary')]
       .filter((b) => visible(b) && !b.closest('.topbar, .modal-box, .modal-mask, [role="dialog"]'));
     if (primaries.length > 1) {
@@ -23,7 +22,6 @@ export async function inspectDeslop(page, selector = 'body') {
       });
     }
 
-    // 2. No text glyphs standing in for icons ("+ 添加", "✓ 已装", "▸ 展开")
     for (const b of scope.querySelectorAll('.btn, .segmented button, .subnav-pill')) {
       if (!visible(b)) continue;
       const t = (b.innerText || '').trim();
@@ -32,7 +30,6 @@ export async function inspectDeslop(page, selector = 'body') {
       }
     }
 
-    // 3. Health issues listed most severe first
     const rank = (el) => (el.classList.contains('issue-error') ? 0 : el.classList.contains('issue-warning') ? 1 : 2);
     const items = [...scope.querySelectorAll('.issue-item')].filter(visible);
     for (let i = 1; i < items.length; i++) {

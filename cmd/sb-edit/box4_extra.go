@@ -104,7 +104,7 @@ func readBoxSnapshot(root string) (boxSnapshot, error) {
 }
 func (s boxSnapshot) bypass() string {
 	var parts []string
-	for _, k := range []string{"BYPASS_IPv4_LIST", "BYPASS_IPV4", "intranet"} {
+	for _, k := range box4BypassKeys {
 		if v := s.values[k]; v != "" {
 			parts = append(parts, v)
 		}

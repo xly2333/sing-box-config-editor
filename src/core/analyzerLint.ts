@@ -3,9 +3,15 @@ import {
   isRecord, dnsProxyPlan, fakeRouteMatcher, isPureAaaaBlockRule, isPureV6Reject,
   isCnOrDirectRouteRule, dnsRuleInsertIndex,
   isPublicListenAddr,
-  isUnconditionalRule,
   toStringArray
 } from './analyzerHelpers';
+import {
+  findCnipRuleSet,
+  findDohPubAndAliDns,
+  isShadowRouteRule,
+  isUnsecuredApiService,
+  isUrltestMissingExclude
+} from './analyzerPredicates';
 import type { AnalyzeOptions, Box4ConfigInfo, ConfigAnalysis, LintIssue } from './types';
 import { checkAds } from './adsLint';
 import { magicDnsPlan } from './magicDns';
@@ -36,13 +42,12 @@ export function runConfigLintRules(ctx: LintContext, issues: LintIssue[]): {
 } {
   const {
     cfg, box4, inbounds, outbounds, dnsServers, dnsRules, routeRules,
-    allDnsConds, allRouteConds, directTags, ruleSetSet,
+    allDnsConds, allRouteConds,
     hasLegacyDns, hasLegacyInboundSniff, clashCtrl
   } = ctx;
 
-  // 2. Shadowed / dead final checks
   if (cfg.route?.final && routeRules.length > 0) {
-    const idx = routeRules.findIndex((r: any) => isUnconditionalRule(r) && typeof r.outbound === 'string' && (!r.action || r.action === 'route'));
+    const idx = routeRules.findIndex(isShadowRouteRule);
     if (idx !== -1) {
       issues.push({
         id: 'shadow-route-final',
@@ -68,7 +73,6 @@ export function runConfigLintRules(ctx: LintContext, issues: LintIssue[]): {
     }
   }
 
-  // 3. Routing & DNS Real-World Pitfalls
   const fakeIpRuleIdx = routeRules.findIndex(fakeRouteMatcher(cfg));
   let lastCnRouteIdx = -1;
   routeRules.forEach((r: any, idx: number) => {
@@ -95,13 +99,7 @@ export function runConfigLintRules(ctx: LintContext, issues: LintIssue[]): {
   });
   checkAds(ctx, fakeIpRuleIdx, text, issues);
 
-  const urltestMissingExclude = outbounds.filter(
-    (o: any) =>
-      o?.type === 'urltest' &&
-      (o?.use_all_providers || toStringArray(o?.providers).length > 0 || toStringArray(o?.outbound_providers).length > 0) &&
-      !o?.include &&
-      !o?.exclude
-  );
+  const urltestMissingExclude = outbounds.filter(isUrltestMissingExclude);
   if (urltestMissingExclude.length > 0) {
     issues.push({
       id: 'urltest-missing-exclude',
@@ -115,9 +113,7 @@ export function runConfigLintRules(ctx: LintContext, issues: LintIssue[]): {
 
   const clashSecret = String(cfg.experimental?.clash_api?.secret || '').trim();
   const clashPublic = isPublicListenAddr(clashCtrl) && !clashSecret;
-  const nativeApiPublic = Array.isArray(cfg.services) && cfg.services.some(
-    (s: any) => s?.type === 'api' && (!s.listen || isPublicListenAddr(s.listen)) && !String(s.secret || '').trim()
-  );
+  const nativeApiPublic = Array.isArray(cfg.services) && cfg.services.some(isUnsecuredApiService);
   if (clashPublic || nativeApiPublic) {
     issues.push({
       id: 'public-api-no-secret',
@@ -129,8 +125,7 @@ export function runConfigLintRules(ctx: LintContext, issues: LintIssue[]): {
     });
   }
 
-  const dohPubSrv = dnsServers.find((s: any) => s?.server === 'doh.pub' || (typeof s?.address === 'string' && s.address.includes('doh.pub')));
-  const aliQuicSrv = dnsServers.find((s: any) => s?.tag === 'alidns-quic' || s?.server === 'dns.alidns.com');
+  const { dohPub: dohPubSrv, aliDns: aliQuicSrv } = findDohPubAndAliDns(dnsServers);
   if (dohPubSrv?.tag && aliQuicSrv?.tag) {
     const usesDohPubForCn = dnsRules.some((r: any) => toStringArray(r?.rule_set).includes('cn') && r?.server === dohPubSrv.tag);
     if (usesDohPubForCn) {
@@ -145,7 +140,6 @@ export function runConfigLintRules(ctx: LintContext, issues: LintIssue[]): {
     }
   }
 
-  // 3b. Cross-layer DNS vs Route boomerang mismatch
   const { index, missing } = dnsProxyPlan(cfg);
   if (missing.length) {
     issues.push({
@@ -156,7 +150,6 @@ export function runConfigLintRules(ctx: LintContext, issues: LintIssue[]): {
     });
   }
 
-  // 4. 1.11–1.15 Deprecation & Modernization checks
   const tunIn = inbounds.find((i: any) => i?.type === 'tun');
   const hasDepIndepCache = Boolean(isRecord(cfg.dns) && 'independent_cache' in cfg.dns);
   const hasDepStoreRdrc = Boolean(isRecord(cfg.experimental?.cache_file) && 'store_rdrc' in cfg.experimental.cache_file);
@@ -180,7 +173,6 @@ export function runConfigLintRules(ctx: LintContext, issues: LintIssue[]): {
     });
   }
 
-  // 5. Windows Anti-cheat checks
   const ebpfIn = inbounds.find((i: any) => i?.type === 'ebpf');
   const isAndroidConfig = Boolean(box4 || ebpfIn || allRouteConds.some((r) => r.package_name));
   const hasProcessRule = [...allDnsConds, ...allRouteConds].some(
@@ -201,10 +193,9 @@ export function runConfigLintRules(ctx: LintContext, issues: LintIssue[]): {
     });
   }
 
-  // 5b. eBPF local interception missing cnip bypass_rule_set
   if (ebpfIn && ebpfIn?.local?.enabled !== false) {
     const curBypassRs = toStringArray(ebpfIn?.local?.bypass_rule_set);
-    const cnipCand = ['cnip', 'geoip-cn', 'cn-ip'].find((t) => ruleSetSet.has(t));
+    const cnipCand = findCnipRuleSet(cfg.route?.rule_set);
     if (curBypassRs.length === 0 && cnipCand) {
       issues.push({
         id: 'ebpf-missing-bypass-ruleset',
@@ -217,7 +208,6 @@ export function runConfigLintRules(ctx: LintContext, issues: LintIssue[]): {
     }
   }
 
-  // 6. Box4 cross-file inbound & port checks
   if (box4) {
     const method = (box4.proxyMethod || '').toUpperCase();
     const tproxyIn = inbounds.find((i: any) => i?.type === 'tproxy');
@@ -276,7 +266,6 @@ export function runConfigLintRules(ctx: LintContext, issues: LintIssue[]): {
     }
   }
 
-  // 7. Detect IPv6 mode
   const dnsStrat = cfg.dns?.strategy || '';
   const tunAddrs = toStringArray(tunIn?.address);
   const hasTunV6 = tunAddrs.some((a) => a.includes(':'));

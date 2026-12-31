@@ -1,6 +1,7 @@
 import type { Box4ConfigInfo } from './types';
 import { insertJsoncArrayItem, parseJsonc, patchJsonc } from './jsonc';
 import { isRecord, toStringArray } from './analyzerHelpers';
+import { findCnipRuleSet } from './analyzerPredicates';
 import { tagAllocator } from './outboundTypes';
 
 export function syncBox4Inbound(rawText: string, box4: Box4ConfigInfo): string {
@@ -72,9 +73,7 @@ export function switchPlatformInbounds(
       ...prevLocal,
       enabled: prevLocal.enabled !== undefined ? prevLocal.enabled : true
     };
-    const rsTags = new Set<string>();
-    (Array.isArray(cfg.route?.rule_set) ? cfg.route.rule_set : []).forEach((rs: any) => toStringArray(rs?.tag).forEach((t) => rsTags.add(t)));
-    const cnipTag = ['cnip', 'geoip-cn', 'cn-ip'].find((t) => rsTags.has(t));
+    const cnipTag = findCnipRuleSet(cfg.route?.rule_set);
     if (cnipTag) localObj.bypass_rule_set = [...new Set([...toStringArray(localObj.bypass_rule_set), cnipTag])];
     if (hasTs) localObj.bypass_exclude = [...new Set([
       ...toStringArray(localObj.bypass_exclude), '100.64.0.0/10', 'fd7a:115c:a1e0::/48'
@@ -130,9 +129,7 @@ export function addEbpfCnipBypass(rawText: string): string {
   if (!cfg || !Array.isArray(cfg.inbounds)) return rawText;
   const ebpfIdx = cfg.inbounds.findIndex((i: any) => i?.type === 'ebpf');
   if (ebpfIdx === -1) return rawText;
-  const rsTags = new Set<string>();
-  (Array.isArray(cfg.route?.rule_set) ? cfg.route.rule_set : []).forEach((rs: any) => toStringArray(rs?.tag).forEach((t) => rsTags.add(t)));
-  const cnipTag = ['cnip', 'geoip-cn', 'cn-ip'].find((t) => rsTags.has(t));
+  const cnipTag = findCnipRuleSet(cfg.route?.rule_set);
   if (!cnipTag) return rawText;
   const cur = toStringArray(cfg.inbounds[ebpfIdx]?.local?.bypass_rule_set);
   if (cur.includes(cnipTag)) return rawText;

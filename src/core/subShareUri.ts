@@ -1,7 +1,7 @@
 import { applyTransport, stringList, truthy } from './subTransport';
-export { applyWsEarlyData } from './subTransport';
 export { exportNodeToShareUri, exportNodesToSubscription } from './subExport';
-import { PROXY_OUTBOUND_TYPES } from './outboundTypes';
+import { PROXY_OUTBOUND_TYPES, tagAllocator } from './outboundTypes';
+import { parsePort } from './validators';
 
 export { PROXY_OUTBOUND_TYPES };
 
@@ -28,23 +28,15 @@ export function decodeBase64Utf8(s: string): string | null {
 }
 
 export function dedupOutbounds<T extends Record<string, any>>(obs: T[], reserved: Iterable<string> = []): T[] {
-  const used = new Set(reserved);
-  const next = new Map<string, number>();
+  const alloc = tagAllocator(new Set(reserved));
   return obs.map((ob) => {
-    const base = String(ob.tag || 'node').trim() || 'node';
-    let tag = base;
-    let seq = next.get(base) ?? 2;
-    while (used.has(tag)) tag = `${base} #${seq++}`;
-    next.set(base, seq);
-    used.add(tag);
+    const tag = alloc(String(ob.tag || 'node'));
     return tag === ob.tag ? ob : { ...ob, tag };
   });
 }
 
 export function parseServerPort(value: unknown): number | undefined {
-  if (typeof value !== 'number' && !(typeof value === 'string' && /^\d+$/.test(value))) return;
-  const port = Number(value);
-  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : undefined;
+  return parsePort(value as string | number | null | undefined) ?? undefined;
 }
 
 export function normalizePortSpec(spec: string | null): string[] | undefined {

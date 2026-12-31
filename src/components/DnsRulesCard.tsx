@@ -54,7 +54,6 @@ export const DnsRulesCard: React.FC<Props> = ({ rawConfig, analysis, onUpdateCon
   const [filterKw, setFilterKw] = useRuleFilter(dnsRules.length);
   const [showAll, setShowAll] = useState(false);
 
-  // Static hosts server editor
   const hostsIdx = useMemo(() => dnsServers.findIndex((s) => s?.type === 'hosts'), [dnsServers]);
   const hostsEntries = useMemo(() => {
     if (hostsIdx === -1) return [] as Array<[string, string[]]>;

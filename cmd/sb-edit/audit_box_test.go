@@ -19,7 +19,7 @@ func TestBox4CompleteAssignments(t *testing.T) {
 		t.Fatalf("bad span: %q %v", next, err)
 	}
 	for _, v := range []string{"BYPASS_IPV4=100.0.0.0/8", "BYPASS_IPV4='100.0.0.0/8'", "BYPASS_IPV4=\"100.0.0.0/8\"", "BYPASS_IPV4=\"a\n100.0.0.0/8 100.0.0.0/8\"", "intranet=(\n'100.0.0.0/8' # note\n\"100.0.0.0/8\"\n)"} {
-		next, err := rewriteCGNAT(v + "\n# 100.0.0.0/8\n")
+		next, err := rewriteBypass(v+"\n# 100.0.0.0/8\n", func(string) bool { return true })
 		if err != nil || !strings.Contains(next, "# 100.0.0.0/8") {
 			t.Fatalf("split: %v", err)
 		}

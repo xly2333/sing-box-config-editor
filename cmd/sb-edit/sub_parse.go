@@ -247,23 +247,13 @@ func parseShareURI(raw string) map[string]any {
 		if u.User != nil {
 			pass, _ = u.User.Password()
 		}
-		alpn := []string{"h3"}
-		if rawAlpn := strings.TrimSpace(q.Get("alpn")); rawAlpn != "" {
-			var arr []string
-			for _, a := range strings.Split(rawAlpn, ",") {
-				if s := strings.TrimSpace(a); s != "" {
-					arr = append(arr, s)
-				}
-			}
-			if len(arr) > 0 {
-				alpn = arr
-			}
-		}
+		tls := map[string]any{"enabled": true, "server_name": sni, "alpn": []string{"h3"}, "insecure": insec}
+		setALPN(tls, q.Get("alpn"))
 		return map[string]any{
 			"type": "tuic", "tag": tag, "server": host, "server_port": port, "uuid": user, "password": firstNonEmpty(pass, q.Get("password")),
 			"congestion_control": firstNonEmpty(q.Get("congestion_control"), "bbr"),
 			"udp_relay_mode":     firstNonEmpty(q.Get("udp_relay_mode"), "native"),
-			"tls":                map[string]any{"enabled": true, "server_name": sni, "alpn": alpn, "insecure": insec},
+			"tls":                tls,
 		}
 	case "wireguard", "wg":
 		addrRaw := firstNonEmpty(q.Get("address"), q.Get("ip"), "10.0.0.2/32")

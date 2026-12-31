@@ -2,6 +2,7 @@ import { outboundTags, tagAllocator } from './outboundTypes';
 import { parseJsonc, patchJsonc, insertJsoncArrayItems } from './jsonc';
 import { compileSingBoxRegex } from './analyzer';
 import { DEFAULT_EXCLUDE } from './presets';
+import { formatHostForUrl, utf8ToBase64 } from './validators';
 
 export type ProtocolTemplateId =
   | 'vless-reality'
@@ -299,17 +300,6 @@ export function applyBatchNodeOperator(
   return { nodes, changed: 0 };
 }
 
-function utf8ToB64(str: string): string {
-  const bytes = new TextEncoder().encode(str);
-  let bin = '';
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-  return btoa(bin);
-}
-
-function formatHostForUri(host: string): string {
-  return host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
-}
-
 function appendTransportParams(q: URLSearchParams, ob: Record<string, any>) {
   const tr = ob.transport;
   if (!tr || typeof tr !== 'object') return;
@@ -344,7 +334,7 @@ export function exportNodeToShareUri(ob: Record<string, any>): string | null {
   }
   const tag = encodeURIComponent(String(ob.tag || typ));
   if (!srv || !port) return null;
-  const hostPort = `${formatHostForUri(srv)}:${port}`;
+  const hostPort = `${formatHostForUrl(srv)}:${port}`;
 
   if (typ === 'vless') {
     const q = new URLSearchParams();
@@ -403,7 +393,7 @@ export function exportNodeToShareUri(ob: Record<string, any>): string | null {
   }
 
   if (typ === 'shadowsocks') {
-    const auth = utf8ToB64(`${ob.method || 'aes-256-gcm'}:${ob.password || ''}`);
+    const auth = utf8ToBase64(`${ob.method || 'aes-256-gcm'}:${ob.password || ''}`);
     return `ss://${auth}@${hostPort}#${tag}`;
   }
 
@@ -425,7 +415,7 @@ export function exportNodeToShareUri(ob: Record<string, any>): string | null {
       sni: ob.tls?.server_name || '',
       fp: ob.tls?.utls?.fingerprint || ''
     };
-    return `vmess://${utf8ToB64(JSON.stringify(vmessObj))}`;
+    return `vmess://${utf8ToBase64(JSON.stringify(vmessObj))}`;
   }
 
   if (typ === 'tuic') {
@@ -445,16 +435,6 @@ export function exportNodeToShareUri(ob: Record<string, any>): string | null {
   return null;
 }
 
-export function exportNodesToSubscription(nodes: Record<string, any>[], asBase64 = false): { text: string; count: number } {
-  const links = nodes.map(exportNodeToShareUri).filter((x): x is string => Boolean(x));
-  const plain = links.join('\n');
-  return { text: asBase64 && plain ? utf8ToB64(plain) : plain, count: links.length };
-}
-
-/**
- * Borrowed from `Oterea/sing-box-sub-store`: 1-click scan available provider/inline nodes,
- * generate missing regional policy groups (`selector` or `urltest`), and mount them to the primary group.
- */
 export function autoGenerateCountryGroupsInConfig(
   rawConfig: string,
   allCandidateNodeTags: string[],

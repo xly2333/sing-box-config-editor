@@ -1,9 +1,9 @@
 import { isRecord, toStringArray } from '../core/analyzerHelpers';
 import { outboundReferences } from '../core/analyzerRefs';
 import { propagateOutboundTagRename } from '../core/inlineNodeOps';
-import { insertJsoncArrayItem, parseJsonc, patchJsonc } from '../core/jsonc';
-import { outboundTags, tagAllocator } from '../core/outboundTypes';
-import { upsertTailscaleInConfig } from '../core/tailscaleOps';
+import { parseJsonc, patchJsonc } from '../core/jsonc';
+import { outboundTags } from '../core/outboundTypes';
+import { addTailscaleDomains, upsertTailscaleInConfig } from '../core/tailscaleOps';
 import { fieldText } from './featuresInputs';
 
 const list = (v: unknown): any[] => Array.isArray(v) ? v : [];
@@ -46,43 +46,6 @@ export function tailscaleFields(cfg: any) {
 
 type Fields = ReturnType<typeof tailscaleFields>['fields'];
 
-function addDomains(raw: string, tag: string, domains: string[]) {
-  const cfg = parseJsonc(raw).data;
-  const servers = list(cfg.dns?.servers);
-  const dns = dnsFor(cfg, tag);
-  const name = dns?.tag || tagAllocator(new Set(servers.map(s => s?.tag)))('ts-dns');
-  if (!dns) {
-    raw = insertJsoncArrayItem(raw, ['dns', 'servers'], servers.length, {
-      type: 'tailscale', tag: name, endpoint: tag, accept_default_resolvers: false, accept_search_domain: false
-    });
-  } else if (!dns.tag) {
-    raw = patchJsonc(raw, ['dns', 'servers', servers.indexOf(dns), 'tag'], name);
-  }
-
-  // Never broaden a user's conditional or inverted rule. Add only missing suffixes.
-  for (const section of ['dns', 'route']) {
-    const key = section === 'dns' ? 'server' : 'outbound';
-    const target = section === 'dns' ? name : tag;
-    const rules = list(cfg[section]?.rules);
-    const existing = new Set(rules.filter(r => r?.[key] === target && !r.invert)
-      .flatMap(r => toStringArray(r.domain_suffix)));
-    const wanted = new Set(domains);
-    if (section === 'dns' && !existing.size) wanted.add('ts.net');
-    const missing = [...wanted].filter(s => !existing.has(s));
-    if (!missing.length) continue;
-    const idx = rules.findIndex(r => r?.[key] === target && Array.isArray(r.domain_suffix)
-      && Object.keys(r).every(k => k === key || k === 'domain_suffix'));
-    if (idx < 0) {
-      raw = insertJsoncArrayItem(raw, [section, 'rules'], 0, { domain_suffix: missing, [key]: target });
-    } else {
-      missing.forEach((suffix, i) => {
-        raw = insertJsoncArrayItem(raw, [section, 'rules', idx, 'domain_suffix'], rules[idx].domain_suffix.length + i, suffix);
-      });
-    }
-  }
-  return raw;
-}
-
 export function applyTailscale(raw: string, fields: Fields, domains: string[]) {
   const cfg = parseJsonc(raw).data;
   const { index, fields: original } = tailscaleFields(cfg);
@@ -119,5 +82,5 @@ export function applyTailscale(raw: string, fields: Fields, domains: string[]) {
       next = propagateOutboundTagRename(next, original.tag, tag);
     }
   }
-  return domains.length ? addDomains(next, tag, domains) : next;
+  return domains.length ? addTailscaleDomains(next, tag, domains) : next;
 }

@@ -2,6 +2,7 @@ import { parseJsonc } from './jsonc';
 import type { Box4ConfigInfo } from './types';
 import { configPaths, requirePrimary } from '../adapters/workspaceConfig';
 import { parseBool, parseShellKeyValues } from '../adapters/ksuShell';
+import { buildBox4Info } from './box4Info';
 
 const ENTRY_LIMIT = 4 * 1024 * 1024;
 const TOTAL_LIMIT = 8 * ENTRY_LIMIT;
@@ -189,27 +190,15 @@ export async function extractZipWorkspace(buf: ArrayBuffer) {
       ...(boxCfgTxt ? parseShellKeyValues(boxCfgTxt) : {}),
       ...(tpCfgTxt ? parseShellKeyValues(tpCfgTxt) : {})
     };
-    const rawMode = kv.PROXY_MODE !== undefined ? Number(kv.PROXY_MODE) : null;
-    const method = kv.proxy_method
-      ? kv.proxy_method.toUpperCase()
-      : rawMode === 2
-        ? 'REDIRECT'
-        : rawMode === 3
-          ? 'CORE'
-          : 'TPROXY';
-    box4 = {
+    const parseNumZip = (v?: string) => (v ? Number(v) || null : null);
+    box4 = buildBox4Info({
       variant: setIniTxt && !boxCfgTxt ? 'bfr' : 'box4magisk',
       configFile: tpCfgTxt ? `${boxRootPrefix}scripts/tproxy.conf` : `${boxRootPrefix}scripts/box.config`,
-      binName: kv.bin_name || kv.BIN_NAME || 'sing-box',
-      proxyMode: kv.APP_PROXY_MODE || kv.proxy_mode || 'blacklist',
-      proxyMethod: method,
-      rawProxyModeNum: rawMode,
-      tproxyPort: Number(kv.tproxy_port || kv.PROXY_TCP_PORT) || null,
-      redirPort: Number(kv.redir_port || kv.REDIR_PORT) || null,
-      tunDevice: kv.tun_device || 'tun0',
-      ipv6: parseBool(kv.PROXY_IPV6 ?? kv.ipv6),
-      raw: kv
-    };
+      kv,
+      parseBool,
+      parseNum: parseNumZip,
+      includeRawProxyModeNum: true
+    });
   }
 
   return { files, configFiles, primaryConfig, box4 };

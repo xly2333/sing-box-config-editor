@@ -164,8 +164,15 @@ func patchAssignment(src, key, formatted string) (string, error) {
 const cgnat8 = "100.0.0.0/8"
 const splitNet = "100.0.0.0/10 100.128.0.0/9"
 
+var box4BypassKeys = []string{"BYPASS_IPv4_LIST", "BYPASS_IPV4", "intranet"}
+
 func isBypass(key string) bool {
-	return key == "BYPASS_IPv4_LIST" || key == "BYPASS_IPV4" || key == "intranet"
+	for _, k := range box4BypassKeys {
+		if key == k {
+			return true
+		}
+	}
+	return false
 }
 
 func hasCGNAT(s string) bool {
@@ -177,9 +184,6 @@ func hasCGNAT(s string) bool {
 	return false
 }
 
-func rewriteCGNAT(src string) (string, error) {
-	return rewriteBypass(src, func(string) bool { return true })
-}
 func rewriteBypass(src string, active func(string) bool) (string, error) {
 	entries, err := scanAssignments(src)
 	if err != nil {

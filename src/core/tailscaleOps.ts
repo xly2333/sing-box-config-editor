@@ -46,64 +46,81 @@ export function upsertTailscaleInConfig(raw: string, opts: TailscaleForm): strin
       : patchJsonc(raw, ['endpoints'], [epObj]);
 
   next = propagateOutboundTagRename(next, oldTag, tag);
-  const { data: c2 } = parseJsonc<any>(next);
-  const dnsServers: any[] = Array.isArray(c2?.dns?.servers) ? c2.dns.servers : [];
-  const tsDnsIdx = dnsServers.findIndex(s => s?.type === 'tailscale' && (!s.endpoint || s.endpoint === tag));
-  let tsDnsTag = tagAllocator(new Set(dnsServers.map(s => s?.tag)))('ts-dns');
-  if (tsDnsIdx === -1) {
-    next = insertJsoncArrayItem(next, ['dns', 'servers'], dnsServers.length, {
-      type: 'tailscale', tag: tsDnsTag, endpoint: tag,
-      accept_default_resolvers: false, accept_search_domain: false
-    });
-  } else {
-    if (dnsServers[tsDnsIdx].tag) tsDnsTag = dnsServers[tsDnsIdx].tag;
-    else next = patchJsonc(next, ['dns', 'servers', tsDnsIdx, 'tag'], tsDnsTag);
-    if (dnsServers[tsDnsIdx]?.endpoint !== tag) {
-      next = patchJsonc(next, ['dns', 'servers', tsDnsIdx, 'endpoint'], tag);
-    }
-  }
+  const ensured = ensureTailscaleDnsServer(next, tag);
+  next = ensured.raw;
 
   const domain = opts.tailnetDomain.trim();
-  const { data: c3 } = parseJsonc<any>(next);
-  const dnsRules: any[] = Array.isArray(c3?.dns?.rules) ? c3.dns.rules : [];
-  if (domain) {
-    const desiredSuffix = domain === 'ts.net' ? ['ts.net'] : [domain, 'ts.net'];
-    const existingDnsRuleIdx = dnsRules.findIndex((r) => r?.server === tsDnsTag && r.domain_suffix && !r.invert);
-    if (existingDnsRuleIdx !== -1) {
-      next = patchJsonc(next, ['dns', 'rules', existingDnsRuleIdx, 'domain_suffix'],
-        [...new Set([...toStringArray(dnsRules[existingDnsRuleIdx].domain_suffix), ...desiredSuffix])]);
-    } else {
-      next = insertJsoncArrayItem(next, ['dns', 'rules'], 0, { domain_suffix: desiredSuffix, server: tsDnsTag });
-    }
-  }
-
   const { data: c5 } = parseJsonc<any>(next);
   const r5: any[] = Array.isArray(c5?.route?.rules) ? c5.route.rules : [];
   const di = r5.findIndex((r) => r?.clash_mode === 'Direct');
   let pos = di >= 0 ? di : Math.min(1, r5.length);
   if (domain) {
-    const existingDomRouteIdx = r5.findIndex((r) => r?.outbound === tag && r.domain_suffix && !r.invert);
-    if (existingDomRouteIdx !== -1) {
-      next = patchJsonc(next, ['route', 'rules', existingDomRouteIdx, 'domain_suffix'],
-        [...new Set([...toStringArray(r5[existingDomRouteIdx].domain_suffix), domain])]);
-    } else {
-      next = insertJsoncArrayItem(next, ['route', 'rules'], pos, { domain_suffix: [domain], outbound: tag });
-      pos++;
-    }
+    next = addTailscaleDomains(next, tag, [domain], { routeInsertPos: pos });
+    const afterLen = Array.isArray(parseJsonc<any>(next).data?.route?.rules) ? parseJsonc<any>(next).data.route.rules.length : r5.length;
+    pos += Math.max(0, afterLen - r5.length);
   }
-  const hasCgnatRoute = r5.some((r) => r?.outbound === tag && toStringArray(r.ip_cidr).includes('100.64.0.0/10'));
+  const { data: c6 } = parseJsonc<any>(next);
+  const r6: any[] = Array.isArray(c6?.route?.rules) ? c6.route.rules : [];
+  const hasCgnatRoute = r6.some((r) => r?.outbound === tag && toStringArray(r.ip_cidr).includes('100.64.0.0/10'));
   if (!hasCgnatRoute) {
     next = insertJsoncArrayItem(next, ['route', 'rules'], pos, { ip_cidr: ['100.64.0.0/10', 'fd7a:115c:a1e0::/48'], outbound: tag });
   }
   return next;
 }
 
-export function updateEbpfBypassExclude(raw: string, cidrs: string[]): string {
+function ensureTailscaleDnsServer(raw: string, tag: string): { raw: string; dnsTag: string } {
   const { data: cfg } = parseJsonc<any>(raw);
-  const inbounds: any[] = Array.isArray(cfg?.inbounds) ? cfg.inbounds : [];
-  const idx = inbounds.findIndex((i) => i?.type === 'ebpf');
-  if (idx === -1) return raw;
-  let next = patchJsonc(raw, ['inbounds', idx, 'local', 'enabled'], true);
-  next = patchJsonc(next, ['inbounds', idx, 'local', 'bypass_exclude'], cidrs);
+  const servers: any[] = Array.isArray(cfg?.dns?.servers) ? cfg.dns.servers : [];
+  const dns = servers.find(s => s?.type === 'tailscale' && s.endpoint === tag)
+    ?? servers.find(s => s?.type === 'tailscale' && !s.endpoint);
+  const name = dns?.tag || tagAllocator(new Set(servers.map(s => s?.tag)))('ts-dns');
+  let next = raw;
+  if (!dns) {
+    next = insertJsoncArrayItem(next, ['dns', 'servers'], servers.length, {
+      type: 'tailscale', tag: name, endpoint: tag, accept_default_resolvers: false, accept_search_domain: false
+    });
+  } else {
+    const idx = servers.indexOf(dns);
+    if (!dns.tag) next = patchJsonc(next, ['dns', 'servers', idx, 'tag'], name);
+    if (dns.endpoint !== tag) next = patchJsonc(next, ['dns', 'servers', idx, 'endpoint'], tag);
+  }
+  return { raw: next, dnsTag: name };
+}
+
+export function addTailscaleDomains(
+  raw: string,
+  tag: string,
+  domains: string[],
+  opts?: { defaultTsNet?: boolean; routeInsertPos?: number }
+): string {
+  const ensured = ensureTailscaleDnsServer(raw, tag);
+  let next = ensured.raw;
+  const dnsTag = ensured.dnsTag;
+  const { data: cfg } = parseJsonc<any>(next);
+  if (!cfg || typeof cfg !== 'object') return next;
+  const listOf = (v: unknown): any[] => (Array.isArray(v) ? v : []);
+  const defaultTsNet = opts?.defaultTsNet !== false;
+  // Never broaden a user's conditional or inverted rule. Add only missing suffixes.
+  for (const section of ['dns', 'route'] as const) {
+    const key = section === 'dns' ? 'server' : 'outbound';
+    const target = section === 'dns' ? dnsTag : tag;
+    const rules = listOf(cfg[section]?.rules);
+    const existing = new Set(rules.filter(r => r?.[key] === target && !r.invert)
+      .flatMap(r => toStringArray(r.domain_suffix)));
+    const wanted = new Set(domains.map(d => d.trim()).filter(Boolean));
+    if (section === 'dns' && defaultTsNet && !existing.size) wanted.add('ts.net');
+    const missing = [...wanted].filter(s => !existing.has(s));
+    if (!missing.length) continue;
+    const idx = rules.findIndex(r => r?.[key] === target && Array.isArray(r.domain_suffix)
+      && Object.keys(r).every(k => k === key || k === 'domain_suffix'));
+    if (idx < 0) {
+      const insertAt = section === 'route' && opts?.routeInsertPos !== undefined ? opts.routeInsertPos : 0;
+      next = insertJsoncArrayItem(next, [section, 'rules'], insertAt, { domain_suffix: missing, [key]: target });
+    } else {
+      missing.forEach((suffix, i) => {
+        next = insertJsoncArrayItem(next, [section, 'rules', idx, 'domain_suffix'], rules[idx].domain_suffix.length + i, suffix);
+      });
+    }
+  }
   return next;
 }

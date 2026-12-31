@@ -5,7 +5,11 @@ export function parsePort(value) {
 }
 
 export function list(value) {
-  return String(value || '').split(',').map(s => s.trim()).filter(Boolean);
+  return String(value || '')
+    .replace(/^\[|\]$/g, '')
+    .split(',')
+    .map(s => s.trim().replace(/^["']|["']$/g, ''))
+    .filter(Boolean);
 }
 
 export function setAlpn(tls, value) {

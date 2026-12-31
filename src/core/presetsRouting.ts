@@ -1,7 +1,8 @@
 import {
   adsTag, canHoistDirect, dnsProxyPlan, fakeRouteMatcher,
-  isAdsRouteRule, isCnOrDirectRouteRule, isUnconditionalRule, toStringArray
+  isAdsRouteRule, isCnOrDirectRouteRule, toStringArray
 } from './analyzerHelpers';
+import { isShadowRouteRule } from './analyzerPredicates';
 import { dnsRejectMatcher } from './adsLint';
 import {
   insertJsoncArrayItem, insertJsoncArrayItems, moveJsoncArrayItem, parseJsonc, patchJsonc, removeJsoncArrayItem
@@ -14,8 +15,7 @@ export function fixShadowedRouteFinal(rawText: string): string {
   if (!cfg?.route?.final || !Array.isArray(cfg.route.rules)) return rawText;
   let next = rawText;
   for (let i = cfg.route.rules.length - 1; i >= 0; i--) {
-    const r = cfg.route.rules[i];
-    if (isUnconditionalRule(r) && typeof r.outbound === 'string' && (!r.action || r.action === 'route')) {
+    if (isShadowRouteRule(cfg.route.rules[i])) {
       next = removeJsoncArrayItem(next, path, i);
     }
   }
@@ -51,12 +51,6 @@ export function hoistAdsRejectRule(rawText: string): string {
 export function fixDnsProxyFrontOrder(rawText: string): string {
   const { index, missing } = dnsProxyPlan(parseJsonc(rawText).data);
   return insertJsoncArrayItems(rawText, ['dns', 'rules'], index, missing);
-}
-
-// Options can apply to route.final. Preserve the legacy entry point for callers
-// holding an old diagnostic, without guessing whether an option is dead.
-export function removeDeadRouteOptions(rawText: string): string {
-  return rawText;
 }
 
 export function hoistDirectBeforeAds(rawText: string): string {
